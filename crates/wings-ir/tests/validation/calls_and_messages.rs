@@ -1,4 +1,5 @@
 use super::*;
+use wings_ir::{ActorTarget, PidTarget, SendTarget};
 
 #[test]
 fn managed_calls_validate_signatures_scope_recursion_and_acyclic_depth_bounds() {
@@ -222,7 +223,8 @@ fn self_send_validates_target_kind_arguments_and_initializer_boundary() {
     });
     program.handlers[0].function.instructions.push(instruction(
         ValueType::Unit,
-        Operation::SendSelf {
+        Operation::Send {
+            target: SendTarget::SelfActor,
             handler: 1,
             arguments: vec![2],
         },
@@ -236,7 +238,8 @@ fn self_send_validates_target_kind_arguments_and_initializer_boundary() {
         (1, vec![2; 65], "invalid scalar IR"),
     ] {
         let mut invalid = program.clone();
-        invalid.handlers[0].function.instructions[3].operation = Operation::SendSelf {
+        invalid.handlers[0].function.instructions[3].operation = Operation::Send {
+            target: SendTarget::SelfActor,
             handler: target,
             arguments,
         };
@@ -244,7 +247,8 @@ fn self_send_validates_target_kind_arguments_and_initializer_boundary() {
     }
     program.initializer.instructions.push(instruction(
         ValueType::Unit,
-        Operation::SendSelf {
+        Operation::Send {
+            target: SendTarget::SelfActor,
             handler: 1,
             arguments: vec![0],
         },
@@ -261,7 +265,10 @@ fn pid_capabilities_support_state_messages_equality_and_null_while_forging_and_r
         .push(instruction(ValueType::Pid, Operation::SelfPid));
     program.handlers[0].function.instructions.push(instruction(
         ValueType::Pid,
-        Operation::SpawnSelf { arguments: vec![] },
+        Operation::Spawn {
+            target: ActorTarget::Local,
+            arguments: vec![],
+        },
     ));
     program.handlers[0]
         .function
@@ -323,7 +330,7 @@ fn cross_process_send_requires_local_pid_and_matching_static_one_way_protocol() 
     function.instructions.push(instruction(
         ValueType::Unit,
         Operation::Send {
-            target: 3,
+            target: SendTarget::Pid(PidTarget::Local(3)),
             handler: 0,
             arguments: vec![2],
         },
@@ -339,7 +346,7 @@ fn cross_process_send_requires_local_pid_and_matching_static_one_way_protocol() 
     ] {
         let mut invalid = program.clone();
         invalid.handlers[0].function.instructions[4].operation = Operation::Send {
-            target,
+            target: SendTarget::Pid(PidTarget::Local(target)),
             handler,
             arguments,
         };
@@ -373,7 +380,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     function.instructions.push(instruction(
         ValueType::RequestId,
         Operation::Request {
-            target: 3,
+            target: PidTarget::Local(3),
             handler: 0,
             callback: 1,
             timeout: 2,
@@ -440,7 +447,7 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     ] {
         let mut invalid = program.clone();
         invalid.handlers[0].function.instructions[4].operation = Operation::Request {
-            target,
+            target: PidTarget::Local(target),
             handler,
             callback,
             timeout,
@@ -457,7 +464,8 @@ fn requests_require_copyable_reply_local_id_and_exact_completion_protocol() {
     rejects(&invalid, "invalid Reply handler metadata");
     program.handlers[0].function.instructions.push(instruction(
         ValueType::Unit,
-        Operation::SendSelf {
+        Operation::Send {
+            target: SendTarget::SelfActor,
             handler: 1,
             arguments: vec![4, 0, 0],
         },

@@ -52,18 +52,13 @@ impl Lowerer<'_> {
                     .map(|a| self.lower_spawn_arg(a))
                     .collect::<Result<_, _>>()?;
                 let mut flattened = self.message_arguments(arg_regs)?;
-                if actor.text == self.actor_name {
+                let target = if actor.text == self.actor_name {
                     for (reg, expected_ty) in
                         flattened.iter_mut().zip(&self.init_param_types.clone())
                     {
                         *reg = self.coerce_value(*reg, *expected_ty)?;
                     }
-                    self.push(
-                        ValueType::Pid,
-                        Operation::SpawnSelf {
-                            arguments: flattened,
-                        },
-                    )
+                    ActorTarget::Local
                 } else {
                     let idx = self
                         .external_actors
@@ -75,14 +70,15 @@ impl Lowerer<'_> {
                                 actor.text
                             )
                         })?;
-                    self.push(
-                        ValueType::Pid,
-                        Operation::SpawnActor {
-                            actor: idx,
-                            arguments: flattened,
-                        },
-                    )
-                }
+                    ActorTarget::External(idx)
+                };
+                self.push(
+                    ValueType::Pid,
+                    Operation::Spawn {
+                        target,
+                        arguments: flattened,
+                    },
+                )
             }
             ExprKind::Name(name) => self.lower_name_expr(name),
             ExprKind::Map(entries) => self.lower_map_literal(entries, expression.span),

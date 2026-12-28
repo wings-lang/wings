@@ -69,17 +69,10 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::BytesSlice(ref arguments)
         | Operation::MapSet(ref arguments) => ([None, None], arguments.as_slice(), &[]),
         Operation::StringSlice(ref arguments) => ([None, None], arguments.as_slice(), &[]),
-        Operation::SendSelf { ref arguments, .. }
-        | Operation::SpawnSelf { ref arguments }
-        | Operation::SpawnActor { ref arguments, .. }
+        Operation::Spawn { ref arguments, .. }
         | Operation::SuperviseSpawn { ref arguments, .. }
         | Operation::SuperviseStartDynamic { ref arguments, .. } => ([None, None], arguments, &[]),
         Operation::SuperviseStopDynamic { child } => ([Some(child), None], &[], &[]),
-        Operation::SendAfterSelf {
-            delay,
-            ref arguments,
-            ..
-        } => ([Some(delay), None], arguments, &[]),
         Operation::Call { ref arguments, .. } => ([None, None], arguments, &[]),
         Operation::Stdlib { ref arguments, .. }
         | Operation::PackBytes { ref arguments, .. }
@@ -92,24 +85,13 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
             target,
             ref arguments,
             ..
-        }
-        | Operation::SendActor {
-            target,
-            ref arguments,
-            ..
-        } => ([Some(target), None], arguments, &[]),
+        } => ([target.pid(), None], arguments, &[]),
         Operation::SendAfter {
             target,
             delay,
             ref arguments,
             ..
-        }
-        | Operation::SendAfterActor {
-            target,
-            delay,
-            ref arguments,
-            ..
-        } => ([Some(target), Some(delay)], arguments, &[]),
+        } => ([target.pid(), Some(delay)], arguments, &[]),
         Operation::Monitor { target, .. } => ([Some(target), None], &[], &[]),
         Operation::Hostcall {
             timeout,
@@ -127,14 +109,7 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
             ref arguments,
             ref context,
             ..
-        }
-        | Operation::RequestActor {
-            target,
-            timeout,
-            ref arguments,
-            ref context,
-            ..
-        } => ([Some(target), Some(timeout)], arguments, context),
+        } => ([Some(target.pid()), Some(timeout)], arguments, context),
         Operation::CancelRequest(value)
         | Operation::CancelTimer(value)
         | Operation::Demonitor(value)

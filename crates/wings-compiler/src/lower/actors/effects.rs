@@ -44,35 +44,24 @@ impl Lowerer<'_> {
                             .handlers
                             .get(message.text.as_str())
                             .ok_or("unknown send target")?;
-                        if matches!(target.kind, ExprKind::SelfPid) {
-                            let arg_regs: Vec<Register> = arguments
-                                .iter()
-                                .map(|a| self.expression(a))
-                                .collect::<Result<_, _>>()?;
-                            let flattened = self.message_arguments(arg_regs)?;
-                            self.push(
-                                result_ty,
-                                Operation::SendSelf {
-                                    handler,
-                                    arguments: flattened,
-                                },
-                            )?
+                        let send_target = if matches!(target.kind, ExprKind::SelfPid) {
+                            SendTarget::SelfActor
                         } else {
-                            let target_reg = self.expression(target)?;
-                            let arg_regs: Vec<Register> = arguments
-                                .iter()
-                                .map(|a| self.expression(a))
-                                .collect::<Result<_, _>>()?;
-                            let flattened = self.message_arguments(arg_regs)?;
-                            self.push(
-                                result_ty,
-                                Operation::Send {
-                                    target: target_reg,
-                                    handler,
-                                    arguments: flattened,
-                                },
-                            )?
-                        }
+                            SendTarget::Pid(PidTarget::Local(self.expression(target)?))
+                        };
+                        let arg_regs: Vec<Register> = arguments
+                            .iter()
+                            .map(|a| self.expression(a))
+                            .collect::<Result<_, _>>()?;
+                        let flattened = self.message_arguments(arg_regs)?;
+                        self.push(
+                            result_ty,
+                            Operation::Send {
+                                target: send_target,
+                                handler,
+                                arguments: flattened,
+                            },
+                        )?
                     } else {
                         let (actor_idx, ext_actor) = self
                             .external_actors
@@ -93,9 +82,11 @@ impl Lowerer<'_> {
                         let flattened = self.message_arguments(arg_regs)?;
                         self.push(
                             result_ty,
-                            Operation::SendActor {
-                                target: target_reg,
-                                actor: actor_idx,
+                            Operation::Send {
+                                target: SendTarget::Pid(PidTarget::External {
+                                    actor: actor_idx,
+                                    pid: target_reg,
+                                }),
                                 handler,
                                 arguments: flattened,
                             },
@@ -130,39 +121,26 @@ impl Lowerer<'_> {
                         .handlers
                         .get(message.text.as_str())
                         .ok_or("unknown send_after target")?;
-                    if matches!(target.kind, ExprKind::SelfPid) {
-                        let delay_reg = self.expression(delay)?;
-                        let arg_regs: Vec<Register> = arguments
-                            .iter()
-                            .map(|a| self.expression(a))
-                            .collect::<Result<_, _>>()?;
-                        let flattened = self.message_arguments(arg_regs)?;
-                        self.push(
-                            result_ty,
-                            Operation::SendAfterSelf {
-                                handler,
-                                delay: delay_reg,
-                                arguments: flattened,
-                            },
-                        )?
+                    let send_target = if matches!(target.kind, ExprKind::SelfPid) {
+                        SendTarget::SelfActor
                     } else {
-                        let target_reg = self.expression(target)?;
-                        let delay_reg = self.expression(delay)?;
-                        let arg_regs: Vec<Register> = arguments
-                            .iter()
-                            .map(|a| self.expression(a))
-                            .collect::<Result<_, _>>()?;
-                        let flattened = self.message_arguments(arg_regs)?;
-                        self.push(
-                            result_ty,
-                            Operation::SendAfter {
-                                target: target_reg,
-                                handler,
-                                delay: delay_reg,
-                                arguments: flattened,
-                            },
-                        )?
-                    }
+                        SendTarget::Pid(PidTarget::Local(self.expression(target)?))
+                    };
+                    let delay_reg = self.expression(delay)?;
+                    let arg_regs: Vec<Register> = arguments
+                        .iter()
+                        .map(|a| self.expression(a))
+                        .collect::<Result<_, _>>()?;
+                    let flattened = self.message_arguments(arg_regs)?;
+                    self.push(
+                        result_ty,
+                        Operation::SendAfter {
+                            target: send_target,
+                            handler,
+                            delay: delay_reg,
+                            arguments: flattened,
+                        },
+                    )?
                 } else {
                     let (actor_idx, ext_actor) = self
                         .external_actors
@@ -184,9 +162,11 @@ impl Lowerer<'_> {
                     let flattened = self.message_arguments(arg_regs)?;
                     self.push(
                         result_ty,
-                        Operation::SendAfterActor {
-                            target: target_reg,
-                            actor: actor_idx,
+                        Operation::SendAfter {
+                            target: SendTarget::Pid(PidTarget::External {
+                                actor: actor_idx,
+                                pid: target_reg,
+                            }),
                             handler,
                             delay: delay_reg,
                             arguments: flattened,
@@ -264,22 +244,12 @@ impl Lowerer<'_> {
                         .and_then(|map| map.get(&(self.source, expression.span)))
                         .map(String::as_str)
                         .ok_or("unresolved message target")?;
-                    if target_actor == self.actor_name {
+                    let (req_target, handler) = if target_actor == self.actor_name {
                         let handler = *self
                             .handlers
                             .get(message.text.as_str())
                             .ok_or("unknown request message")?;
-                        self.push(
-                            result_ty,
-                            Operation::Request {
-                                target: target_reg,
-                                handler,
-                                callback,
-                                timeout: timeout_reg,
-                                arguments: flattened,
-                                context,
-                            },
-                        )?
+                        (PidTarget::Local(target_reg), handler)
                     } else {
                         let (actor_idx, ext_actor) = self
                             .external_actors
@@ -292,19 +262,25 @@ impl Lowerer<'_> {
                             .iter()
                             .position(|h| h.name == message.text)
                             .ok_or("unknown external request handler")?;
-                        self.push(
-                            result_ty,
-                            Operation::RequestActor {
-                                target: target_reg,
+                        (
+                            PidTarget::External {
                                 actor: actor_idx,
-                                handler,
-                                callback,
-                                timeout: timeout_reg,
-                                arguments: flattened,
-                                context,
+                                pid: target_reg,
                             },
-                        )?
-                    }
+                            handler,
+                        )
+                    };
+                    self.push(
+                        result_ty,
+                        Operation::Request {
+                            target: req_target,
+                            handler,
+                            callback,
+                            timeout: timeout_reg,
+                            arguments: flattened,
+                            context,
+                        },
+                    )?
                 };
                 if *fallible {
                     self.synthesize_submit_from_raw(raw, ValueType::RequestId)
@@ -355,14 +331,13 @@ impl Lowerer<'_> {
                         .ok_or("missing mock host request handler")?;
                     let target = self.push(
                         ValueType::Pid,
-                        Operation::SpawnActor {
-                            actor,
+                        Operation::Spawn {
+                            target: ActorTarget::External(actor),
                             arguments: Vec::new(),
                         },
                     )?;
-                    Operation::RequestActor {
-                        target,
-                        actor,
+                    Operation::Request {
+                        target: PidTarget::External { actor, pid: target },
                         handler,
                         callback,
                         timeout: timeout_reg,

@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use wings_abi::ValueType;
 use wings_ir::{
-    Comparison, ExternalActor, ExternalHandler, FormatPiece, Function, Handler, Instruction,
-    MAX_OPERATIONS, Operation, Operator, Procedure, Program, Register, SourceLocation,
+    ActorTarget, Comparison, ExternalActor, ExternalHandler, FormatPiece, Function, Handler,
+    Instruction, MAX_OPERATIONS, Operation, Operator, PidTarget, Procedure, Program, Register,
+    SendTarget, SourceLocation,
 };
 use wings_sema::{Analysis, Type};
 use wings_source::{SourceId, Span};

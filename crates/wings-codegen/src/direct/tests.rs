@@ -1,5 +1,7 @@
 use wings_abi::ValueType;
-use wings_ir::{Comparison, Function, Instruction, Operation, Operator};
+use wings_ir::{
+    ActorTarget, Comparison, Function, Instruction, Operation, Operator, PidTarget, SendTarget,
+};
 
 use super::{DirectSummary, summarize_direct_function};
 use crate::sra::RecordAnalysis;
@@ -331,7 +333,8 @@ fn send_with_scalar_arguments_is_eligible_but_uses_inline_effects() {
             int(Operation::Constant(7)),
             inst(
                 ValueType::Unit,
-                Operation::SendSelf {
+                Operation::Send {
+                    target: SendTarget::SelfActor,
                     handler: 0,
                     arguments: vec![0],
                 },
@@ -352,7 +355,8 @@ fn send_carrying_a_reference_argument_is_ineligible() {
             inst(ValueType::ListRef(0), Operation::EmptyInts),
             inst(
                 ValueType::Unit,
-                Operation::SendSelf {
+                Operation::Send {
+                    target: SendTarget::SelfActor,
                     handler: 0,
                     arguments: vec![0],
                 },
@@ -369,7 +373,15 @@ fn send_carrying_a_reference_argument_is_ineligible() {
 fn unsupported_operations_are_ineligible() {
     for operation in [
         Operation::Loop(vec![0]),
-        Operation::SpawnSelf { arguments: vec![] },
+        Operation::Spawn {
+            target: ActorTarget::Local,
+            arguments: vec![],
+        },
+        Operation::Send {
+            target: SendTarget::Pid(PidTarget::External { actor: 0, pid: 0 }),
+            handler: 0,
+            arguments: vec![],
+        },
         Operation::Collect,
         Operation::Hostcall {
             timeout: 0,

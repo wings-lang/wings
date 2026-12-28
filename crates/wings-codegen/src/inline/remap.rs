@@ -176,39 +176,12 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             function,
             arguments: remap_vec(arguments, map),
         },
-        Operation::SendSelf {
-            handler,
-            ref arguments,
-        } => Operation::SendSelf {
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SendAfterSelf {
-            delay,
-            handler,
-            ref arguments,
-        } => Operation::SendAfterSelf {
-            delay: map[delay],
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
         Operation::Send {
             target,
             handler,
             ref arguments,
         } => Operation::Send {
-            target: map[target],
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SendActor {
-            target,
-            actor,
-            handler,
-            ref arguments,
-        } => Operation::SendActor {
-            target: map[target],
-            actor,
+            target: target.remap(|reg| map[reg]),
             handler,
             arguments: remap_vec(arguments, map),
         },
@@ -218,21 +191,8 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             handler,
             ref arguments,
         } => Operation::SendAfter {
-            target: map[target],
+            target: target.remap(|reg| map[reg]),
             delay: map[delay],
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SendAfterActor {
-            target,
-            delay,
-            actor,
-            handler,
-            ref arguments,
-        } => Operation::SendAfterActor {
-            target: map[target],
-            delay: map[delay],
-            actor,
             handler,
             arguments: remap_vec(arguments, map),
         },
@@ -260,14 +220,11 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
         },
         Operation::SelfPid => Operation::SelfPid,
         Operation::StopSelf => Operation::StopSelf,
-        Operation::SpawnSelf { ref arguments } => Operation::SpawnSelf {
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SpawnActor {
-            actor,
+        Operation::Spawn {
+            target,
             ref arguments,
-        } => Operation::SpawnActor {
-            actor,
+        } => Operation::Spawn {
+            target,
             arguments: remap_vec(arguments, map),
         },
         Operation::Request {
@@ -278,25 +235,8 @@ pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation
             ref arguments,
             ref context,
         } => Operation::Request {
-            target: map[target],
+            target: target.remap(|reg| map[reg]),
             timeout: map[timeout],
-            handler,
-            callback,
-            arguments: remap_vec(arguments, map),
-            context: remap_vec(context, map),
-        },
-        Operation::RequestActor {
-            target,
-            timeout,
-            actor,
-            handler,
-            callback,
-            ref arguments,
-            ref context,
-        } => Operation::RequestActor {
-            target: map[target],
-            timeout: map[timeout],
-            actor,
             handler,
             callback,
             arguments: remap_vec(arguments, map),

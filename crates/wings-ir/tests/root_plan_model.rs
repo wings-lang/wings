@@ -153,9 +153,7 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
         | Operation::JsonExtend(arguments)
         | Operation::RecordNew { arguments, .. }
         | Operation::Stdlib { arguments, .. }
-        | Operation::SendSelf { arguments, .. }
-        | Operation::SpawnSelf { arguments }
-        | Operation::SpawnActor { arguments, .. }
+        | Operation::Spawn { arguments, .. }
         | Operation::SuperviseStartDynamic { arguments, .. }
         | Operation::SuperviseSpawn { arguments, .. }
         | Operation::Call { arguments, .. }
@@ -170,25 +168,19 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
             out.extend_from_slice(exits);
             out
         }
-        Operation::SendAfterSelf {
-            delay, arguments, ..
-        }
-        | Operation::Hostcall {
-            timeout: delay,
-            arguments,
-        }
-        | Operation::Send {
-            target: delay,
-            arguments,
-            ..
-        }
-        | Operation::SendActor {
-            target: delay,
-            arguments,
-            ..
-        } => {
+        Operation::Hostcall { timeout, arguments } => {
             let mut out = Vec::with_capacity(1 + arguments.len());
-            out.push(*delay);
+            out.push(*timeout);
+            out.extend_from_slice(arguments);
+            out
+        }
+        Operation::Send {
+            target, arguments, ..
+        } => {
+            let mut out = Vec::with_capacity(usize::from(target.pid().is_some()) + arguments.len());
+            if let Some(pid) = target.pid() {
+                out.push(pid);
+            }
             out.extend_from_slice(arguments);
             out
         }
@@ -197,15 +189,11 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
             delay,
             arguments,
             ..
-        }
-        | Operation::SendAfterActor {
-            target,
-            delay,
-            arguments,
-            ..
         } => {
             let mut out = Vec::with_capacity(2 + arguments.len());
-            out.push(*target);
+            if let Some(pid) = target.pid() {
+                out.push(pid);
+            }
             out.push(*delay);
             out.extend_from_slice(arguments);
             out
@@ -228,16 +216,9 @@ fn direct_uses(op: &Operation) -> Vec<Register> {
             arguments,
             context,
             ..
-        }
-        | Operation::RequestActor {
-            target,
-            timeout,
-            arguments,
-            context,
-            ..
         } => {
             let mut out = Vec::with_capacity(2 + arguments.len() + context.len());
-            out.push(*target);
+            out.push(target.pid());
             out.push(*timeout);
             out.extend_from_slice(arguments);
             out.extend_from_slice(context);

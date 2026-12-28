@@ -362,21 +362,13 @@ fn effect_scratch_bytes(function: &Function) -> Option<u32> {
         .iter()
         .filter(|instruction| instruction.operation.is_effect())
         .map(|instruction| match &instruction.operation {
-            Operation::SendSelf { arguments, .. }
-            | Operation::SendAfterSelf { arguments, .. }
-            | Operation::Send { arguments, .. }
-            | Operation::SendActor { arguments, .. }
+            Operation::Send { arguments, .. }
             | Operation::SendAfter { arguments, .. }
-            | Operation::SendAfterActor { arguments, .. }
             | Operation::Hostcall { arguments, .. }
-            | Operation::SpawnSelf { arguments }
-            | Operation::SpawnActor { arguments, .. }
+            | Operation::Spawn { arguments, .. }
             | Operation::SuperviseSpawn { arguments, .. }
             | Operation::SuperviseStartDynamic { arguments, .. } => arguments.len(),
             Operation::Request {
-                arguments, context, ..
-            }
-            | Operation::RequestActor {
                 arguments, context, ..
             }
             | Operation::AsyncHostcall {
@@ -570,7 +562,7 @@ pub(super) fn configure_body_signature(
 mod tests {
     use super::*;
     use wings_abi::ValueType;
-    use wings_ir::Instruction;
+    use wings_ir::{Instruction, PidTarget, SendTarget};
 
     fn record_new_function(fields: usize) -> Function {
         Function {
@@ -612,7 +604,7 @@ mod tests {
             instructions: vec![Instruction {
                 ty: ValueType::Unit,
                 operation: Operation::Send {
-                    target: 0,
+                    target: SendTarget::Pid(PidTarget::Local(0)),
                     handler: 1,
                     arguments: vec![2, 3],
                 },
@@ -647,7 +639,7 @@ mod tests {
             instructions: vec![Instruction {
                 ty: ValueType::RequestId,
                 operation: Operation::Request {
-                    target: 0,
+                    target: PidTarget::Local(0),
                     handler: 1,
                     callback: 2,
                     timeout: 3,

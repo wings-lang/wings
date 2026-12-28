@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
 use wings_compiler::{check, explain_build, lower_app, requirements};
-use wings_ir::Operation;
+use wings_ir::{Operation, PidTarget};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -106,13 +106,21 @@ actor Main {
         .function
         .instructions
         .iter()
-        .filter(|i| matches!(i.operation, Operation::RequestActor { .. }))
+        .filter(|i| {
+            matches!(
+                i.operation,
+                Operation::Request {
+                    target: PidTarget::External { .. },
+                    ..
+                }
+            )
+        })
         .count();
     assert_eq!(
         if_count, 0,
         "single-candidate dispatch must not emit branches"
     );
-    assert_eq!(req_count, 1, "expected single direct RequestActor");
+    assert_eq!(req_count, 1, "expected single direct external Request");
 }
 
 #[test]
@@ -188,12 +196,20 @@ actor Main {
         .instructions
         .iter()
         .filter_map(|i| match i.operation {
-            Operation::RequestActor { actor, handler, .. } => Some((actor, handler)),
+            Operation::Request {
+                target: PidTarget::External { actor, .. },
+                handler,
+                ..
+            } => Some((actor, handler)),
             _ => None,
         })
         .collect();
     assert_eq!(if_count, 1, "two candidates should emit one tag branch");
-    assert_eq!(req_ops.len(), 2, "expected one RequestActor per candidate");
+    assert_eq!(
+        req_ops.len(),
+        2,
+        "expected one external Request per candidate"
+    );
     // StoreA.put is handler 0, StoreB.put is handler 2 (different declaration orders).
     assert_ne!(
         req_ops[0].1, req_ops[1].1,

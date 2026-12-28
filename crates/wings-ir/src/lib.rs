@@ -14,6 +14,77 @@ pub(crate) const MAX_LITERAL_BYTES: usize = 1 << 20;
 
 pub type Register = usize;
 
+/// Target actor type for [`Operation::Spawn`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorTarget {
+    Local,
+    External(usize),
+}
+
+/// Target actor + explicit PID register for [`Operation::Request`] and
+/// PID-addressed sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PidTarget {
+    Local(Register),
+    External { actor: usize, pid: Register },
+}
+
+impl PidTarget {
+    pub const fn pid(self) -> Register {
+        match self {
+            Self::Local(pid) | Self::External { pid, .. } => pid,
+        }
+    }
+
+    pub const fn actor(self) -> ActorTarget {
+        match self {
+            Self::Local(_) => ActorTarget::Local,
+            Self::External { actor, .. } => ActorTarget::External(actor),
+        }
+    }
+
+    pub fn remap(self, mut map: impl FnMut(Register) -> Register) -> Self {
+        match self {
+            Self::Local(pid) => Self::Local(map(pid)),
+            Self::External { actor, pid } => Self::External {
+                actor,
+                pid: map(pid),
+            },
+        }
+    }
+}
+
+/// Target for [`Operation::Send`] and [`Operation::SendAfter`], ruling out
+/// an external actor with an implicit self PID by construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendTarget {
+    SelfActor,
+    Pid(PidTarget),
+}
+
+impl SendTarget {
+    pub const fn pid(self) -> Option<Register> {
+        match self {
+            Self::SelfActor => None,
+            Self::Pid(target) => Some(target.pid()),
+        }
+    }
+
+    pub const fn actor(self) -> ActorTarget {
+        match self {
+            Self::SelfActor => ActorTarget::Local,
+            Self::Pid(target) => target.actor(),
+        }
+    }
+
+    pub fn remap(self, map: impl FnMut(Register) -> Register) -> Self {
+        match self {
+            Self::SelfActor => Self::SelfActor,
+            Self::Pid(target) => Self::Pid(target.remap(map)),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarListCursor {
     HasNext,
@@ -175,47 +246,22 @@ pub enum Operation {
     JsonPush(Register, Register),
     JsonItem(Register, Register),
     JsonKeys(Register),
-    SendSelf {
-        handler: usize,
-        arguments: Vec<Register>,
-    },
-    SendAfterSelf {
-        handler: usize,
-        delay: Register,
-        arguments: Vec<Register>,
-    },
     NullPid,
     NullRequestId,
     IntToRequestId(Register),
     SelfPid,
     StopSelf,
-    SpawnSelf {
-        arguments: Vec<Register>,
-    },
-    SpawnActor {
-        actor: usize,
+    Spawn {
+        target: ActorTarget,
         arguments: Vec<Register>,
     },
     Send {
-        target: Register,
-        handler: usize,
-        arguments: Vec<Register>,
-    },
-    SendActor {
-        target: Register,
-        actor: usize,
+        target: SendTarget,
         handler: usize,
         arguments: Vec<Register>,
     },
     SendAfter {
-        target: Register,
-        handler: usize,
-        delay: Register,
-        arguments: Vec<Register>,
-    },
-    SendAfterActor {
-        target: Register,
-        actor: usize,
+        target: SendTarget,
         handler: usize,
         delay: Register,
         arguments: Vec<Register>,
@@ -235,16 +281,7 @@ pub enum Operation {
         context: Vec<Register>,
     },
     Request {
-        target: Register,
-        handler: usize,
-        callback: usize,
-        timeout: Register,
-        arguments: Vec<Register>,
-        context: Vec<Register>,
-    },
-    RequestActor {
-        target: Register,
-        actor: usize,
+        target: PidTarget,
         handler: usize,
         callback: usize,
         timeout: Register,
@@ -306,21 +343,15 @@ impl Operation {
     pub fn is_effect(&self) -> bool {
         matches!(
             self,
-            Self::SendSelf { .. }
-                | Self::SendAfterSelf { .. }
-                | Self::Send { .. }
-                | Self::SendActor { .. }
+            Self::Send { .. }
                 | Self::SendAfter { .. }
-                | Self::SendAfterActor { .. }
                 | Self::Monitor { .. }
                 | Self::Hostcall { .. }
                 | Self::AsyncHostcall { .. }
                 | Self::SelfPid
                 | Self::StopSelf
-                | Self::SpawnSelf { .. }
-                | Self::SpawnActor { .. }
+                | Self::Spawn { .. }
                 | Self::Request { .. }
-                | Self::RequestActor { .. }
                 | Self::CancelRequest(_)
                 | Self::CancelTimer(_)
                 | Self::Demonitor(_)

@@ -273,17 +273,40 @@ fn lower_app_produces_one_program_per_actor_with_external_metadata() {
     }
     let main = &programs[1];
     let boot = &handler(main, "boot").function;
-    // Cross-actor spawn uses the actor-table index rather than SpawnSelf.
-    let spawns = positions(boot, |op| matches!(op, Operation::SpawnActor { .. }));
+    // Cross-actor spawn uses ActorTarget::External rather than ActorTarget::Local.
+    let spawns = positions(boot, |op| {
+        matches!(
+            op,
+            Operation::Spawn {
+                target: ActorTarget::External(_),
+                ..
+            }
+        )
+    });
     assert_eq!(spawns.len(), 1);
-    let Operation::SpawnActor { actor, .. } = op_at(boot, spawns[0]) else {
+    let Operation::Spawn {
+        target: ActorTarget::External(actor),
+        ..
+    } = op_at(boot, spawns[0])
+    else {
         unreachable!()
     };
     assert_eq!(*actor, 0, "Worker precedes Main in the actor table");
-    let requests = positions(boot, |op| matches!(op, Operation::RequestActor { .. }));
+    let requests = positions(boot, |op| {
+        matches!(
+            op,
+            Operation::Request {
+                target: PidTarget::External { .. },
+                ..
+            }
+        )
+    });
     assert_eq!(requests.len(), 1);
-    let Operation::RequestActor {
-        actor: request_actor,
+    let Operation::Request {
+        target: PidTarget::External {
+            actor: request_actor,
+            ..
+        },
         handler: request_handler,
         ..
     } = op_at(boot, requests[0])
@@ -313,11 +336,23 @@ fn lower_app_cross_actor_sends_use_send_actor_and_send_after_actor() {
     let programs = lower_app(&check(source)).unwrap();
     let boot = &handler(&programs[1], "boot").function;
     assert_eq!(
-        count(boot, |op| matches!(op, Operation::SendActor { .. })),
+        count(boot, |op| matches!(
+            op,
+            Operation::Send {
+                target: SendTarget::Pid(PidTarget::External { .. }),
+                ..
+            }
+        )),
         1
     );
     assert_eq!(
-        count(boot, |op| matches!(op, Operation::SendAfterActor { .. })),
+        count(boot, |op| matches!(
+            op,
+            Operation::SendAfter {
+                target: SendTarget::Pid(PidTarget::External { .. }),
+                ..
+            }
+        )),
         1
     );
 }
@@ -340,11 +375,23 @@ fn lower_app_self_spawn_within_bundle_still_uses_spawn_self() {
     let programs = lower_app(&check(source)).unwrap();
     let boot = &handler(&programs[1], "boot").function;
     assert_eq!(
-        count(boot, |op| matches!(op, Operation::SpawnSelf { .. })),
+        count(boot, |op| matches!(
+            op,
+            Operation::Spawn {
+                target: ActorTarget::Local,
+                ..
+            }
+        )),
         1
     );
     assert_eq!(
-        count(boot, |op| matches!(op, Operation::SpawnActor { .. })),
+        count(boot, |op| matches!(
+            op,
+            Operation::Spawn {
+                target: ActorTarget::External(_),
+                ..
+            }
+        )),
         0
     );
 }

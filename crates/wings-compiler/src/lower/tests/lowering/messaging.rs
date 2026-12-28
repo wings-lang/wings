@@ -22,11 +22,23 @@ fn null_self_and_spawn_lower_to_pid_operations() {
     assert!(count(function, |op| matches!(op, Operation::NullPid)) >= 2);
     assert_eq!(count(function, |op| matches!(op, Operation::SelfPid)), 1);
     assert_eq!(
-        count(function, |op| matches!(op, Operation::SpawnSelf { .. })),
+        count(function, |op| matches!(
+            op,
+            Operation::Spawn {
+                target: ActorTarget::Local,
+                ..
+            }
+        )),
         2
     );
     assert_eq!(
-        count(function, |op| matches!(op, Operation::SpawnActor { .. })),
+        count(function, |op| matches!(
+            op,
+            Operation::Spawn {
+                target: ActorTarget::External(_),
+                ..
+            }
+        )),
         0
     );
     // is_null lowers to an equality compare against a fresh null pid.
@@ -55,11 +67,27 @@ fn send_to_self_uses_send_self_while_send_to_pid_uses_send() {
         "#,
     );
     let function = &handler(&program, "t").function;
-    let self_sends = positions(function, |op| matches!(op, Operation::SendSelf { .. }));
-    let sends = positions(function, |op| matches!(op, Operation::Send { .. }));
+    let self_sends = positions(function, |op| {
+        matches!(
+            op,
+            Operation::Send {
+                target: SendTarget::SelfActor,
+                ..
+            }
+        )
+    });
+    let sends = positions(function, |op| {
+        matches!(
+            op,
+            Operation::Send {
+                target: SendTarget::Pid(PidTarget::Local(_)),
+                ..
+            }
+        )
+    });
     assert_eq!(self_sends.len(), 1);
     assert_eq!(sends.len(), 1);
-    let Operation::SendSelf {
+    let Operation::Send {
         handler: self_handler,
         ..
     } = op_at(function, self_sends[0])
@@ -93,9 +121,17 @@ fn send_after_to_self_lowers_to_send_after_self_with_delay() {
         "#,
     );
     let function = &handler(&program, "t").function;
-    let timers = positions(function, |op| matches!(op, Operation::SendAfterSelf { .. }));
+    let timers = positions(function, |op| {
+        matches!(
+            op,
+            Operation::SendAfter {
+                target: SendTarget::SelfActor,
+                ..
+            }
+        )
+    });
     assert_eq!(timers.len(), 2);
-    let Operation::SendAfterSelf { delay, .. } = op_at(function, timers[0]) else {
+    let Operation::SendAfter { delay, .. } = op_at(function, timers[0]) else {
         unreachable!()
     };
     assert!(matches!(op_at(function, *delay), Operation::Constant(250)));
@@ -117,11 +153,23 @@ fn send_after_to_spawned_pid_lowers_to_send_after() {
     );
     let function = &handler(&program, "t").function;
     assert_eq!(
-        count(function, |op| matches!(op, Operation::SendAfter { .. })),
+        count(function, |op| matches!(
+            op,
+            Operation::SendAfter {
+                target: SendTarget::Pid(PidTarget::Local(_)),
+                ..
+            }
+        )),
         1
     );
     assert_eq!(
-        count(function, |op| matches!(op, Operation::SendAfterSelf { .. })),
+        count(function, |op| matches!(
+            op,
+            Operation::SendAfter {
+                target: SendTarget::SelfActor,
+                ..
+            }
+        )),
         0
     );
 }
@@ -148,7 +196,15 @@ fn ask_lowers_to_request_with_linked_completion_callback() {
         "#,
     );
     let function = &handler(&program, "t").function;
-    let requests = positions(function, |op| matches!(op, Operation::Request { .. }));
+    let requests = positions(function, |op| {
+        matches!(
+            op,
+            Operation::Request {
+                target: PidTarget::Local(_),
+                ..
+            }
+        )
+    });
     assert_eq!(requests.len(), 1);
     let Operation::Request {
         handler: request_handler,

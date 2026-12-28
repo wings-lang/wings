@@ -3,7 +3,7 @@ use crate::llvm::{
     Module, ObjectModule, Value, types,
 };
 use wings_abi::{DirectScalarIo, STATUS_BUDGET_EXHAUSTED, STATUS_CANCELLED};
-use wings_ir::{Function, Operation};
+use wings_ir::{Function, Operation, PidTarget, SendTarget};
 
 use crate::emit::{ScalarParams, emit_pure_scalar, is_pure_scalar};
 use crate::sra::RecordAnalysis;
@@ -261,9 +261,11 @@ pub(super) fn summarize_direct_function(
                 };
                 acc.base_steps = next;
             }
-            Operation::SendSelf { ref arguments, .. } | Operation::Send { ref arguments, .. }
-                if instruction.ty == wings_abi::ValueType::Unit =>
-            {
+            Operation::Send {
+                target: SendTarget::SelfActor | SendTarget::Pid(PidTarget::Local(_)),
+                ref arguments,
+                ..
+            } if instruction.ty == wings_abi::ValueType::Unit => {
                 if arguments
                     .iter()
                     .any(|&reg| function.instructions[reg].ty.is_reference())

@@ -89,7 +89,11 @@ fn named_message_parameters_expand_to_typed_leaves_and_rebuild_independent_recor
     let start = &program.handlers[1].function;
     assert!(start.instructions.iter().any(|instruction| matches!(
         &instruction.operation,
-        Operation::SendSelf { arguments, .. } if arguments.len() == 6
+        Operation::Send {
+            target: SendTarget::SelfActor,
+            arguments,
+            ..
+        } if arguments.len() == 6
     )));
 }
 

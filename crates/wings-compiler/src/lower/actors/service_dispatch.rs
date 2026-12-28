@@ -55,16 +55,9 @@ impl Lowerer<'_> {
         arguments: &[Register],
         result_ty: ValueType,
     ) -> Result<Register, String> {
-        if target_actor == self.actor_name {
+        let (target, handler) = if target_actor == self.actor_name {
             let handler = *self.handlers.get(message).ok_or("unknown send target")?;
-            self.push(
-                result_ty,
-                Operation::Send {
-                    target: pid_reg,
-                    handler,
-                    arguments: arguments.to_vec(),
-                },
-            )
+            (SendTarget::Pid(PidTarget::Local(pid_reg)), handler)
         } else {
             let (actor_idx, ext_actor) = self
                 .external_actors
@@ -77,16 +70,22 @@ impl Lowerer<'_> {
                 .iter()
                 .position(|h| h.name == message)
                 .ok_or("unknown external send handler")?;
-            self.push(
-                result_ty,
-                Operation::SendActor {
-                    target: pid_reg,
+            (
+                SendTarget::Pid(PidTarget::External {
                     actor: actor_idx,
-                    handler,
-                    arguments: arguments.to_vec(),
-                },
+                    pid: pid_reg,
+                }),
+                handler,
             )
-        }
+        };
+        self.push(
+            result_ty,
+            Operation::Send {
+                target,
+                handler,
+                arguments: arguments.to_vec(),
+            },
+        )
     }
 
     pub(crate) fn lower_service_send(
@@ -179,22 +178,12 @@ impl Lowerer<'_> {
         pid_reg: Register,
         spec: &ServiceAskSpec<'_>,
     ) -> Result<Register, String> {
-        if target_actor == self.actor_name {
+        let (target, handler) = if target_actor == self.actor_name {
             let handler = *self
                 .handlers
                 .get(spec.message)
                 .ok_or("unknown request message")?;
-            self.push(
-                spec.result_ty,
-                Operation::Request {
-                    target: pid_reg,
-                    handler,
-                    callback: spec.callback,
-                    timeout: spec.timeout,
-                    arguments: spec.arguments.to_vec(),
-                    context: spec.context.to_vec(),
-                },
-            )
+            (PidTarget::Local(pid_reg), handler)
         } else {
             let (actor_idx, ext_actor) = self
                 .external_actors
@@ -207,19 +196,25 @@ impl Lowerer<'_> {
                 .iter()
                 .position(|h| h.name == spec.message)
                 .ok_or("unknown external request handler")?;
-            self.push(
-                spec.result_ty,
-                Operation::RequestActor {
-                    target: pid_reg,
+            (
+                PidTarget::External {
                     actor: actor_idx,
-                    handler,
-                    callback: spec.callback,
-                    timeout: spec.timeout,
-                    arguments: spec.arguments.to_vec(),
-                    context: spec.context.to_vec(),
+                    pid: pid_reg,
                 },
+                handler,
             )
-        }
+        };
+        self.push(
+            spec.result_ty,
+            Operation::Request {
+                target,
+                handler,
+                callback: spec.callback,
+                timeout: spec.timeout,
+                arguments: spec.arguments.to_vec(),
+                context: spec.context.to_vec(),
+            },
+        )
     }
 
     pub(crate) fn lower_service_ask(

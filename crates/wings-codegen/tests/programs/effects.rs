@@ -29,7 +29,8 @@ fn builds_self_send_and_monitor_effect_handlers() {
                 int(Operation::Argument(0)),
                 instruction(
                     ValueType::Unit,
-                    Operation::SendSelf {
+                    Operation::Send {
+                        target: SendTarget::SelfActor,
                         handler: 0,
                         arguments: vec![1],
                     },
@@ -106,7 +107,8 @@ fn builds_send_after_self_effect_handler() {
                 int(Operation::Constant(50)),
                 instruction(
                     ValueType::Unit,
-                    Operation::SendAfterSelf {
+                    Operation::SendAfter {
+                        target: SendTarget::SelfActor,
                         delay: 2,
                         handler: 0,
                         arguments: vec![1],
@@ -158,7 +160,13 @@ fn builds_spawn_self_and_collect_handler() {
         Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::Pid, Operation::SpawnSelf { arguments: vec![] }),
+                instruction(
+                    ValueType::Pid,
+                    Operation::Spawn {
+                        target: ActorTarget::Local,
+                        arguments: vec![],
+                    },
+                ),
                 instruction(ValueType::Unit, Operation::Collect),
                 int(Operation::Constant(0)),
             ],
