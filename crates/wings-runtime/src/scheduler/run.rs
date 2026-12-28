@@ -185,7 +185,7 @@ pub(super) fn worker(
                     worker.hot = false;
                     continue;
                 };
-                let has_work = || {
+                let has_ready_work = || {
                     !shared.run_queues.is_empty(index)
                         || {
                             let m = shared.run_queues.ready_mask.load(Ordering::Acquire);
@@ -193,20 +193,23 @@ pub(super) fn worker(
                                 || ((m & !watch) != 0 && shared.run_queues.has_stealable(index))
                         }
                         || shared.has_stealable_suspended()
-                        || shared.run_queues.timer_due()
                 };
+                let mut now = spin_start;
                 let mut backoff = super::locks::Backoff::new();
-                while !has_work() {
+                while !has_ready_work() && !shared.run_queues.timer_due_at(now) {
                     for _ in 0..8 {
-                        if has_work() {
+                        if has_ready_work() || shared.run_queues.timer_due_at(now) {
                             break;
                         }
                         backoff.spin();
                     }
-                    if has_work() {
+                    if has_ready_work() {
                         break;
                     }
-                    let now = Instant::now();
+                    now = Instant::now();
+                    if shared.run_queues.timer_due_at(now) {
+                        break;
+                    }
                     if solo && !shared.run_queues.is_solo_awake(index) {
                         solo = false;
                         if let Some(peer_deadline) = spin_start.checked_add(PEER_SPIN_WINDOW) {
@@ -218,7 +221,7 @@ pub(super) fn worker(
                         break;
                     }
                 }
-                if has_work() {
+                if has_ready_work() || shared.run_queues.timer_due_at(now) {
                     continue;
                 }
             }

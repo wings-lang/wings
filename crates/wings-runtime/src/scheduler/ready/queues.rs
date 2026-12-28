@@ -207,6 +207,22 @@ impl RunQueues {
     }
 
     #[inline]
+    pub(in crate::scheduler) fn timer_due_now(&self) -> Option<Instant> {
+        let next = self.next_timer_ns.load(Ordering::Acquire);
+        if next == u64::MAX {
+            return None;
+        }
+        let now = self.clock.now();
+        (self.clock.elapsed_ns_at(now) >= next).then_some(now)
+    }
+
+    #[inline]
+    pub(in crate::scheduler) fn timer_due_at(&self, now: Instant) -> bool {
+        let next = self.next_timer_ns.load(Ordering::Acquire);
+        next != u64::MAX && self.clock.elapsed_ns_at(now) >= next
+    }
+
+    #[inline]
     pub(in crate::scheduler) fn next_timer_wait(&self, default: Duration) -> Option<Duration> {
         let next = self.next_timer_ns.load(Ordering::SeqCst);
         if next == u64::MAX {
