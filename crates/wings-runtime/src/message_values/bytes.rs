@@ -601,4 +601,18 @@ impl BytePayload {
         }
         Ok(())
     }
+
+    #[inline]
+    pub(crate) fn admit_into_envelope(
+        &mut self,
+        target: &ResourceAccount,
+        envelope_bytes: u64,
+    ) -> Result<u32, crate::RuntimeError> {
+        if self.completion {
+            return Err(crate::RuntimeError::Other(
+                "shared byte completion cannot be transferred as a message",
+            ));
+        }
+        target.admit_envelope_with_bytes(envelope_bytes, &mut self.charge)
+    }
 }

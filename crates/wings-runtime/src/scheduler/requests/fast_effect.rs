@@ -96,10 +96,8 @@ impl EffectSendTarget {
                 {
                     return reject(wings_abi::SUBMIT_REJECT_OTHER);
                 }
-                if bytes.transfer(&target.inner.account).is_err() {
-                    return reject(wings_abi::SUBMIT_REJECT_TARGET_FULL);
-                }
-                let Ok(charge_bytes) = target.inner.account.reserve_envelope_raw(
+                let Ok(charge_bytes) = bytes.admit_into_envelope(
+                    &target.inner.account,
                     std::mem::size_of::<Envelope>() as u64
                         + MessageArguments::overflow_bytes(arguments.as_slice().len())
                         + lists.overflow_bytes(),
@@ -437,10 +435,8 @@ impl Shared {
                 }
                 let local_lists = std::mem::take(&mut lists);
                 let mut local_bytes = std::mem::take(&mut bytes);
-                if local_bytes.transfer(&target_mb.inner.account).is_err() {
-                    return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL));
-                }
-                let Ok(charge_bytes) = target_mb.inner.account.reserve_envelope_raw(
+                let Ok(charge_bytes) = local_bytes.admit_into_envelope(
+                    &target_mb.inner.account,
                     std::mem::size_of::<Envelope>() as u64
                         + MessageArguments::overflow_bytes(arguments.as_slice().len())
                         + local_lists.overflow_bytes(),

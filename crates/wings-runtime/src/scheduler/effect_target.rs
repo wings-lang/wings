@@ -420,10 +420,8 @@ impl EffectSendTarget {
                     {
                         return (reject(wings_abi::SUBMIT_REJECT_OTHER), None);
                     }
-                    if bytes.transfer(&target.inner.account).is_err() {
-                        return (reject(wings_abi::SUBMIT_REJECT_TARGET_FULL), None);
-                    }
-                    let charge_bytes = match target.inner.account.reserve_envelope_raw(
+                    let charge_bytes = match bytes.admit_into_envelope(
+                        &target.inner.account,
                         std::mem::size_of::<Envelope>() as u64
                             + MessageArguments::overflow_bytes(arguments.as_slice().len())
                             + lists.overflow_bytes(),

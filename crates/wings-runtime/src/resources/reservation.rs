@@ -134,6 +134,68 @@ impl ResourceAccount {
         Ok(compact_bytes)
     }
 
+    /// Reserves an envelope's `{ bytes: envelope_bytes, messages: 1 }` and
+    /// transfers `payload_charge` (a single-dimension bytes reservation) onto
+    /// `self` in a single merged process-level atomic RMW when both accounts
+    /// belong to the same tenant (or are the same account).
+    ///
+    /// On success, the payload's byte reservation is merged into the returned
+    /// compact `u32` envelope byte count (and `payload_charge` is consumed
+    /// without dropping its bytes), eliminating both the extra atomic RMW on
+    /// transfer and the separate `Reservation` refund when the envelope drops.
+    /// When the combined byte total would overflow `u32` or the accounts span
+    /// different tenants, falls back to independent transfer + envelope reserve.
+    #[inline]
+    pub(crate) fn admit_envelope_with_bytes(
+        &self,
+        envelope_bytes: u64,
+        payload_charge: &mut Option<Reservation>,
+    ) -> Result<u32, crate::RuntimeError> {
+        let Some(charge) = payload_charge.as_mut() else {
+            return self.reserve_envelope_raw(envelope_bytes);
+        };
+        if let Some((0, extra_bytes)) = charge.amount.single_dimension() {
+            let total_bytes = envelope_bytes.saturating_add(extra_bytes);
+            if let Ok(compact_total) = u32::try_from(total_bytes) {
+                if charge.account.same(self) {
+                    // Same account already holds `extra_bytes` at all 3 levels;
+                    // reserve only `envelope_bytes` + 1 message and fold
+                    // `extra_bytes` into the envelope's compact byte charge.
+                    self.reserve_packed_status(envelope_bytes, 1, 0)
+                        .map_err(crate::RuntimeError::ResourceExhausted)?;
+                    let taken = payload_charge.take().expect("checked Some");
+                    let _ = taken.into_raw_bytes();
+                    return Ok(compact_total);
+                }
+                if let (Some(src_parent), Some(dst_parent)) =
+                    (charge.account.node.parent.as_ref(), self.node.parent.as_ref())
+                    && src_parent.same(dst_parent)
+                {
+                    // Same tenant: `extra_bytes` is already charged at Tenant
+                    // and Runtime! We only need:
+                    // - Process(self): +`(envelope_bytes + extra_bytes)` bytes, +1 msg
+                    // - Tenant & Runtime: +`envelope_bytes` bytes, +1 msg
+                    // - Process(source): -`extra_bytes` bytes
+                    if let Err(exhaustion) = self.try_add_packed(total_bytes, 1) {
+                        return Err(crate::RuntimeError::ResourceExhausted(exhaustion));
+                    }
+                    if let Err(exhaustion) =
+                        dst_parent.reserve_packed_status(envelope_bytes, 1, 0)
+                    {
+                        self.sub_packed(total_bytes, 1);
+                        return Err(crate::RuntimeError::ResourceExhausted(exhaustion));
+                    }
+                    let taken = payload_charge.take().expect("checked Some");
+                    taken.account.sub_bytes_local(extra_bytes);
+                    let _ = taken.into_raw_bytes();
+                    return Ok(compact_total);
+                }
+            }
+        }
+        charge.transfer(self)?;
+        self.reserve_envelope_raw(envelope_bytes)
+    }
+
     /// Reserves both an envelope (`bytes + messages: 1`) and an ingress
     /// request (`requests: 1`) across the three levels, then splits the
     /// ownership into independent handles without cloning `account` for the envelope.
@@ -433,6 +495,36 @@ impl Reservation {
             ));
         }
         if self.amount.is_zero() {
+            self.account = target.clone();
+            return Ok(());
+        }
+        // Fast path: two sibling processes under the same tenant (the common
+        // same-tenant actor-to-actor message transfer). Both share the exact
+        // same tenant and runtime ancestors, so only the process-level byte
+        // counters change — avoiding `path()` array scans and `gate` locks.
+        if let (Some(src_parent), Some(dst_parent)) =
+            (self.account.node.parent.as_ref(), target.node.parent.as_ref())
+            && src_parent.same(dst_parent)
+        {
+            if let Some((0, bytes)) = self.amount.single_dimension() {
+                if let Err(exhaustion) = target.try_add_bytes_local(bytes) {
+                    return Err(crate::RuntimeError::ResourceExhausted(exhaustion));
+                }
+                self.account.sub_bytes_local(bytes);
+                self.account = target.clone();
+                return Ok(());
+            }
+            let guard = self.amount.is_multi_dimensional().then(|| {
+                target
+                    .gate()
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+            });
+            if let Err(exhaustion) = target.try_add_node(self.amount) {
+                return Err(crate::RuntimeError::ResourceExhausted(exhaustion));
+            }
+            self.account.sub_node(self.amount);
+            drop(guard);
             self.account = target.clone();
             return Ok(());
         }
