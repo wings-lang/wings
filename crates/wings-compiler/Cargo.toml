@@ -19,10 +19,13 @@ serde_json.workspace = true
 sha2 = "0.10"
 tempfile = "3"
 wings-source.workspace = true
+wings-analysis.workspace = true
 wings-sema.workspace = true
+wings-project.workspace = true
 wings-syntax.workspace = true
 wings-abi.workspace = true
 wings-ir.workspace = true
+wings-artifact.workspace = true
 wings-codegen.workspace = true
 
 [dev-dependencies]

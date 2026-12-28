@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wings_artifact::{MANIFEST_FILE, MAX_LIBRARY_BYTES};
+use wings_artifact::{MANIFEST_FILE, MAX_LIBRARY_BYTES, library_name};
+use wings_codegen::{BundleOptions, CompiledArtifact};
 use wings_ir::Program;
 
 struct Staging(PathBuf);
@@ -86,11 +87,32 @@ impl Drop for Staging {
     }
 }
 
-pub fn build_exe(
+pub(crate) fn write_artifact_dir(
+    programs: &[Program],
+    artifact: &CompiledArtifact,
+    directory: &Path,
+    create_error: &str,
+) -> Result<(), String> {
+    fs::create_dir(directory).map_err(|error| format!("{create_error}: {error}"))?;
+    let write_inner = (|| -> Result<(), String> {
+        fs::write(directory.join(library_name()), artifact.object())
+            .map_err(|error| error.to_string())?;
+        fs::write(directory.join(MANIFEST_FILE), artifact.manifest())
+            .map_err(|error| error.to_string())?;
+        crate::native::build_port(programs, directory)?;
+        Ok(())
+    })();
+    if write_inner.is_err() {
+        let _ = fs::remove_dir_all(directory);
+    }
+    write_inner
+}
+
+pub(crate) fn build_exe(
     programs: &[Program],
     output: &Path,
     runtime: &Path,
-    options: super::BundleOptions<'_>,
+    options: BundleOptions<'_>,
     listener: Option<Listener>,
 ) -> Result<(), String> {
     if output.symlink_metadata().is_ok() {
@@ -99,15 +121,16 @@ pub fn build_exe(
     let runtime = runtime
         .canonicalize()
         .map_err(|error| format!("open runtime archive {}: {error}", runtime.display()))?;
-    let (object, manifest) = super::compile_app(programs, options)?;
-    let object = object.as_ref();
+    let artifact = wings_codegen::compile_app(programs, options)?;
+    let object = artifact.object();
+    let manifest = artifact.manifest();
     if object.len() as u64 > MAX_LIBRARY_BYTES {
         return Err("module object exceeds 64 MiB".into());
     }
     let parent = output.parent().ok_or("missing output filename")?;
     let staging = Staging::new(parent).map_err(|error| format!("stage executable: {error}"))?;
     let directory = &staging.0;
-    fs::write(directory.join(MANIFEST_FILE), &manifest)
+    fs::write(directory.join(MANIFEST_FILE), manifest)
         .and_then(|_| {
             fs::write(
                 directory.join("drivers.h"),
@@ -129,7 +152,7 @@ pub fn build_exe(
         .arg(format!("-DOBJECT_LENGTH={}", object.len()))
         .args(["-o", "application", "main.c", "app.S"])
         .arg(runtime);
-    super::native::link_port(programs, directory, &mut link)?;
+    crate::native::link_port(programs, directory, &mut link)?;
     #[cfg(target_os = "macos")]
     link.arg("-Wl,-dead_strip");
     #[cfg(all(target_os = "macos", not(debug_assertions)))]
@@ -159,7 +182,7 @@ pub fn build_exe(
         .map_err(|error| format!("create executable {}: {error}", output.display()))
 }
 
-pub(super) fn host_cc() -> Result<Command, String> {
+pub(crate) fn host_cc() -> Result<Command, String> {
     let mut cc = PathBuf::from(env::var_os("CC").unwrap_or_else(|| "cc".into()));
     if cc.is_relative() && cc.components().count() > 1 {
         cc = std::path::absolute(cc).map_err(|error| format!("resolve CC: {error}"))?;

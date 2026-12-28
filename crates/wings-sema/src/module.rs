@@ -1,5 +1,5 @@
 mod api;
-pub use api::public_api;
+pub use api::public_api_with;
 mod editor;
 mod generics;
 mod resolve;
@@ -9,7 +9,7 @@ pub(crate) use signature::order_specializations;
 mod target;
 mod testsuite;
 mod testsuite_rewrite;
-pub use testsuite::{TestCaseInfo, analyze_tests};
+pub use testsuite::{TestCaseInfo, analyze_tests_with};
 mod visibility;
 
 pub use editor::{EditorIndex, ModuleSymbols};
@@ -23,7 +23,7 @@ use wings_source::{Diagnostic, SourceId, Span};
 use wings_syntax::ast::Program;
 use wings_syntax::{Generics, Parse, parse_module};
 
-use crate::project::{Project, normalize_path, read_source_bounded};
+use crate::project::{EmptyProject, ProjectView, normalize_path};
 use crate::source_map::ProgramSources;
 use crate::{Analysis, analyze_merged_parsed};
 
@@ -81,35 +81,16 @@ struct LoadedModule {
     resolved_imports: Vec<Option<PathBuf>>,
 }
 
-pub fn analyze_file(entry: &Path) -> ModuleAnalysis {
-    analyze_input(entry, false)
-}
-
-pub fn analyze_input(entry: &Path, frozen: bool) -> ModuleAnalysis {
-    match Project::input(entry, frozen) {
-        Ok((path, project)) => analyze_project_with(&path, &project, read_source_bounded, None),
-        Err(message) => ModuleAnalysis {
-            entry: entry.to_owned(),
-            sources: HashMap::new(),
-            diagnostics: vec![ModuleDiagnostic {
-                path: entry.to_owned(),
-                diagnostic: Diagnostic::error("M010", message, Span::default()),
-            }],
-            analysis: None,
-        },
-    }
-}
-
 pub fn analyze_file_with<F>(entry: &Path, loader: F) -> ModuleAnalysis
 where
     F: FnMut(&Path) -> Result<String, String>,
 {
-    analyze_project_with(entry, &Project::default(), loader, None)
+    analyze_project_with(entry, &EmptyProject, loader, None)
 }
 
 pub fn analyze_project_with<F>(
     entry: &Path,
-    project: &Project,
+    project: &dyn ProjectView,
     loader: F,
     index: Option<&mut EditorIndex>,
 ) -> ModuleAnalysis
@@ -121,7 +102,7 @@ where
 
 fn analyze_project(
     entry: &Path,
-    project: &Project,
+    project: &dyn ProjectView,
     mut loader: impl FnMut(&Path) -> Result<String, String>,
     mut index: Option<&mut EditorIndex>,
     tests: Option<testsuite::TestOptions<'_>>,
@@ -235,7 +216,7 @@ fn analyze_project(
 }
 
 struct LoaderState<'project> {
-    project: &'project Project,
+    project: &'project dyn ProjectView,
     modules: HashMap<PathBuf, LoadedModule>,
     order: Vec<PathBuf>,
     visiting: HashSet<PathBuf>,
@@ -315,11 +296,7 @@ impl LoaderState<'_> {
             return;
         }
 
-        let text = match self
-            .project
-            .source(&normalized)
-            .unwrap_or_else(|| loader(&normalized))
-        {
+        let text = match loader(&normalized) {
             Ok(text) => text,
             Err(error) => {
                 let (diag_path, span, message) = match origin {

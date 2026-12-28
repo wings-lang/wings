@@ -1,5 +1,4 @@
 pub(crate) mod async_driver;
-pub(crate) mod driver;
 pub(crate) mod drivers;
 pub(crate) mod hostcall;
 pub(crate) mod logging;

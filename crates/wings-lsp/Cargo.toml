@@ -13,6 +13,7 @@ publish.workspace = true
 wings-source.workspace = true
 wings-syntax.workspace = true
 wings-sema.workspace = true
+wings-project.workspace = true
 serde_json.workspace = true
 
 [lints]

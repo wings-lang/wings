@@ -234,7 +234,7 @@ fn build_explain_without_entry_matches_implicit_bundle_entry_and_exports() {
 #[test]
 fn build_explain_lists_linked_drivers_only_for_executables() {
     let project = app_project();
-    let result = wings_sema::module::analyze_input(&project.0, false);
+    let result = wings_project::analyze_input(&project.0, false);
     let analysis = result.analysis.expect("analysis");
     let app = wings_compiler::explain_build(&analysis, "build-app", None).unwrap();
     assert!(!app.contains("linked drivers:"), "{app}");
@@ -262,7 +262,7 @@ actor Main {
 }
 "#,
     );
-    let result = wings_sema::module::analyze_input(&project.0, false);
+    let result = wings_project::analyze_input(&project.0, false);
     let analysis = result.analysis.expect("analysis");
     let output = wings_compiler::explain_build(&analysis, "build-exe", None).unwrap();
     assert!(

@@ -138,7 +138,7 @@ fn configure(
     Ok(())
 }
 
-pub(super) fn link_port(
+pub(crate) fn link_port(
     programs: &[Program],
     directory: &Path,
     link: &mut Command,
@@ -150,12 +150,12 @@ pub(super) fn link_port(
     Ok(())
 }
 
-pub(super) fn build_port(programs: &[Program], directory: &Path) -> Result<(), String> {
+pub(crate) fn build_port(programs: &[Program], directory: &Path) -> Result<(), String> {
     let libraries = bindings(programs)?;
     if libraries.is_empty() {
         return Ok(());
     }
-    let mut command = super::executable::host_cc()?;
+    let mut command = crate::executable::host_cc()?;
     command
         .current_dir(directory)
         .args(["-DPORT_MAIN", "-o", "native-port"]);

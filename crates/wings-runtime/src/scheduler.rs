@@ -131,7 +131,7 @@ static NEXT_SCHEDULER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug)]
 pub struct SchedulerConfig {
-    pub drivers: crate::Drivers,
+    pub drivers: crate::SchedulerDrivers,
     pub workers: usize,
     pub io_workers: usize,
     pub max_spin: Duration,
@@ -162,12 +162,12 @@ pub struct SchedulerConfig {
 
 impl Default for SchedulerConfig {
     fn default() -> Self {
-        Self::with_drivers(crate::Drivers::full())
+        Self::with_drivers(crate::SchedulerDrivers::full())
     }
 }
 
 impl SchedulerConfig {
-    pub(crate) fn with_drivers(drivers: crate::Drivers) -> Self {
+    pub fn with_drivers(drivers: crate::SchedulerDrivers) -> Self {
         Self {
             drivers,
             workers: 2,

@@ -1,0 +1,24 @@
+[package]
+name = "wings-project"
+description = "Offline package discovery, manifest parsing, and bounded archive loading for Wings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+readme.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2 = "1.1"
+semver = { version = "1", features = ["serde"] }
+sha2 = "0.10"
+tar = { version = "0.4.46", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+wings-source.workspace = true
+wings-syntax.workspace = true
+wings-sema.workspace = true
+
+[lints]
+workspace = true

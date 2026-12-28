@@ -119,10 +119,10 @@ pub(crate) fn render(
         )
         .filter(|name| retention.live.contains(*name))
         .collect();
-    let entry = configured_start.or_else(|| wings_codegen::resolve_bundle_entry(live_names, None));
+    let entry = configured_start.or_else(|| wings_artifact::resolve_bundle_entry(live_names, None));
     let capabilities = capabilities(analysis);
     let kinds = kinds(analysis);
-    let exports = wings_codegen::resolve_bundle_exports(&analysis.actor_exports, entry);
+    let exports = wings_artifact::resolve_bundle_exports(&analysis.actor_exports, entry);
     let mut output = String::new();
     output.push_str(&format!("entry: {}\n", entry.unwrap_or("(none)")));
     output.push_str(&format!("exports: {}\n", format_exports(&exports)));
@@ -185,7 +185,7 @@ pub(crate) fn render(
                     .keys()
                     .map(|(name, asynchronous)| (name.as_str(), *asynchronous))
             });
-        let drivers = wings_codegen::linked_drivers(live_capabilities, listener);
+        let drivers = crate::linked_drivers(live_capabilities, listener);
         let drivers = if drivers.is_empty() {
             "none".to_string()
         } else {

@@ -13,7 +13,7 @@ pub(crate) struct ModuleVisibility {
     pub(crate) layout_only_names: std::collections::HashSet<String>,
 }
 
-pub(crate) fn resolve_import_path(from_file: &Path, spec: &str) -> PathBuf {
+pub fn resolve_import_path(from_file: &Path, spec: &str) -> PathBuf {
     let mut target = PathBuf::from(spec);
     if target.extension().is_none() {
         target.set_extension("wings");

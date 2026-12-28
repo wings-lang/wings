@@ -1,4 +1,6 @@
 pub mod args;
+pub(crate) mod driver;
+pub(crate) mod drivers;
 pub mod inspect;
 pub mod io;
 pub mod record;

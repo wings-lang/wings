@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
-use wings_sema::project::{Dependency, MANIFEST, Manifest, PackageCapabilities, Project, archive};
+use wings_project::{Dependency, MANIFEST, Manifest, PackageCapabilities, Project, archive};
 
 use crate::{USAGE, input, package};
 

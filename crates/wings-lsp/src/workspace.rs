@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use wings_project::{Project, read_source_bounded};
 use wings_sema::module::{EditorIndex, ModuleSymbols, analyze_project_with};
-use wings_sema::project::{Project, read_source_bounded};
 use wings_sema::{ModuleDiagnostic, Symbol};
 use wings_source::{Diagnostic, SourceFile, Span};
 
@@ -38,6 +38,9 @@ impl Graph {
             entry,
             &project,
             |path| {
+                if let Some(source) = project.source(path) {
+                    return source;
+                }
                 watched.insert(path.to_owned());
                 if path != entry && !entry.is_absolute() {
                     return Err("imports require a local file URI".into());

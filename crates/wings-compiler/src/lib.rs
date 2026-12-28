@@ -1,15 +1,19 @@
 //! Wings compiler frontend orchestration: type-checked AST lowering to
 //! `wings-ir`, reachability pruning, and native module/application plans.
 
+mod executable;
 mod lower;
+mod native;
 mod plan;
 
+pub use executable::{Listener, driver_for, linked_drivers};
 pub use lower::{lower, lower_app};
 
 use std::path::Path;
 
+use wings_project::analyze_file;
 use wings_sema::project::Target;
-use wings_sema::{Analysis, ModuleAnalysis, Type, analyze, analyze_file};
+use wings_sema::{Analysis, ModuleAnalysis, Type, analyze};
 use wings_source::{SourceFile, SourceId};
 
 pub fn check(text: &str) -> Analysis {
@@ -40,8 +44,7 @@ pub fn requirements(analysis: &Analysis) -> impl Iterator<Item = (&str, &str, bo
 /// never pay for a second lex+parse+sema pass. Dirty analyses are rejected by
 /// the lowering layer instead of being silently re-checked.
 pub fn build(analysis: &Analysis, directory: &Path) -> Result<(), String> {
-    app_start(analysis)?;
-    wings_codegen::build(&lower::lower(analysis)?, directory)
+    build_with_frame_limit(analysis, directory, wings_codegen::MAX_SCALAR_FRAME_BYTES)
 }
 
 fn app_start(analysis: &Analysis) -> Result<Option<&str>, String> {
@@ -57,7 +60,14 @@ fn app_start(analysis: &Analysis) -> Result<Option<&str>, String> {
 
 pub fn build_app(analysis: &Analysis, directory: &Path) -> Result<(), String> {
     let options = bundle_options(analysis)?;
-    wings_codegen::build_app(&lower::lower_app(analysis)?, directory, Some(options))
+    let programs = lower::lower_app(analysis)?;
+    let artifact = wings_codegen::compile_app(&programs, options)?;
+    executable::write_artifact_dir(
+        &programs,
+        &artifact,
+        directory,
+        "create new bundle directory",
+    )
 }
 
 fn bundle_options(analysis: &Analysis) -> Result<wings_codegen::BundleOptions<'_>, String> {
@@ -94,8 +104,6 @@ fn bundle_options(analysis: &Analysis) -> Result<wings_codegen::BundleOptions<'_
     })
 }
 
-pub use wings_codegen::Listener;
-
 /// Renders the reachability, capability and driver explanation for
 /// `build-app --explain` or `build-exe --explain` without lowering.
 pub fn explain_build(
@@ -113,7 +121,7 @@ pub fn build_exe(
     listener: Option<Listener>,
 ) -> Result<(), String> {
     let options = bundle_options(analysis)?;
-    wings_codegen::build_exe(
+    executable::build_exe(
         &lower::lower_app(analysis)?,
         output,
         runtime,
@@ -128,7 +136,14 @@ pub fn build_with_frame_limit(
     max_frame_bytes: u32,
 ) -> Result<(), String> {
     app_start(analysis)?;
-    wings_codegen::build_with_frame_limit(&lower::lower(analysis)?, directory, max_frame_bytes)
+    let program = lower::lower(analysis)?;
+    let artifact = wings_codegen::compile_single(&program, max_frame_bytes)?;
+    executable::write_artifact_dir(
+        std::slice::from_ref(&program),
+        &artifact,
+        directory,
+        "create new artifact directory",
+    )
 }
 
 pub fn render_diagnostics(path: &str, text: &str, analysis: &Analysis) -> String {

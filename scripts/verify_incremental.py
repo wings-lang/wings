@@ -42,11 +42,11 @@ CONTROL_CHECK_SELECTORS = (
     "crates/wings-abi/",
     "crates/wings-codegen/src/llvm.rs",
     "crates/wings-codegen/src/llvm/",
-    "crates/wings-codegen/src/native.rs",
-    "crates/wings-codegen/src/native/",
     "crates/wings-codegen/src/emit.rs",
     "crates/wings-codegen/src/emit/",
     "crates/wings-codegen/src/direct.rs",
+    "crates/wings-compiler/src/native.rs",
+    "crates/wings-compiler/src/native/",
     "crates/wings-runtime/src/execution.rs",
     "crates/wings-runtime/src/execution/",
     "crates/wings-runtime/src/control_flag.rs",
@@ -56,8 +56,9 @@ CONTROL_CHECK_SELECTORS = (
 SCHEDULER_ASYNC_SELECTORS = (
     "crates/wings-runtime/src/scheduler.rs",
     "crates/wings-runtime/src/scheduler/",
+    "crates/wings-runtime/src/cli/driver.rs",
+    "crates/wings-runtime/src/cli/drivers.rs",
     "crates/wings-runtime/src/host/async_driver.rs",
-    "crates/wings-runtime/src/host/driver.rs",
     "crates/wings-runtime/src/host/drivers.rs",
     "crates/wings-runtime/src/ingress_requests.rs",
     "crates/wings-runtime/src/ingress_requests/",
@@ -368,8 +369,12 @@ def run_command(command, root, log, timeout=900):
 def verify_isolation(root, log):
     for package, forbidden in (
         ("wings-stdlib", r"^(?!wings-stdlib\s)\S"),
+        (
+            "wings-sema",
+            r"^(?:flate2|tar|sha2|semver|serde(?:_json)?|llvm-sys|wings-(?:project|codegen|ir|runtime|compiler|abi|artifact|lsp))\s",
+        ),
         ("wings-lsp", r"^(?:llvm-sys|wings-(?:codegen|ir|runtime|compiler|abi|artifact)\s)"),
-        ("wings-runtime", r"^(?:llvm-sys|wings-(?:codegen|ir|compiler|source|syntax|sema|lsp)\s)"),
+        ("wings-runtime", r"^(?:llvm-sys|wings-(?:codegen|ir|compiler|source|syntax|sema|project|lsp)\s)"),
     ):
         output = subprocess.check_output(["cargo", "tree", "-p", package, "--locked", "--prefix", "none"], cwd=root, text=True)
         log.write(output)

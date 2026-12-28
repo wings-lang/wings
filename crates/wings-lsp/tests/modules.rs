@@ -445,7 +445,7 @@ fn reexported_generic_and_callback_track_unsaved_library_signatures() {
         .iter()
         .find(|message| message["params"]["uri"] == entry)
         .map_or(errors, |message| &message["params"]["diagnostics"]);
-    let checked = wings_sema::module::analyze_input(&project.0, false);
+    let checked = wings_project::analyze_input(&project.0, false);
     let expected: Vec<_> = checked.diagnostics.iter().filter(|item| item.path == checked.entry).map(|item| {
         let diagnostic = &item.diagnostic;
         json!({
@@ -471,5 +471,5 @@ fn reexported_generic_and_callback_track_unsaved_library_signatures() {
     ));
     assert!(saved.iter().all(|message| message["params"]["uri"] != entry
         || message["params"]["diagnostics"] == json!([])));
-    assert!(!wings_sema::module::analyze_input(&project.0, false).has_errors());
+    assert!(!wings_project::analyze_input(&project.0, false).has_errors());
 }

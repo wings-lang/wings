@@ -2,7 +2,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use wings_sema::project::{Project, read_source_bounded};
+use wings_project::{Project, read_source_bounded};
 
 pub(super) fn file(input: &Path, check_only: bool) -> Result<(), String> {
     let mut dirty = Vec::new();

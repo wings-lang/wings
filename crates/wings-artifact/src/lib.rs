@@ -16,6 +16,7 @@ pub use frame::FunctionInfo;
 pub use route::HttpTable;
 pub use symbols::{
     direct_handler_symbol, direct_meta_symbol, handler_symbol, initializer_symbol, library_name,
+    resolve_bundle_entry, resolve_bundle_exports,
 };
 
 pub const FORMAT_VERSION: u32 = 13;
