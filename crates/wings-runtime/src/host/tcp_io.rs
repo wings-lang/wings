@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -30,15 +30,51 @@ use transport::Transport;
 
 struct Network {
     tls: OnceLock<Result<TlsConnector, String>>,
+    handle: OnceLock<tokio::runtime::Handle>,
+    closed: AtomicBool,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     sockets: Arc<Semaphore>,
     policy: OnceLock<OutboundTcpPolicy>,
     policy_denied: AtomicU64,
 }
 
+impl Network {
+    fn runtime_handle(&self, io_workers: usize) -> Result<tokio::runtime::Handle, HostcallError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(HostcallError::Cancelled);
+        }
+        if let Some(handle) = self.handle.get() {
+            return Ok(handle.clone());
+        }
+        let mut runtime = self.runtime.lock().unwrap_or_else(|err| err.into_inner());
+        if self.closed.load(Ordering::Acquire) {
+            return Err(HostcallError::Cancelled);
+        }
+        if runtime.is_none() {
+            let built = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(io_workers)
+                .thread_stack_size(2 << 20)
+                .max_blocking_threads(4)
+                .thread_name("wings-net")
+                .enable_io()
+                .enable_time()
+                .build()
+                .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
+            let _ = self.handle.set(built.handle().clone());
+            *runtime = Some(built);
+        }
+        runtime
+            .as_ref()
+            .ok_or(HostcallError::Cancelled)
+            .map(|rt| rt.handle().clone())
+    }
+}
+
 pub(crate) fn network(limit: usize) -> Box<dyn NetworkDriver> {
     Box::new(Arc::new(Network {
         tls: OnceLock::new(),
+        handle: OnceLock::new(),
+        closed: AtomicBool::new(false),
         runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(limit)),
         policy: OnceLock::new(),
@@ -79,6 +115,7 @@ impl NetworkDriver for Arc<Network> {
     }
 
     fn shutdown(&self) {
+        self.closed.store(true, Ordering::Release);
         let runtime = self
             .runtime
             .lock()
@@ -209,30 +246,8 @@ impl NetworkRequest for Request {
         callback: AsyncCompletion,
     ) -> Result<u64, HostcallError> {
         let network = self.sessions.network.clone();
-        let mut runtime = network
-            .runtime
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
         let (id, inflight) = driver.admit_network()?;
-        if runtime.is_none() {
-            *runtime = Some(
-                tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(driver.io_workers())
-                    .thread_stack_size(2 << 20)
-                    .max_blocking_threads(4)
-                    .thread_name("wings-net")
-                    .enable_io()
-                    .enable_time()
-                    .build()
-                    .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?,
-            );
-        }
-        let handle = runtime
-            .as_ref()
-            .ok_or(HostcallError::Cancelled)?
-            .handle()
-            .clone();
-        drop(runtime);
+        let handle = network.runtime_handle(driver.io_workers())?;
         let mut job = self.start(account, payload, deadline, limit, network.sockets.clone())?;
         let mut completion = NetworkCompletion {
             id,
