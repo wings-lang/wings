@@ -230,12 +230,14 @@ impl EffectSendTarget {
             .requests
             .cancel_for_fast_delivery(self.mailbox.inner.pid(), request.target)
         {
-            Ok(maybe_item) => {
+            Ok((maybe_item, deadline_changed)) => {
                 if let Some(item) = maybe_item {
                     self.shared
                         .deliver_ready_completion(Some(self.worker_index), item);
                 }
-                self.shared.publish_next_deadline();
+                if deadline_changed {
+                    self.shared.publish_next_deadline();
+                }
                 unsafe { output.write(0) };
                 wings_abi::STATUS_OK
             }
@@ -490,9 +492,12 @@ impl Shared {
 
         match pushed {
             Some(Ok(())) => {
-                if let Some(item) = self.requests.finish_stage(req_index) {
+                let (maybe_item, deadline_changed) = self.requests.finish_stage(req_index);
+                if let Some(item) = maybe_item {
                     self.deliver_ready_completion(worker_index, item);
-                    self.publish_next_deadline();
+                    if deadline_changed {
+                        self.publish_next_deadline();
+                    }
                 } else if timeout_ms == 0 {
                     self.drain_due_requests(self.clock.now());
                     self.publish_next_deadline();
@@ -575,11 +580,13 @@ impl Shared {
                 let _ = effect.take();
                 return Some(
                     match self.requests.cancel_for_fast_delivery(pid, target_cap) {
-                        Ok(maybe_item) => {
+                        Ok((maybe_item, deadline_changed)) => {
                             if let Some(item) = maybe_item {
                                 self.deliver_ready_completion(None, item);
                             }
-                            self.publish_next_deadline();
+                            if deadline_changed {
+                                self.publish_next_deadline();
+                            }
                             (wings_abi::STATUS_OK, 0)
                         }
                         Err(_) => (wings_abi::STATUS_REQUEST_REJECTED, 0),

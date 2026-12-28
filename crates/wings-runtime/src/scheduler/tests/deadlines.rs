@@ -433,6 +433,7 @@ fn mid_delivery_owner_retire_balances_completions_pending_across_all_paths() {
             let item = state
                 .requests
                 .take_for_fast_delivery(key, RequestOutcome::Reply(123))
+                .0
                 .expect("in-flight fast delivery");
             assert_eq!(state.requests.test_completions_pending(), 1);
             (item, account)
@@ -546,6 +547,7 @@ fn mid_delivery_owner_retire_balances_completions_pending_across_all_paths() {
                     },
                     RequestOutcome::Reply(9),
                 )
+                .0
                 .expect("ready delivery")
         };
 
@@ -650,6 +652,7 @@ fn stale_ready_delivery_generation_does_not_clobber_reused_slot_and_stopping_own
                 },
                 RequestOutcome::Reply(7),
             )
+            .0
             .expect("slot 0 delivery")
     };
 

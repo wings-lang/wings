@@ -119,15 +119,18 @@ impl RequestHub {
         &self,
         key: RequestKey,
         outcome: RequestOutcome,
-    ) -> Option<ReadyDelivery> {
+    ) -> (Option<ReadyDelivery>, bool) {
         let global_index = key.slot as usize;
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let slot = inner
+        let Some(slot) = inner
             .slots
             .get_mut(local_idx)
-            .filter(|s| s.generation == key.generation)?;
+            .filter(|s| s.generation == key.generation)
+        else {
+            return (None, false);
+        };
         let mut item = None;
         if let Some(pending) = &mut slot.pending {
             if pending.outcome.is_none() {
@@ -162,8 +165,8 @@ impl RequestHub {
             }
         }
         inner.retire_local(self, local_idx);
-        self.sync_shard_counts(shard, &inner);
-        item
+        let deadline_changed = self.sync_shard_counts(shard, &inner);
+        (item, deadline_changed)
     }
 
     pub(in crate::scheduler) fn finish_fast_delivery(&self, global_index: usize, generation: u64) {
@@ -240,7 +243,7 @@ impl RequestHub {
         &self,
         owner: SchedulerPid,
         capability: i64,
-    ) -> Result<Option<ReadyDelivery>, crate::RuntimeError> {
+    ) -> Result<(Option<ReadyDelivery>, bool), crate::RuntimeError> {
         let (global_index, req_gen) =
             wings_abi::decode_request_capability(owner.scheduler, capability)
                 .ok_or(crate::RuntimeError::InvalidCapability)?;
@@ -259,7 +262,7 @@ impl RequestHub {
             .filter(|p| p.owner == owner && p.capability == capability)
         {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
-                return Ok(None);
+                return Ok((None, false));
             }
             pending.cancel(self.now());
             let item = if !pending.owner_retired {
@@ -279,11 +282,11 @@ impl RequestHub {
                 None
             };
             inner.refresh_slot_bits_indexed(self, local_idx);
-            self.sync_shard_counts(shard, &inner);
-            return Ok(item);
+            let deadline_changed = self.sync_shard_counts(shard, &inner);
+            return Ok((item, deadline_changed));
         }
         if slot.last_retired == Some((owner, req_gen)) {
-            return Ok(None);
+            return Ok((None, false));
         }
         Err(crate::RuntimeError::InvalidCapability)
     }
@@ -394,10 +397,13 @@ impl Shared {
         key: RequestKey,
         outcome: RequestOutcome,
     ) {
-        if let Some(item) = self.requests.take_for_fast_delivery(key, outcome) {
+        let (item, deadline_changed) = self.requests.take_for_fast_delivery(key, outcome);
+        if let Some(item) = item {
             self.deliver_ready_completion(worker_index, item);
         }
-        self.publish_next_deadline();
+        if deadline_changed {
+            self.publish_next_deadline();
+        }
     }
 
     pub(in crate::scheduler) fn deliver_ready_completion(

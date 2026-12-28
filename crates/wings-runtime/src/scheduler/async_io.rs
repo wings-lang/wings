@@ -361,10 +361,14 @@ impl Shared {
         };
         match submitted {
             Ok(_job_id) => {
-                if let Some(item) = self.requests.finish_stage(req_index) {
+                let (item, deadline_changed) = self.requests.finish_stage(req_index);
+                let had_item = item.is_some();
+                if let Some(item) = item {
                     self.deliver_ready_completion(None, item);
                 }
-                self.publish_next_deadline();
+                if deadline_changed || !had_item {
+                    self.publish_next_deadline();
+                }
                 Ok(request_capability)
             }
             Err(error) => {
@@ -393,10 +397,13 @@ impl Shared {
             slot: req_index as u32,
             generation: req_gen,
         };
-        if let Some(item) = self.requests.take_for_fast_delivery(key, outcome) {
+        let (item, deadline_changed) = self.requests.take_for_fast_delivery(key, outcome);
+        if let Some(item) = item {
             self.deliver_ready_completion(None, item);
         }
-        self.publish_next_deadline();
+        if deadline_changed {
+            self.publish_next_deadline();
+        }
     }
 
     pub(super) fn execute_async_hostcall(
