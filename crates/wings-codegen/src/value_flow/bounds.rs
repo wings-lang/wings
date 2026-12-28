@@ -112,10 +112,10 @@ pub(crate) fn guarded_read(body: &Function, index: usize) -> bool {
                 // Do not walk further past the enclosing loop for now.
                 return false;
             }
-            Operation::Continue { .. } | Operation::Break { .. } | Operation::Return { .. } => {
-                if skip_depth == 0 {
-                    return false;
-                }
+            Operation::Continue { .. } | Operation::Break { .. } | Operation::Return { .. }
+                if skip_depth == 0 =>
+            {
+                return false;
             }
             _ => {}
         }

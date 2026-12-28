@@ -590,6 +590,7 @@ impl BytePayload {
             == (self.mask != 0).then_some(total_bytes as u64)
     }
 
+    #[cfg(test)]
     pub(crate) fn transfer(&mut self, target: &ResourceAccount) -> Result<(), crate::RuntimeError> {
         if self.completion {
             return Err(crate::RuntimeError::Other(
