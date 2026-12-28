@@ -10,6 +10,7 @@ unsafe extern "C" fn lookup_peer(
     _arguments: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
     unsafe { (*context).output = ScalarOutput { state, reply: key } };
     wings_abi::STATUS_OK
 }

@@ -23,7 +23,9 @@ fn cpu_ns() -> Result<u64, String> {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut clock) } != 0 {
+    // SAFETY: `clock` is a valid, aligned, writable `libc::timespec`.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut clock) };
+    if status != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(clock.tv_sec as u64 * 1_000_000_000 + clock.tv_nsec as u64)
@@ -99,6 +101,8 @@ fn measure(directory: &Path, case: &Case, width: i64, rounds: i64) -> Result<(),
         requests: 64,
     };
     let runtime = ResourceAccount::runtime(limits);
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits)?;
     let scheduler = Scheduler::new(

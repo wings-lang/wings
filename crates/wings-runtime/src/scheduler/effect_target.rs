@@ -207,6 +207,58 @@ impl Shared {
         self.publish_next_deadline();
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::scheduler) fn admit_and_push_fast(
+        &self,
+        target: &SharedMailbox,
+        handler: &HandlerId,
+        arguments: &[i64],
+        lists: ListPayload,
+        mut bytes: BytePayload,
+        budget: u64,
+        reply: Reply,
+    ) -> Result<Option<SharedMailbox>, Option<i64>> {
+        let Ok(charge_bytes) = bytes.admit_into_envelope(
+            &target.inner.account,
+            std::mem::size_of::<Envelope>() as u64
+                + MessageArguments::overflow_bytes(arguments.len())
+                + lists.overflow_bytes(),
+        ) else {
+            return Err(Some(wings_abi::SUBMIT_REJECT_TARGET_FULL));
+        };
+        let fast_eligible = envelope_fast_eligible(handler, &lists, &bytes);
+        let Ok(message) = Envelope::from_parts(
+            handler.index as u16,
+            fast_eligible,
+            arguments,
+            budget,
+            box_envelope_payload(lists, bytes),
+            reply,
+            charge_bytes,
+            true,
+            false,
+        ) else {
+            target
+                .inner
+                .account
+                .release_envelope_raw(u64::from(charge_bytes), 1, false);
+            return Err(Some(wings_abi::SUBMIT_REJECT_TARGET_FULL));
+        };
+        match target.try_push_fast(&self.run_queues.closed, message) {
+            Ok(already_active) => Ok((!already_active).then(|| target.clone())),
+            Err(FastPushError::ResourceExhausted) => {
+                Err(Some(wings_abi::SUBMIT_REJECT_TARGET_FULL))
+            }
+            Err(FastPushError::ClosedOrStopped) => {
+                if self.run_queues.closed.load(Ordering::Acquire) {
+                    Err(None)
+                } else {
+                    Err(Some(wings_abi::SUBMIT_REJECT_TARGET_DEAD))
+                }
+            }
+        }
+    }
+
     pub(super) fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
@@ -275,6 +327,11 @@ impl EffectSendTarget {
 
     /// Returns `Some(status)` when the effect completed inline, or `None` to
     /// fall back to the suspended scheduler path.
+    ///
+    /// # Safety
+    /// `context` must point to the running actor's live `AotHeap`, `request`
+    /// must carry valid ABI effect payload descriptors for `context`, and
+    /// `output` must be valid, aligned, and uniquely writable for this call.
     pub(crate) unsafe fn try_effect(
         &self,
         context: &mut wings_abi::ScalarContext,
@@ -283,13 +340,16 @@ impl EffectSendTarget {
         budget: u64,
         on_host_stack: bool,
     ) -> Option<u32> {
+        // SAFETY: Caller guarantees `output` is non-null, aligned, and uniquely writable;
+        // `MaybeUninit<i64>` permits an uninitialized caller stack slot.
+        let output = unsafe { &mut *output.cast::<std::mem::MaybeUninit<i64>>() };
         let is_try = wings_abi::effect_is_try(request.operation);
         let base_op = wings_abi::effect_base_op(request.operation);
-        let reject = |code: i64| {
+        let reject = |output: &mut std::mem::MaybeUninit<i64>, code: i64| {
             if self.shared.run_queues.closed.load(Ordering::Acquire) || self.mailbox.is_retired() {
                 wings_abi::STATUS_CANCELLED
             } else if is_try {
-                unsafe { output.write(code) };
+                output.write(code);
                 wings_abi::STATUS_OK
             } else {
                 wings_abi::STATUS_SEND_REJECTED
@@ -314,7 +374,7 @@ impl EffectSendTarget {
                 if self.mailbox.is_stopping() {
                     return Some(wings_abi::STATUS_INVALID_CONTROL);
                 }
-                unsafe { output.write(self.capability) };
+                output.write(self.capability);
                 Some(wings_abi::STATUS_OK)
             }
             wings_abi::EFFECT_SPAWN_SELF | wings_abi::EFFECT_SPAWN_ACTOR => {
@@ -336,7 +396,7 @@ impl EffectSendTarget {
                         {
                             wings_abi::STATUS_CANCELLED
                         } else {
-                            unsafe { output.write(wings_abi::SUBMIT_REJECT_OTHER) };
+                            output.write(wings_abi::SUBMIT_REJECT_OTHER);
                             wings_abi::STATUS_OK
                         }
                     } else {
@@ -350,7 +410,7 @@ impl EffectSendTarget {
                     let Some(target_mod) = self.shared.registered_module(request.handler as usize)
                     else {
                         return Some(if is_try {
-                            unsafe { output.write(wings_abi::SUBMIT_REJECT_OTHER) };
+                            output.write(wings_abi::SUBMIT_REJECT_OTHER);
                             wings_abi::STATUS_OK
                         } else {
                             wings_abi::STATUS_SPAWN_REJECTED
@@ -360,11 +420,11 @@ impl EffectSendTarget {
                 };
                 match spawned {
                     Ok((_, child_capability)) => {
-                        unsafe { output.write(child_capability) };
+                        output.write(child_capability);
                         Some(wings_abi::STATUS_OK)
                     }
                     Err(_) => Some(if is_try {
-                        unsafe { output.write(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA) };
+                        output.write(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
                         wings_abi::STATUS_OK
                     } else {
                         wings_abi::STATUS_SPAWN_REJECTED
@@ -376,14 +436,19 @@ impl EffectSendTarget {
                     || self.mailbox.is_stopping()
                     || self.shared.run_queues.closed.load(Ordering::Acquire)
                 {
-                    return Some(reject(wings_abi::SUBMIT_REJECT_OTHER));
+                    return Some(reject(output, wings_abi::SUBMIT_REJECT_OTHER));
                 }
-                let mut deliver = |target: &SharedMailbox| -> (u32, Option<SharedMailbox>) {
-                    unsafe { crate::aot_heap::AotHeap::sync_from_context_ptr(context) };
-                    let payload_res =
-                        unsafe { crate::execution::copy_effect_payload(context, request) };
-                    unsafe { crate::aot_heap::AotHeap::sync_to_context_ptr(context) };
-                    let (arguments, lists, mut bytes, _) = match payload_res {
+                let mut deliver = |target: &SharedMailbox,
+                                   output: &mut std::mem::MaybeUninit<i64>|
+                 -> (u32, Option<SharedMailbox>) {
+                    // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
+                    let payload_res = unsafe {
+                        crate::aot_heap::AotHeap::sync_from_context_ptr(context);
+                        let res = crate::execution::copy_effect_payload(context, request);
+                        crate::aot_heap::AotHeap::sync_to_context_ptr(context);
+                        res
+                    };
+                    let (arguments, lists, bytes, _) = match payload_res {
                         Ok(payload) => payload,
                         Err(status) => return (status, None),
                     };
@@ -393,11 +458,11 @@ impl EffectSendTarget {
                         .handler_by_index(request.handler as usize)
                     {
                         Ok(handler) => handler,
-                        Err(_) => return (reject(wings_abi::SUBMIT_REJECT_OTHER), None),
+                        Err(_) => return (reject(output, wings_abi::SUBMIT_REJECT_OTHER), None),
                     };
                     let schema = handler.schema();
                     if target.is_stopping() || target.is_retired() {
-                        return (reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD), None);
+                        return (reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD), None);
                     }
                     if handler.fast_meta().is_system()
                         || schema.reply.is_some()
@@ -418,69 +483,39 @@ impl EffectSendTarget {
                             &self.mailbox.inner.module.inner,
                         )
                     {
-                        return (reject(wings_abi::SUBMIT_REJECT_OTHER), None);
+                        return (reject(output, wings_abi::SUBMIT_REJECT_OTHER), None);
                     }
-                    let charge_bytes = match bytes.admit_into_envelope(
-                        &target.inner.account,
-                        std::mem::size_of::<Envelope>() as u64
-                            + MessageArguments::overflow_bytes(arguments.as_slice().len())
-                            + lists.overflow_bytes(),
-                    ) {
-                        Ok(bytes) => bytes,
-                        Err(_) => return (reject(wings_abi::SUBMIT_REJECT_TARGET_FULL), None),
-                    };
-                    let fast_eligible = envelope_fast_eligible(&handler, &lists, &bytes);
-                    let message = match Envelope::from_parts(
-                        handler.index as u16,
-                        fast_eligible,
+                    match self.shared.admit_and_push_fast(
+                        target,
+                        &handler,
                         arguments.as_slice(),
+                        lists,
+                        bytes,
                         budget,
-                        box_envelope_payload(lists, bytes),
                         Reply::NONE,
-                        charge_bytes,
-                        true,
-                        false,
                     ) {
-                        Ok(message) => message,
-                        Err(_) => {
-                            target.inner.account.release_envelope_raw(
-                                u64::from(charge_bytes),
-                                1,
-                                false,
-                            );
-                            return (reject(wings_abi::SUBMIT_REJECT_TARGET_FULL), None);
-                        }
-                    };
-                    match target.try_push_fast(&self.shared.run_queues.closed, message) {
-                        Ok(already_active) => {
-                            let to_enqueue = (!already_active).then(|| target.clone());
-                            unsafe { output.write(0) };
+                        Ok(to_enqueue) => {
+                            output.write(0);
                             (wings_abi::STATUS_OK, to_enqueue)
                         }
-                        Err(FastPushError::ResourceExhausted) => {
-                            (reject(wings_abi::SUBMIT_REJECT_TARGET_FULL), None)
-                        }
-                        Err(FastPushError::ClosedOrStopped) => {
-                            if self.shared.run_queues.closed.load(Ordering::Acquire) {
-                                (wings_abi::STATUS_CANCELLED, None)
-                            } else {
-                                (reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD), None)
-                            }
-                        }
+                        Err(None) => (wings_abi::STATUS_CANCELLED, None),
+                        Err(Some(code)) => (reject(output, code), None),
                     }
                 };
                 let (status, to_enqueue) = if base_op == wings_abi::EFFECT_SEND_SELF {
-                    deliver(&self.mailbox)
+                    deliver(&self.mailbox, output)
                 } else {
                     let Some((slot, generation)) =
                         wings_abi::decode_capability(self.shared.identity, request.target)
                     else {
-                        return Some(reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD));
+                        return Some(reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD));
                     };
                     let Some(outcome) = self.shared.fast_slots.get(slot).and_then(|entry| {
-                        entry.with_mailbox(generation, self.shared.fast_slot_contention(), deliver)
+                        entry.with_mailbox(generation, self.shared.fast_slot_contention(), |mb| {
+                            deliver(mb, output)
+                        })
                     }) else {
-                        return Some(reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD));
+                        return Some(reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD));
                     };
                     outcome
                 };
@@ -491,6 +526,7 @@ impl EffectSendTarget {
                 }
                 Some(status)
             }
+            // SAFETY: Caller upheld the `try_effect` contract for `context` and `request`.
             _ => unsafe { self.try_actor_or_request_effect(context, request, output, budget) },
         }
     }

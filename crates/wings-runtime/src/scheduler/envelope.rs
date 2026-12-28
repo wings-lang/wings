@@ -27,8 +27,9 @@ pub(crate) struct Envelope {
     flags: u8,
 }
 
-// Safety: overflow `args[0]` owns a unique heap-allocated `[i64]` slice.
+// SAFETY: Overflow `args[0]` uniquely owns a heap-allocated `[i64]` slice and all other fields are `Send`.
 unsafe impl Send for Envelope {}
+// SAFETY: Overflow `[i64]` is read-only through `&self` and all other fields are `Sync`.
 unsafe impl Sync for Envelope {}
 
 const _: () = assert!(std::mem::size_of::<Envelope>() == 64);
@@ -132,6 +133,8 @@ impl Envelope {
             &self.args[..len]
         } else {
             let ptr = self.args[0] as usize as *const i64;
+            // SAFETY: `arg_len > INLINE_ENVELOPE_ARGS` guarantees `args[0]` holds a valid
+            // uniquely owned `Box<[i64]>` data pointer of length `len` for `&self`'s lifetime.
             unsafe { std::slice::from_raw_parts(ptr, len) }
         };
         (args, self.payload.as_mut())
@@ -204,6 +207,8 @@ impl Drop for Envelope {
         let len = usize::from(self.arg_len);
         if len > INLINE_ENVELOPE_ARGS {
             let ptr = self.args[0] as usize as *mut i64;
+            // SAFETY: `args[0]` was created via `Box::into_raw(overflow.into_boxed_slice())`
+            // with exact length `len` and is reclaimed once here.
             unsafe {
                 drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(ptr, len)));
             }

@@ -18,6 +18,7 @@ fn limits() -> Resources {
 }
 
 fn tool_execution(directory: &Path) {
+    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`.
     let module = unsafe { ScalarModule::load_trusted(directory) }.unwrap();
     let runtime = ResourceAccount::runtime_accounted(limits()).unwrap();
     let bootstrap = runtime.used();
@@ -85,6 +86,8 @@ fn direct_entries(directory: &Path) {
                 ..limits()
             })
             .unwrap();
+        // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
+        // and remains unchanged while loaded into `runtime`.
         let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }.unwrap();
         let pool = StackPool::new_accounted(&tenant, 1, 0).unwrap();
         let bound = pool.for_process(&account).unwrap();
@@ -141,11 +144,14 @@ fn direct_entries(directory: &Path) {
 }
 
 fn scheduler(directory: &Path, heap: bool) {
+    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`.
     let tool_module = unsafe { ScalarModule::load_trusted(directory) }.unwrap();
     for workers in [1, 2] {
         let runtime = ResourceAccount::runtime_accounted(limits()).unwrap();
         let bootstrap = runtime.used();
         let tenant = runtime.tenant(limits()).unwrap();
+        // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
+        // and remains unchanged while loaded into `runtime`.
         let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }.unwrap();
         let scheduler = Scheduler::new(
             &tenant,

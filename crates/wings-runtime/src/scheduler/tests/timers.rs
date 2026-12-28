@@ -139,6 +139,7 @@ fn due_timer_runs_before_hot_mailbox_finishes_fused_batches() {
             }
             _ => AT_TIMER.store(COMPLETED.load(Ordering::Relaxed), Ordering::Release),
         }
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
         wings_abi::STATUS_OK
     }

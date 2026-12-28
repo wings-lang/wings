@@ -136,6 +136,7 @@ pub(super) fn emit_veneer(slot: *mut u8, target_addr: usize) -> Result<(), Strin
     {
         let ldr_x16: u32 = 0x5800_0050;
         let br_x16: u32 = 0xD61F_0200;
+        // SAFETY: Caller reserves a 16-byte writable veneer slot in the mapped RW image.
         unsafe {
             slot.cast::<u32>().write_unaligned(ldr_x16);
             slot.add(4).cast::<u32>().write_unaligned(br_x16);
@@ -147,6 +148,7 @@ pub(super) fn emit_veneer(slot: *mut u8, target_addr: usize) -> Result<(), Strin
     }
     #[cfg(target_arch = "x86_64")]
     {
+        // SAFETY: Caller reserves a 16-byte writable veneer slot in the mapped RW image.
         unsafe {
             *slot = 0xFF;
             *slot.add(1) = 0x25;
@@ -164,6 +166,7 @@ pub(super) fn emit_veneer(slot: *mut u8, target_addr: usize) -> Result<(), Strin
     }
 }
 
+#[allow(unused_variables)]
 pub(super) fn apply_relocation(
     patch_ptr: *mut u8,
     patch_addr: usize,
@@ -208,19 +211,7 @@ pub(super) fn apply_relocation(
                 )
             }
             #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-            {
-                let _ = (
-                    r_type,
-                    r_length,
-                    addend,
-                    patch_ptr,
-                    patch_addr,
-                    target_addr,
-                    got_slot_addr,
-                    veneer_addr,
-                );
-                Err("unsupported Mach-O architecture".into())
-            }
+            Err("unsupported Mach-O architecture".into())
         }
         RelocationFlags::Elf { r_type } => {
             #[cfg(target_arch = "aarch64")]
@@ -248,18 +239,7 @@ pub(super) fn apply_relocation(
                 )
             }
             #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
-            {
-                let _ = (
-                    r_type,
-                    addend,
-                    patch_ptr,
-                    patch_addr,
-                    target_addr,
-                    got_slot_addr,
-                    veneer_addr,
-                );
-                Err("unsupported ELF architecture".into())
-            }
+            Err("unsupported ELF architecture".into())
         }
         other => Err(format!("unsupported relocation flags: {other:?}")),
     }
@@ -298,6 +278,7 @@ pub(super) fn apply_aarch64_macho(
             let slot = got_slot_addr.ok_or("missing GOT slot for POINTER_TO_GOT")?;
             let delta = (slot as i64) - (patch_addr as i64);
             let value = i32::try_from(delta).map_err(|_| "POINTER_TO_GOT out of range")?;
+            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }
@@ -307,15 +288,18 @@ pub(super) fn apply_aarch64_macho(
                     "unsupported ARM64_RELOC_UNSIGNED length {r_length}"
                 ));
             }
-            let implicit = if has_implicit {
-                unsafe { patch_ptr.cast::<i64>().read_unaligned() }
-            } else {
-                0
-            };
-            let value = (target_addr as i64)
-                .wrapping_add(implicit)
-                .wrapping_add(addend) as u64;
-            unsafe { patch_ptr.cast::<u64>().write_unaligned(value) };
+            // SAFETY: Caller verified `patch_ptr` has 8 writable bytes in the mapped image.
+            unsafe {
+                let implicit = if has_implicit {
+                    patch_ptr.cast::<i64>().read_unaligned()
+                } else {
+                    0
+                };
+                let value = (target_addr as i64)
+                    .wrapping_add(implicit)
+                    .wrapping_add(addend) as u64;
+                patch_ptr.cast::<u64>().write_unaligned(value);
+            }
             Ok(())
         }
         other => Err(format!("unsupported Mach-O ARM64 relocation type {other}")),
@@ -357,6 +341,7 @@ pub(super) fn apply_aarch64_elf(
         }
         R_AARCH64_ABS64 => {
             let value = (target_addr as i64).wrapping_add(addend) as u64;
+            // SAFETY: Caller verified `patch_ptr` has 8 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<u64>().write_unaligned(value) };
             Ok(())
         }
@@ -365,6 +350,7 @@ pub(super) fn apply_aarch64_elf(
                 .wrapping_add(addend)
                 .wrapping_sub(patch_addr as i64);
             let value = i32::try_from(delta).map_err(|_| "R_AARCH64_PREL32 out of range")?;
+            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }
@@ -372,6 +358,7 @@ pub(super) fn apply_aarch64_elf(
             let delta = (target_addr as i64)
                 .wrapping_add(addend)
                 .wrapping_sub(patch_addr as i64);
+            // SAFETY: Caller verified `patch_ptr` has 8 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<i64>().write_unaligned(delta) };
             Ok(())
         }
@@ -392,9 +379,13 @@ pub(super) fn patch_aarch64_branch26(
         return Err("AArch64 branch26 relocation out of range".into());
     }
     let imm26 = ((delta >> 2) as u32) & 0x03FF_FFFF;
-    let insn = unsafe { patch_ptr.cast::<u32>().read_unaligned() };
-    let patched = (insn & 0xFC00_0000) | imm26;
-    unsafe { patch_ptr.cast::<u32>().write_unaligned(patched) };
+    // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
+    unsafe {
+        let insn = patch_ptr.cast::<u32>().read_unaligned();
+        patch_ptr
+            .cast::<u32>()
+            .write_unaligned((insn & 0xFC00_0000) | imm26);
+    }
     Ok(())
 }
 
@@ -414,9 +405,13 @@ pub(super) fn patch_aarch64_adrp(
     }
     let immlo = (delta_pages as u32) & 0x3;
     let immhi = ((delta_pages >> 2) as u32) & 0x7_FFFF;
-    let insn = unsafe { patch_ptr.cast::<u32>().read_unaligned() };
-    let patched = (insn & 0x9F00_001F) | (immlo << 29) | (immhi << 5);
-    unsafe { patch_ptr.cast::<u32>().write_unaligned(patched) };
+    // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
+    unsafe {
+        let insn = patch_ptr.cast::<u32>().read_unaligned();
+        patch_ptr
+            .cast::<u32>()
+            .write_unaligned((insn & 0x9F00_001F) | (immlo << 29) | (immhi << 5));
+    }
     Ok(())
 }
 
@@ -428,6 +423,7 @@ pub(super) fn patch_aarch64_pageoff12(
 ) -> Result<(), String> {
     let dest = (target_addr as i64).wrapping_add(addend) as u64;
     let page_off = (dest & 0xFFF) as u32;
+    // SAFETY: Caller verified `patch_ptr` has 4 readable/writable bytes in the mapped image.
     let insn = unsafe { patch_ptr.cast::<u32>().read_unaligned() };
     let shift = if (insn & 0x1F00_0000) == 0x1100_0000 {
         0u32
@@ -448,6 +444,7 @@ pub(super) fn patch_aarch64_pageoff12(
     }
     let imm12 = (page_off >> shift) & 0xFFF;
     let patched = (insn & 0xFFC0_03FF) | (imm12 << 10);
+    // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
     unsafe { patch_ptr.cast::<u32>().write_unaligned(patched) };
     Ok(())
 }
@@ -466,6 +463,7 @@ fn apply_x86_64_elf(
     match r_type {
         R_X86_64_64 => {
             let value = (target_addr as i64).wrapping_add(addend) as u64;
+            // SAFETY: Caller verified `patch_ptr` has 8 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<u64>().write_unaligned(value) };
             Ok(())
         }
@@ -475,6 +473,7 @@ fn apply_x86_64_elf(
                 .wrapping_add(addend)
                 .wrapping_sub(patch_addr as i64);
             let value = i32::try_from(delta).map_err(|_| "x86_64 PC32 relocation out of range")?;
+            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }
@@ -484,6 +483,7 @@ fn apply_x86_64_elf(
                 .wrapping_add(addend)
                 .wrapping_sub(patch_addr as i64);
             let value = i32::try_from(delta).map_err(|_| "x86_64 GOTPCREL out of range")?;
+            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }
@@ -512,15 +512,18 @@ fn apply_x86_64_macho(
                     "unsupported X86_64_RELOC_UNSIGNED length {r_length}"
                 ));
             }
-            let implicit = if has_implicit {
-                unsafe { patch_ptr.cast::<i64>().read_unaligned() }
-            } else {
-                0
-            };
-            let value = (target_addr as i64)
-                .wrapping_add(implicit)
-                .wrapping_add(addend) as u64;
-            unsafe { patch_ptr.cast::<u64>().write_unaligned(value) };
+            // SAFETY: Caller verified `patch_ptr` has 8 writable bytes in the mapped image.
+            unsafe {
+                let implicit = if has_implicit {
+                    patch_ptr.cast::<i64>().read_unaligned()
+                } else {
+                    0
+                };
+                let value = (target_addr as i64)
+                    .wrapping_add(implicit)
+                    .wrapping_add(addend) as u64;
+                patch_ptr.cast::<u64>().write_unaligned(value);
+            }
             Ok(())
         }
         X86_64_RELOC_BRANCH
@@ -534,6 +537,7 @@ fn apply_x86_64_macho(
                 target_addr
             };
             let implicit = if has_implicit {
+                // SAFETY: Caller verified `patch_ptr` has 4 readable bytes in the mapped image.
                 i64::from(unsafe { patch_ptr.cast::<i32>().read_unaligned() })
             } else {
                 0
@@ -549,15 +553,14 @@ fn apply_x86_64_macho(
                 .wrapping_add(addend)
                 .wrapping_sub((patch_addr as i64) + 4 + extra_rip);
             let value = i32::try_from(delta).map_err(|_| "Mach-O x86_64 PC32 out of range")?;
+            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }
         X86_64_RELOC_GOT_LOAD | X86_64_RELOC_GOT => {
             let slot = got_slot_addr.ok_or("missing GOT slot for Mach-O x86_64 GOT")?;
-            // These are PC32-relative references into the GOT: like the SIGNED
-            // family, the implicit addend in the displacement field is part of
-            // the relocation result and must not be silently dropped.
             let implicit = if has_implicit {
+                // SAFETY: Caller verified `patch_ptr` has 4 readable bytes in the mapped image.
                 i64::from(unsafe { patch_ptr.cast::<i32>().read_unaligned() })
             } else {
                 0
@@ -567,6 +570,7 @@ fn apply_x86_64_macho(
                 .wrapping_add(addend)
                 .wrapping_sub((patch_addr as i64) + 4);
             let value = i32::try_from(delta).map_err(|_| "Mach-O x86_64 GOT out of range")?;
+            // SAFETY: Caller verified `patch_ptr` has 4 writable bytes in the mapped image.
             unsafe { patch_ptr.cast::<i32>().write_unaligned(value) };
             Ok(())
         }

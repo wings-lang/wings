@@ -243,6 +243,8 @@ impl StringReply {
     }
 
     pub fn as_str(&self) -> &str {
+        // SAFETY: Every `StringReply` constructor accepts only UTF-8-validated bytes (via
+        // chunked validation or a managed `STRING_LAYOUT` slot validated at allocation).
         unsafe { std::str::from_utf8_unchecked(self.bytes.as_slice()) }
     }
 

@@ -27,6 +27,7 @@ fn list_exports_poll_each_node_keep_source_roots_and_reject_stale_layouts() {
     context.roots = &frame;
     let mut arguments = [tail.encoded() as i64];
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with live `frame` rooting `tail`.
         unsafe { export_lists(&mut context, &mut arguments, 1) },
         Err(wings_abi::STATUS_SEND_REJECTED)
     ));
@@ -36,6 +37,8 @@ fn list_exports_poll_each_node_keep_source_roots_and_reject_stale_layouts() {
     };
     let mut arguments = [shorter];
     context.remaining_steps = 65;
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with live `frame` rooting `tail` (and `shorter`).
     let payload = unsafe { export_lists(&mut context, &mut arguments, 1) }.unwrap();
     assert!(payload.valid(&arguments, 1));
     assert_eq!(context.remaining_steps, 0);
@@ -47,11 +50,13 @@ fn list_exports_poll_each_node_keep_source_roots_and_reject_stale_layouts() {
     let mut arguments = [shorter];
     context.remaining_steps = 2;
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with live `frame` rooting `tail`.
         unsafe { export_lists(&mut context, &mut arguments, 1) },
         Err(wings_abi::STATUS_BUDGET_EXHAUSTED)
     ));
     flag.store(1, std::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with live `frame` rooting `tail`.
         unsafe { export_lists(&mut context, &mut arguments, 1) },
         Err(wings_abi::STATUS_CANCELLED)
     ));
@@ -63,14 +68,19 @@ fn list_exports_poll_each_node_keep_source_roots_and_reject_stale_layouts() {
         .unwrap();
     let mut arguments = [record.encoded() as i64];
     context.slice_remaining = 1;
+    rebind_heap(&mut context, &mut heap);
     assert!(matches!(
+        // SAFETY: `context` is freshly bound to `heap` with live `frame` roots.
         unsafe { export_lists(&mut context, &mut arguments, 1) },
         Err(STATUS_INVALID_ROOT)
     ));
     context.roots = std::ptr::null();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     let mut arguments = [shorter];
+    rebind_heap(&mut context, &mut heap);
     assert!(matches!(
+        // SAFETY: `context` is freshly bound to `heap` with null roots.
         unsafe { export_lists(&mut context, &mut arguments, 1) },
         Err(STATUS_INVALID_ROOT)
     ));
@@ -106,6 +116,7 @@ fn list_imports_root_each_tail_and_prior_mixed_arguments_at_every_checkpoint() {
         1,
         ListPayload::encode(4, 0),
     ];
+    // SAFETY: `context` is bound to `heap` with null roots; `payload` matches `arguments`.
     unsafe {
         import_arguments(
             &mut context,
@@ -115,6 +126,7 @@ fn list_imports_root_each_tail_and_prior_mixed_arguments_at_every_checkpoint() {
         )
     }
     .unwrap();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(arguments[1], 17);
     assert_eq!(heap.stats().allocated, 7);
@@ -130,6 +142,7 @@ fn list_imports_root_each_tail_and_prior_mixed_arguments_at_every_checkpoint() {
         assert_eq!(heap.list_node(current).unwrap(), None);
     }
     heap.clear_incoming();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 0);
     let mut arguments = [0; 64];
@@ -139,7 +152,9 @@ fn list_imports_root_each_tail_and_prior_mixed_arguments_at_every_checkpoint() {
     };
     context.remaining_steps = 4096;
     context.slow_path = Some(resume_one_step);
+    rebind_heap(&mut context, &mut heap);
     assert_eq!(
+        // SAFETY: `context` is freshly bound to `heap` with null roots and 64-element `arguments`.
         unsafe {
             import_arguments(
                 &mut context,
@@ -152,6 +167,7 @@ fn list_imports_root_each_tail_and_prior_mixed_arguments_at_every_checkpoint() {
     );
     assert_eq!(heap.stats().allocated, 8);
     heap.clear_incoming();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
@@ -167,6 +183,7 @@ fn all_64_empty_list_parameters_have_independent_incoming_roots() {
         mask: u64::MAX,
         ..ListPayload::default()
     };
+    // SAFETY: `context` is bound to `heap` with null roots and 64-element `arguments`.
     unsafe {
         import_arguments(
             &mut context,
@@ -176,12 +193,14 @@ fn all_64_empty_list_parameters_have_independent_incoming_roots() {
         )
     }
     .unwrap();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 64);
     for argument in arguments {
         assert_eq!(heap.list_node(argument).unwrap(), None);
     }
     heap.clear_incoming();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 0);
     drop(heap);
@@ -234,6 +253,7 @@ fn incoming_parameters_survive_gc_before_entry_and_later_parameter_allocation() 
         mask: 3,
         ..ListPayload::default()
     };
+    // SAFETY: `context` is bound to `heap` with live `control` and null roots; `lists` matches `arguments`.
     unsafe {
         import_arguments(
             &mut context,
@@ -260,10 +280,12 @@ fn incoming_parameters_survive_gc_before_entry_and_later_parameter_allocation() 
         slots: frame_slots.as_ptr(),
         count: frame_slots.len(),
     };
+    // SAFETY: `frame` and its `frame_slots` array are live on this stack frame.
     unsafe { heap.collect(&frame) }.unwrap();
     assert_eq!(heap.stats().allocated, 3);
     assert_eq!(heap.list_node(arguments[0]), Ok(None));
     heap.clear_incoming();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 1);
     assert_eq!(heap.list_node(arguments[0]), Err(STATUS_INVALID_ROOT));
@@ -303,11 +325,13 @@ fn typed_state_roots_reject_other_shapes_and_trace_list_tails() {
     );
     heap.commit_list(head.encoded() as i64).unwrap();
     let used = runtime.used();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 3);
     assert!(heap.heap.get(record, 0).is_err());
     assert_eq!(heap.heap.get(tail, 0).unwrap(), RecordValue::Int(7));
     heap.commit_list(empty.encoded() as i64).unwrap();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 1);
     assert!(heap.commit_list(head.encoded() as i64).is_err());

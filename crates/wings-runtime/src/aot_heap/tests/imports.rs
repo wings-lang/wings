@@ -7,6 +7,7 @@ fn string_exports_retain_types_and_enforce_combined_limits_and_cleanup() {
     let mut context = context(&mut heap, &flag);
     context.slow_path = Some(resume_one_step);
     let text = "😀".repeat(16384);
+    // SAFETY: `context` is bound to `heap` with live `flag`; `text` bytes stay live for the call.
     let (status, source) = unsafe {
         bytes(
             &mut context,
@@ -18,25 +19,31 @@ fn string_exports_retain_types_and_enforce_combined_limits_and_cleanup() {
     heap.commit_typed(wings_abi::ValueType::StringRef, source as i64)
         .unwrap();
     let baseline = runtime.used();
+    rebind_heap(&mut context, &mut heap);
     assert!(matches!(
+        // SAFETY: `context` is freshly bound to `heap` with null roots and `source` committed.
         unsafe { export_buffers(&mut context, &mut [source as i64], 1, 0) },
         Err(STATUS_INVALID_ROOT)
     ));
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with null roots; overlapping masks fail validation.
         unsafe { export_buffers(&mut context, &mut [source as i64], 1, 1) },
         Err(STATUS_INVALID_CONTROL)
     ));
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with null roots; out-of-range mask fails validation.
         unsafe { export_buffers(&mut context, &mut [source as i64], 0, 2) },
         Err(STATUS_INVALID_CONTROL)
     ));
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with null roots; 2x64KiB exceeds message byte limit.
         unsafe { export_buffers(&mut context, &mut [source as i64; 2], 0, 3) },
         Err(wings_abi::STATUS_SEND_REJECTED)
     ));
     for steps in [0, 1, 128, 256] {
         context.remaining_steps = steps;
         assert!(matches!(
+            // SAFETY: `context` is bound to `heap` with live `flag` and committed `source`.
             unsafe { export_buffers(&mut context, &mut [source as i64], 0, 1) },
             Err(wings_abi::STATUS_BUDGET_EXHAUSTED)
         ));
@@ -45,12 +52,14 @@ fn string_exports_retain_types_and_enforce_combined_limits_and_cleanup() {
     context.remaining_steps = 4096;
     flag.store(1, std::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with live `flag` and committed `source`.
         unsafe { export_buffers(&mut context, &mut [source as i64], 0, 1) },
         Err(wings_abi::STATUS_CANCELLED)
     ));
     assert_eq!(runtime.used(), baseline);
     flag.store(0, std::sync::atomic::Ordering::SeqCst);
     let mut arguments = [source as i64];
+    // SAFETY: `context` is bound to `heap` with live `flag` and committed `source`.
     let payload = unsafe { export_buffers(&mut context, &mut arguments, 0, 1) }.unwrap();
     assert_eq!(payload.string_mask, 1);
     assert!(payload.valid(&arguments, 1));
@@ -82,6 +91,8 @@ fn mixed_string_imports_validate_utf8_and_preserve_incoming_gc_roots() {
         ListPayload::encode(text.len(), 2),
         ListPayload::encode(text.len() + 2, 0),
     ];
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with null roots; `payload` matches `arguments`.
     unsafe {
         import_arguments(
             &mut context,
@@ -100,6 +111,7 @@ fn mixed_string_imports_validate_utf8_and_preserve_incoming_gc_roots() {
     assert_eq!(heap.heap.bytes(reference).unwrap(), &[255, 0]);
     assert!(heap.heap.string_bytes(reference).is_err());
     heap.clear_incoming();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 0);
     let baseline = runtime.used();
@@ -109,7 +121,9 @@ fn mixed_string_imports_validate_utf8_and_preserve_incoming_gc_roots() {
         ListPayload::encode(text.len(), 2),
         ListPayload::encode(text.len() + 2, 0),
     ];
+    rebind_heap(&mut context, &mut heap);
     assert_eq!(
+        // SAFETY: `context` is freshly bound to `heap` with null roots; `payload` spans are in bounds.
         unsafe {
             import_arguments(
                 &mut context,
@@ -121,6 +135,7 @@ fn mixed_string_imports_validate_utf8_and_preserve_incoming_gc_roots() {
         Err(wings_abi::STATUS_INVALID_STRING)
     );
     heap.clear_incoming();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(runtime.used(), baseline);
     payload.string_mask = 8;
@@ -156,6 +171,7 @@ fn string_import_budget_cancel_and_three_level_admission_roll_back() {
         let baseline = levels.map(ResourceAccount::used);
         let encoded = ListPayload::encode(0, 65536);
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with null roots; `encoded` spans `payload.data`.
             unsafe {
                 import_arguments(
                     &mut context,
@@ -172,6 +188,7 @@ fn string_import_budget_cancel_and_three_level_admission_roll_back() {
         for steps in [0, 1, 64, 128, 256, 257] {
             context.remaining_steps = steps;
             assert_eq!(
+                // SAFETY: `context` is bound to `heap` with live `flag` and valid `payload`.
                 unsafe {
                     import_arguments(
                         &mut context,
@@ -187,6 +204,7 @@ fn string_import_budget_cancel_and_three_level_admission_roll_back() {
         context.remaining_steps = 4096;
         flag.store(1, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with live `flag` and valid `payload`.
             unsafe {
                 import_arguments(
                     &mut context,
@@ -199,6 +217,7 @@ fn string_import_budget_cancel_and_three_level_admission_roll_back() {
         );
         assert_eq!(levels.map(ResourceAccount::used), baseline);
         flag.store(0, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: `context` is bound to `heap` with live `flag` and valid `payload`.
         unsafe {
             import_arguments(
                 &mut context,
@@ -209,6 +228,7 @@ fn string_import_budget_cancel_and_three_level_admission_roll_back() {
         }
         .unwrap();
         heap.clear_incoming();
+        // SAFETY: Null root pointer signals an empty shadow-frame chain.
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
         // The incoming-parameter cache and grown root array are lazily charged;
         // idle compaction releases them and refunds their bytes.
@@ -224,6 +244,7 @@ fn byte_exports_are_independent_accounted_and_bounded_before_publication() {
     let (runtime, mut heap) = fixture(4);
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, source) =
         unsafe { bytes(&mut context, wings_abi::HEAP_FILL_BYTES, [65536, 201, 0]) };
     assert_eq!(status, STATUS_OK);
@@ -231,6 +252,8 @@ fn byte_exports_are_independent_accounted_and_bounded_before_publication() {
         .unwrap();
     let baseline = runtime.used();
     let mut arguments = [source as i64];
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with committed `source`.
     let payload = unsafe { export_bytes(&mut context, &mut arguments, 1) }.unwrap();
     assert!(payload.valid(&arguments, 1));
     assert_eq!(payload.as_slice(), vec![201; MAX_MESSAGE_BYTES].as_slice());
@@ -240,6 +263,7 @@ fn byte_exports_are_independent_accounted_and_bounded_before_publication() {
     );
     let mut arguments = [source as i64, source as i64];
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with committed `source`.
         unsafe { export_bytes(&mut context, &mut arguments, 3) },
         Err(wings_abi::STATUS_SEND_REJECTED)
     ));
@@ -251,6 +275,7 @@ fn byte_exports_are_independent_accounted_and_bounded_before_publication() {
         context.remaining_steps = steps;
         let mut arguments = [source as i64];
         assert!(matches!(
+            // SAFETY: `context` is bound to `heap` with live `flag` and committed `source`.
             unsafe { export_bytes(&mut context, &mut arguments, 1) },
             Err(wings_abi::STATUS_BUDGET_EXHAUSTED)
         ));
@@ -262,11 +287,13 @@ fn byte_exports_are_independent_accounted_and_bounded_before_publication() {
     context.remaining_steps = 4096;
     flag.store(1, std::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
+        // SAFETY: `context` is bound to `heap` with live `flag` and committed `source`.
         unsafe { export_bytes(&mut context, &mut [source as i64], 1) },
         Err(wings_abi::STATUS_CANCELLED)
     ));
     flag.store(0, std::sync::atomic::Ordering::SeqCst);
     heap.set_committed_ref(None);
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 0);
     assert_eq!(payload.as_slice(), vec![201; MAX_MESSAGE_BYTES].as_slice());
@@ -305,7 +332,10 @@ fn byte_imports_root_mixed_arguments_at_every_copy_and_collection_checkpoint() {
         ListPayload::encode(32768, 32768),
         ListPayload::encode(65536, 0),
     ];
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with null roots; `lists` and `bytes` match `arguments`.
     unsafe { import_arguments(&mut context, &mut arguments, &lists, &bytes) }.unwrap();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 6);
     assert_eq!(arguments[1], 17);
@@ -323,6 +353,7 @@ fn byte_imports_root_mixed_arguments_at_every_copy_and_collection_checkpoint() {
     assert_eq!(first, i64::MIN);
     assert_eq!(heap.list_node(tail).unwrap().unwrap().0, i64::MAX);
     heap.clear_incoming();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 0);
     assert_eq!(bytes.data.len(), MAX_MESSAGE_BYTES);

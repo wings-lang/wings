@@ -74,6 +74,7 @@ pub fn startup_failed() {
     let bytes = b"wings-runtime: startup resource or diagnostic initialization failed\n";
     let mut written = 0;
     while written < bytes.len() {
+        // SAFETY: `bytes[written..]` is a valid static byte slice of `bytes.len() - written` bytes.
         let count = unsafe {
             libc::write(
                 libc::STDERR_FILENO,

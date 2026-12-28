@@ -1,12 +1,10 @@
 use super::*;
 
-pub(super) unsafe fn root_incoming(
-    context: &mut ScalarContext,
+pub(super) fn root_incoming(
+    ctx: &mut HeapContext<'_>,
     index: usize,
     encoded: u64,
 ) -> Result<(), u32> {
-    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
-    let mut ctx = unsafe { HeapContext::new(context)? };
     let heap = ctx.heap_mut();
     let reference = heap
         .heap
@@ -308,10 +306,12 @@ mod tests {
         assert_eq!(heap.incoming_mask, 1 << 63);
         drop(hold);
         heap.set_incoming(1, second.encoded()).unwrap();
+        // SAFETY: Null shadow frame is explicitly accepted by `AotHeap::collect`.
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
         assert_eq!(heap.stats().allocated, 2);
         heap.clear_incoming();
         heap.set_incoming(15, second.encoded()).unwrap();
+        // SAFETY: Null shadow frame is explicitly accepted by `AotHeap::collect`.
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
         assert_eq!(heap.stats().allocated, 1);
         drop(heap);

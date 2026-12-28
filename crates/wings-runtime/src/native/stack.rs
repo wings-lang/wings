@@ -55,9 +55,14 @@ pub(crate) fn current_managed_limit() -> Result<usize, &'static str> {
 
 #[cfg(target_os = "macos")]
 fn current() -> Result<StackRange, &'static str> {
-    let thread = unsafe { libc::pthread_self() };
-    let end = unsafe { libc::pthread_get_stackaddr_np(thread) } as usize;
-    let bytes = unsafe { libc::pthread_get_stacksize_np(thread) };
+    // SAFETY: `pthread_self()` returns the current live thread handle for stack queries.
+    let (end, bytes) = unsafe {
+        let thread = libc::pthread_self();
+        (
+            libc::pthread_get_stackaddr_np(thread) as usize,
+            libc::pthread_get_stacksize_np(thread),
+        )
+    };
     Ok(StackRange {
         start: end.checked_sub(bytes).ok_or(INVALID)?,
         bytes,
@@ -67,14 +72,19 @@ fn current() -> Result<StackRange, &'static str> {
 #[cfg(target_os = "linux")]
 fn current() -> Result<StackRange, &'static str> {
     let mut attributes = std::mem::MaybeUninit::<libc::pthread_attr_t>::uninit();
+    // SAFETY: `attributes` points to valid writable storage for `pthread_getattr_np`.
     if unsafe { libc::pthread_getattr_np(libc::pthread_self(), attributes.as_mut_ptr()) } != 0 {
         return Err("cannot query native thread stack attributes");
     }
-    let mut attributes = unsafe { attributes.assume_init() };
     let mut address = std::ptr::null_mut();
     let mut bytes = 0;
-    let queried = unsafe { libc::pthread_attr_getstack(&attributes, &mut address, &mut bytes) };
-    let destroyed = unsafe { libc::pthread_attr_destroy(&mut attributes) };
+    // SAFETY: `pthread_getattr_np` succeeded, so `attributes` is initialized and must be destroyed.
+    let (queried, destroyed) = unsafe {
+        let mut attributes = attributes.assume_init();
+        let queried = libc::pthread_attr_getstack(&attributes, &mut address, &mut bytes);
+        let destroyed = libc::pthread_attr_destroy(&mut attributes);
+        (queried, destroyed)
+    };
     if queried != 0 || destroyed != 0 {
         return Err("cannot read or release native thread stack attributes");
     }
@@ -133,6 +143,7 @@ mod tests {
                     let range = current().unwrap();
                     println!("requested={requested}, reported_usable={}", range.bytes);
                     assert!(range.bytes > 0);
+                    // SAFETY: Querying `_SC_PAGESIZE` has no preconditions.
                     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
                     if requested == 256 << 10 {
                         let limit = crate::timer::stack_limit(page);

@@ -184,6 +184,7 @@ impl ScalarProcess {
     /// and final unloading on any owner thread, without loading-thread TLS
     /// dependencies or mutable native globals.
     pub unsafe fn load_trusted(directory: &Path) -> Result<Self, String> {
+        // SAFETY: Caller upholds `ScalarModule::load_trusted`'s native-code and ABI contract.
         unsafe { ScalarModule::load_trusted(directory) }?.instantiate()
     }
 

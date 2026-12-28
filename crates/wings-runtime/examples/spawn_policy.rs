@@ -47,6 +47,8 @@ fn spawn_one(
     spawn_handler: &str,
 ) -> (u64, usize) {
     let runtime = ResourceAccount::runtime(limits());
+    // SAFETY: `directory` is a trusted Wings multi-actor bundle passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let (modules, entry) =
         unsafe { ScalarModule::load_bundle_accounted(directory, &runtime) }.unwrap();
     let tenant = runtime.tenant_accounted(limits()).unwrap();

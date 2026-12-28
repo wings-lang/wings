@@ -116,6 +116,7 @@ impl Drop for Actor {
         );
         let charge_bytes = u64::from(self.mailbox.inner.actor_charge_bytes);
         let account = self.mailbox.inner.account.clone();
+        // SAFETY: `Actor::drop` runs once and `self.mailbox.0` is never read again after this drop.
         unsafe { std::mem::ManuallyDrop::drop(&mut self.mailbox.0) };
         account.refund_actor(charge_bytes);
         debug_assert_eq!(

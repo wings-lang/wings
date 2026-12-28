@@ -29,6 +29,7 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     assert!(arguments.len() == 2 && arguments[0] == "--trusted");
     let directory = Path::new(&arguments[1]);
+    // SAFETY: `directory/records` is a trusted Wings fixture passed via `--trusted`.
     let module = unsafe { ScalarModule::load_trusted(&directory.join("records")) }
         .expect("trusted record fixture");
     let runtime = ResourceAccount::runtime(limits());
@@ -170,6 +171,7 @@ fn main() {
         drop(actor);
         assert_eq!(runtime.used(), baseline);
     }
+    // SAFETY: `directory/initializer` is a trusted Wings fixture passed via `--trusted`.
     let initializer = unsafe { ScalarModule::load_trusted(&directory.join("initializer")) }
         .expect("record initializer");
     assert!(initializer.instantiate().is_err());

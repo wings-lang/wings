@@ -214,14 +214,17 @@ fn serve(
     let app_runtime = ResourceAccount::runtime_accounted(app_limits)?;
     let app_tenant = app_runtime.tenant_accounted(app_limits)?;
     let (modules, entry_idx) = match application {
+        // SAFETY: Embedded object was compiled and linked directly into this executable by `wings build-exe`.
         cli_args::Application::Embedded(data) => unsafe {
             ScalarModule::load_embedded_accounted(data.manifest, data.object, &app_runtime)?
         },
         cli_args::Application::Directory(directory) => {
             let path = Path::new(directory);
             if path.join("bundle.json").exists() {
+                // SAFETY: CLI `--trusted` contract guarantees `path` holds a trusted Wings bundle.
                 unsafe { ScalarModule::load_bundle_accounted(path, &app_runtime) }?
             } else {
+                // SAFETY: CLI `--trusted` contract guarantees `path` holds a trusted Wings artifact.
                 let single = unsafe { ScalarModule::load_accounted(path, &app_runtime) }?;
                 (vec![single], 0)
             }
@@ -454,6 +457,7 @@ fn run(
     heap_records: Option<usize>,
 ) -> Result<(), String> {
     let pool = StackPool::new_accounted(tenant, 1, 0)?.for_process(account)?;
+    // SAFETY: CLI `run --trusted` contract guarantees `directory` holds a trusted Wings artifact.
     let module = unsafe { ScalarModule::load_accounted(directory, runtime) }?;
     if let Some((name, _)) = module.manifest().capabilities.first() {
         return Err(format!(

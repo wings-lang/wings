@@ -36,6 +36,7 @@ mod imp {
 
     impl ReactorPoller {
         pub(in crate::cli::serve) fn new() -> Result<Self, String> {
+            // SAFETY: `kqueue()` takes no pointers and returns a new fd or -1.
             let fd = unsafe { libc::kqueue() };
             if fd < 0 {
                 return Err(format!(
@@ -43,7 +44,9 @@ mod imp {
                     io::Error::last_os_error()
                 ));
             }
+            // SAFETY: `fd >= 0` is a freshly created, exclusively owned kqueue descriptor.
             let kq = unsafe { OwnedFd::from_raw_fd(fd) };
+            // SAFETY: `kq` is a live owned descriptor; sets `FD_CLOEXEC`.
             unsafe {
                 let flags = libc::fcntl(kq.as_raw_fd(), libc::F_GETFD);
                 if flags >= 0 {
@@ -122,6 +125,8 @@ mod imp {
             } else {
                 self.changes.as_ptr()
             };
+            // SAFETY: `change_ptr` is null or valid for `nchanges` entries, `raw_events` holds
+            // `MAX_BATCH_EVENTS` entries, and `&ts` is a valid `timespec`.
             let ready = unsafe {
                 libc::kevent(
                     self.kq.as_raw_fd(),
@@ -189,6 +194,7 @@ mod imp {
 
     impl ReactorPoller {
         pub(in crate::cli::serve) fn new() -> Result<Self, String> {
+            // SAFETY: `epoll_create1` takes only flags and returns a new fd or -1.
             let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
             if fd < 0 {
                 return Err(format!(
@@ -196,6 +202,7 @@ mod imp {
                     io::Error::last_os_error()
                 ));
             }
+            // SAFETY: `fd >= 0` is a freshly created, exclusively owned epoll descriptor.
             let epfd = unsafe { OwnedFd::from_raw_fd(fd) };
             let zero_ev = libc::epoll_event { events: 0, u64: 0 };
             Ok(Self {
@@ -236,6 +243,7 @@ mod imp {
         }
 
         pub(in crate::cli::serve) fn remove_conn(&mut self, fd: RawFd) {
+            // SAFETY: `self.epfd` is a valid epoll fd; Linux `EPOLL_CTL_DEL` ignores a null event pointer.
             unsafe {
                 let _ = libc::epoll_ctl(
                     self.epfd.as_raw_fd(),
@@ -254,6 +262,7 @@ mod imp {
             out.clear();
             let timeout_ms = libc::c_int::try_from(timeout.as_nanos().div_ceil(1_000_000))
                 .unwrap_or(libc::c_int::MAX);
+            // SAFETY: `self.epfd` is live and `self.raw_events` is valid for `MAX_BATCH_EVENTS` writes.
             let ready = unsafe {
                 libc::epoll_wait(
                     self.epfd.as_raw_fd(),
@@ -287,6 +296,7 @@ mod imp {
                 events,
                 u64: token as u64,
             };
+            // SAFETY: `self.epfd` is live and `&mut ev` points to a valid `epoll_event`.
             unsafe { libc::epoll_ctl(self.epfd.as_raw_fd(), op, fd, &mut ev) == 0 }
         }
     }

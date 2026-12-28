@@ -11,6 +11,8 @@ use failure_counter::{MAX_INPUT, Workload, decode};
 fn execute(directory: &Path, workload: &Workload) -> Result<(i32, Value), String> {
     let runtime = ResourceAccount::runtime_accounted(failure_counter::limits())?;
     let bootstrap = runtime.used();
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(failure_counter::limits())?;
     let mut supervisor = failure_counter::supervisor(&tenant, workload.actors)?;

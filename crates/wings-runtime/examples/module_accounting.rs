@@ -20,6 +20,8 @@ fn verify_execution_binding(directory: &Path) {
     let bootstrap = runtime.used();
     let tenant = runtime.tenant(limits(12 << 20)).unwrap();
     let account = tenant.process(limits(8 << 20)).unwrap();
+    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }.unwrap();
     let tools = StackPool::new(1, 0).unwrap();
     let pool = StackPool::new_accounted(&tenant, 1, 0).unwrap();
@@ -117,6 +119,8 @@ fn verify_loading_order(directory: &Path) {
             let baseline = runtime.used();
             for _ in 0..2 {
                 for path in [Path::new(""), directory] {
+                    // SAFETY: `path` is either an empty path (rejected before loading)
+                    // or the trusted `--trusted` CLI artifact under an exhausted account.
                     let error = unsafe { ScalarModule::load_accounted(path, &runtime) }
                         .err()
                         .unwrap();
@@ -149,9 +153,14 @@ fn main() {
     let tenant = runtime.tenant(limits(16 << 20)).unwrap();
     let account = tenant.process(limits(8 << 20)).unwrap();
     for invalid in [&tenant, &account] {
-        assert!(unsafe { ScalarModule::load_accounted(directory, invalid) }.is_err());
+        // SAFETY: `directory` is the trusted `--trusted` CLI artifact; loading
+        // into a non-runtime account is rejected before opening native code.
+        let result = unsafe { ScalarModule::load_accounted(directory, invalid) };
+        assert!(result.is_err());
         assert_eq!(runtime.used(), Resources::default());
     }
+    // SAFETY: `directory` is the trusted `--trusted` CLI artifact and remains
+    // unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }.unwrap();
     // The loader retains both the rounded source-object admission charge and
     // the final section-layout image charge. The script supplies the portable
@@ -161,12 +170,12 @@ fn main() {
     assert!(bytes >= minimum_bytes);
     assert!(bytes >= file_bytes + 4096);
     let small = ResourceAccount::runtime(limits(bytes - 1));
-    assert!(
-        unsafe { ScalarModule::load_accounted(directory, &small) }
-            .err()
-            .unwrap()
-            .contains("resource_exhausted at Runtime account")
-    );
+    // SAFETY: `directory` is the trusted `--trusted` CLI artifact and remains
+    // unchanged while admission-checked against `small`.
+    let error = unsafe { ScalarModule::load_accounted(directory, &small) }
+        .err()
+        .unwrap();
+    assert!(error.contains("resource_exhausted at Runtime account"));
     assert_eq!(small.used(), Resources::default());
     assert_eq!(
         runtime.used(),
@@ -192,8 +201,13 @@ fn main() {
     drop(handler);
     assert_eq!(runtime.used(), Resources::default());
     let exact = ResourceAccount::runtime(limits(bytes));
+    // SAFETY: `directory` is the trusted `--trusted` CLI artifact and remains
+    // unchanged while loaded into `exact`.
     let first = unsafe { ScalarModule::load_accounted(directory, &exact) }.unwrap();
-    assert!(unsafe { ScalarModule::load_accounted(directory, &exact) }.is_err());
+    // SAFETY: `directory` is the trusted `--trusted` CLI artifact; `exact` is
+    // full so this second load is rejected before mapping native code.
+    let second = unsafe { ScalarModule::load_accounted(directory, &exact) };
+    assert!(second.is_err());
     assert_eq!(exact.used().bytes, bytes);
     drop(first);
     assert_eq!(exact.used(), Resources::default());
@@ -203,6 +217,8 @@ fn main() {
             .for_process(&account)
             .unwrap();
         let pool_baseline = runtime.used();
+        // SAFETY: `directory` is the trusted `--trusted` CLI artifact and
+        // remains unchanged while reloaded into `runtime`.
         let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }.unwrap();
         let mut task = ScalarTask::new(module.instantiate_in_pool(&pool).unwrap());
         task.start(
@@ -222,6 +238,8 @@ fn main() {
         drop(pool);
         assert_eq!(runtime.used(), Resources::default());
     }
+    // SAFETY: `directory` is the trusted `--trusted` CLI artifact and remains
+    // unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }.unwrap();
     let foreign_runtime = ResourceAccount::runtime(limits(16 << 20));
     let foreign_tenant = foreign_runtime.tenant(limits(16 << 20)).unwrap();
@@ -305,6 +323,8 @@ fn main() {
     let _ = request.wait(Duration::from_secs(60)).unwrap();
     drop((request, handle, scheduler));
     assert_eq!(runtime.used(), Resources::default());
+    // SAFETY: `directory` is the trusted `--trusted` CLI artifact and remains
+    // unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }.unwrap();
     let pool = StackPool::new_accounted(&tenant, 1, 0)
         .unwrap()
@@ -326,10 +346,15 @@ fn main() {
     drop((process, pool));
     assert_eq!(runtime.used(), Resources::default());
     for artifact in &arguments[2..arguments.len() - 1] {
-        assert!(unsafe { ScalarModule::load_accounted(Path::new(artifact), &runtime) }.is_err());
+        // SAFETY: `artifact` is a test-harness artifact from `--trusted` args
+        // constructed to fail manifest/image validation before execution.
+        let result = unsafe { ScalarModule::load_accounted(Path::new(artifact), &runtime) };
+        assert!(result.is_err());
         assert_eq!(runtime.used(), Resources::default());
     }
     if arguments.len() > 6 {
+        // SAFETY: `arguments[5]` is an oversized-span test artifact from the
+        // harness, rejected during ELF/Mach-O image-span validation before mapping.
         let error = unsafe { ScalarModule::load_accounted(Path::new(&arguments[5]), &runtime) }
             .err()
             .unwrap();
@@ -342,11 +367,15 @@ fn main() {
     if arguments.len() > 7 {
         let dependency = Path::new(&arguments[6]);
         let baseline = runtime.used();
+        // SAFETY: `dependency` is a trusted test artifact with an extra native
+        // library dependency, rejected by accounted loading before mapping.
         let error = unsafe { ScalarModule::load_accounted(dependency, &runtime) }
             .err()
             .unwrap();
         assert!(error.contains("unsupported native dependency"), "{error}");
         assert_eq!(runtime.used(), baseline);
+        // SAFETY: `dependency` is a trusted test artifact built by the test
+        // harness and loaded here only to verify explicit tool-mode acceptance.
         let tools = unsafe { ScalarModule::load_trusted(dependency) }.unwrap();
         assert_eq!(runtime.used(), baseline);
         drop(tools);

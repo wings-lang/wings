@@ -19,21 +19,6 @@ pub(super) enum GcEscalation {
     MajorDone,
 }
 
-/// Runs the next available GC escalation stage for a failing allocation.
-/// Returns `Ok(true)` if a collection ran and the caller should retry, or
-/// `Ok(false)` if Major GC has already been performed.
-///
-/// # Safety
-/// `context.heap_data` must point to a valid, exclusively owned `AotHeap` and
-/// `context.roots` must be null or a valid `ShadowFrame` chain.
-pub(super) unsafe fn collect_for_retry(
-    context: &mut ScalarContext,
-    state: &mut GcEscalation,
-) -> Result<bool, u32> {
-    // SAFETY: Preconditions are forwarded directly from the caller.
-    unsafe { collect_for_retry_recycling(context, state, 0) }.map(|res| res.is_some())
-}
-
 /// Runs the next available GC escalation stage while optionally recycling a
 /// dead buffer of `recycle_len` bytes. Returns `Ok(None)` once Major GC has
 /// already been exhausted.

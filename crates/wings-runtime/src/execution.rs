@@ -65,12 +65,8 @@ enum InvocationBackend {
     Reusable(ActiveReusableFiber),
 }
 
-// SAFETY: Every value captured by `ExecutionCoroutine` and `ReusableCoroutine`
-// (`PooledStack`, `FiberStack`, `StackPool`, `AotHeap`, `ScalarModule`,
-// `CancellationToken`, `PreemptionToken`, `EffectSendTarget`) is `Send`, and
-// managed handlers never touch thread-local state across suspension points.
-// A suspended coroutine is exclusively owned by one `Invocation` at a time and
-// may therefore be migrated to and resumed on another worker thread.
+// SAFETY: All captured values are `Send`, managed handlers hold no TLS across yields,
+// and each suspended coroutine is exclusively owned by one `Invocation`.
 unsafe impl Send for InvocationBackend {}
 
 struct Checkpoint {
@@ -252,9 +248,13 @@ pub(crate) fn run_supervisor_start_direct(
         output: ScalarOutput::default(),
         fault_stack: wings_abi::FaultStack::default(),
     };
-    unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-    let status = unsafe { wings_abi::call_scalar_entry(entry, process.state, &[], &mut context) };
-    unsafe { AotHeap::sync_from_context_ptr(&mut context) };
+    // SAFETY: `entry` is a validated handler for `process.module` and `context` is valid for this call.
+    let status = unsafe {
+        AotHeap::sync_to_context_ptr(&mut context);
+        let status = wings_abi::call_scalar_entry(entry, process.state, &[], &mut context);
+        AotHeap::sync_from_context_ptr(&mut context);
+        status
+    };
     let status = if context.roots.is_null() {
         status
     } else {
@@ -549,10 +549,7 @@ pub(super) fn reserve_control(pool: &StackPool) -> Result<Option<Reservation>, S
                 return Err(crate::RuntimeError::StackPoolUnbound.into());
             }
             account
-                .reserve(Resources {
-                    bytes: INVOCATION_OVERHEAD,
-                    ..Resources::default()
-                })
+                .reserve_bytes(INVOCATION_OVERHEAD)
                 .map_err(String::from)
         })
         .transpose()

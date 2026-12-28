@@ -76,18 +76,22 @@ fn slice_reads_preserve_offsets_without_allocating_or_polling() {
     let mut context = context(&mut heap, &flag);
     context.slice_remaining = 4096;
     let bytes = crate::heap::encode_int_slice(&[99, -2, 3, i64::MIN, 5]);
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots; `[1..4]` is in `bytes`.
     let list =
         unsafe { shared_transfer::import_shared_int_slice(&mut context, bytes, 1, 3) }.unwrap();
     let mut tail = 0;
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; `list` is live and `tail` is writable.
         unsafe { heap_call(&mut context, HEAP_TAIL_INTS, list, &mut tail) },
         STATUS_OK
     );
     let initial = heap.stats().allocated;
     let steps = context.remaining_steps;
+    rebind_heap(&mut context, &mut heap);
     for (reference, offset, value) in [(list, 0, -2), (tail, 0, 3), (tail, 1, i64::MIN)] {
         let mut output = offset;
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` and `output` is a valid stack slot.
             unsafe {
                 heap_call(
                     &mut context,
@@ -103,6 +107,7 @@ fn slice_reads_preserve_offsets_without_allocating_or_polling() {
     for (reference, offset) in [(list, 3), (tail, 2), (tail, u64::MAX), (0, 0)] {
         let mut output = offset;
         assert_eq!(
+            // SAFETY: `context` is bound to `heap`; out-of-range offsets fail validation cleanly.
             unsafe {
                 heap_call(
                     &mut context,
@@ -134,9 +139,9 @@ fn json_text_keeps_unicode_scalar_count_across_chunk_boundaries() {
     let mut ctx = context(&mut heap, &flag);
     ctx.slow_path = Some(resume_one_step);
     let text = format!("\"{}中文\"", "a".repeat(254));
-    let encoded = unsafe { HeapContext::new(&mut ctx).unwrap() }
-        .allocate_string_slice(text.as_bytes())
-        .unwrap();
+    // SAFETY: `ctx` is bound to live `heap` with valid `flag` and null roots.
+    let mut hctx = unsafe { HeapContext::new(&mut ctx) }.unwrap();
+    let encoded = hctx.allocate_string_slice(text.as_bytes()).unwrap();
     let reference = heap.heap.import_reference(encoded).unwrap();
     assert_eq!(
         heap.heap.string_view(reference).unwrap(),
@@ -152,7 +157,9 @@ fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
     let mut context = context(&mut heap, &flag);
     context.slice_remaining = 4096;
     let text = format!(r#"{{"first":"{}","second":2}}"#, "a".repeat(4096));
-    let input = unsafe { HeapContext::new(&mut context).unwrap() }
+    // SAFETY: `context` is bound to live `heap` with valid `flag` and null roots.
+    let input = unsafe { HeapContext::new(&mut context) }
+        .unwrap()
         .allocate_string_slice(text.as_bytes())
         .unwrap();
     let frame = ShadowFrame {
@@ -168,7 +175,8 @@ fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
         context.slice_remaining = 1;
         context.remaining_steps = 2;
         let result = {
-            let mut hctx = unsafe { HeapContext::new(&mut context).unwrap() };
+            // SAFETY: `context` is bound to live `heap` with `input` rooted in `frame`.
+            let mut hctx = unsafe { HeapContext::new(&mut context) }.unwrap();
             json_ops::json_call(&mut hctx, operation, arguments)
         };
         assert_eq!(result, Err(STATUS_BUDGET_EXHAUSTED));
@@ -177,7 +185,8 @@ fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
     }
     context.remaining_steps = 4096;
     let encoded = {
-        let mut hctx = unsafe { HeapContext::new(&mut context).unwrap() };
+        // SAFETY: `context` is bound to live `heap` with `input` rooted in `frame`.
+        let mut hctx = unsafe { HeapContext::new(&mut context) }.unwrap();
         json_ops::json_call(&mut hctx, HEAP_JSON_KEYS, [input as i64, 0, 0]).unwrap()
     };
     assert!(std::ptr::eq(context.roots, &frame));
@@ -209,11 +218,15 @@ fn json_payload_survives_collection_between_text_and_optional_record() {
     let mut context = context(&mut heap, &flag);
     context.slice_remaining = 4096;
     for _ in 0..14 {
-        unsafe { HeapContext::new(&mut context).unwrap() }
+        // SAFETY: `context` is bound to live `heap` with valid `flag` and null roots.
+        unsafe { HeapContext::new(&mut context) }
+            .unwrap()
             .allocate_string_slice(b"garbage")
             .unwrap();
     }
-    let input = unsafe { HeapContext::new(&mut context).unwrap() }
+    // SAFETY: `context` is bound to live `heap` with valid `flag` and null roots.
+    let input = unsafe { HeapContext::new(&mut context) }
+        .unwrap()
         .allocate_string_slice(b"[42]")
         .unwrap();
     let frame = ShadowFrame {
@@ -222,6 +235,7 @@ fn json_payload_survives_collection_between_text_and_optional_record() {
         count: 1,
     };
     context.roots = &frame;
+    // SAFETY: `context` is bound to `heap` with `input` rooted in `frame`.
     let (status, encoded) = unsafe { bytes(&mut context, HEAP_JSON_PARSE, [0, input as i64, 0]) };
     assert_eq!(status, STATUS_OK);
     assert!(std::ptr::eq(context.roots, &frame));
@@ -235,13 +249,16 @@ fn json_payload_survives_collection_between_text_and_optional_record() {
 fn export_one(context: &mut ScalarContext, source: u64) -> TypedValue {
     let mut list = 0;
     assert_eq!(
+        // SAFETY: Caller passes a valid `context` bound to an `AotHeap`; `list` is writable.
         unsafe { heap_call(context, wings_abi::HEAP_EMPTY_INTS, 0, &mut list) },
         STATUS_OK
     );
     assert_eq!(
+        // SAFETY: `context` is valid; `source` is a live handle and `list` holds an empty list.
         unsafe { heap_call(context, wings_abi::HEAP_PREPEND_REF, source, &mut list) },
         STATUS_OK
     );
+    // SAFETY: `context` is bound to an `AotHeap` and `list` is a live 1-element list root.
     let TypedValue::List(mut items) =
         unsafe { export_typed_list_root(context, list as i64, STATUS_INVALID_ROOT) }.unwrap()
     else {
@@ -260,6 +277,7 @@ fn typed_buffers_share_backing_across_heaps_and_preserve_character_counts() {
         send.slice_remaining = 4096;
         let text = "中文".repeat(128);
         let source = if is_string {
+            // SAFETY: `send` is bound to `sender`; `text` bytes stay live for the call.
             let (status, source) = unsafe {
                 bytes(
                     &mut send,
@@ -270,7 +288,9 @@ fn typed_buffers_share_backing_across_heaps_and_preserve_character_counts() {
             assert_eq!(status, STATUS_OK);
             source
         } else {
-            raw_bytes(&mut sender, text.as_bytes())
+            let s = raw_bytes(&mut sender, text.as_bytes());
+            rebind_heap(&mut send, &mut sender);
+            s
         };
         let value = export_one(&mut send, source);
         let TypedValue::Buffer(TypedBuffer::Shared(data, chars)) = &value else {
@@ -295,6 +315,7 @@ fn typed_buffers_share_backing_across_heaps_and_preserve_character_counts() {
         } else {
             wings_abi::ValueType::BytesRef
         };
+        // SAFETY: `receive` is bound to `receiver` with valid `control` and null roots.
         let encoded =
             unsafe { typed_transfer::import_typed_value(&mut receive, &value, ty, 0) }.unwrap();
         drop(value);
@@ -340,6 +361,8 @@ fn empty_concat_shares_large_backing_in_both_orders() {
     let original = heap.heap.import_reference(source).unwrap();
     let backing = heap.heap.bytes(original).unwrap().as_ptr();
     for (left, right) in [(source, empty), (empty, source)] {
+        rebind_heap(&mut context, &mut heap);
+        // SAFETY: `context` is freshly bound to `heap` with live `source` and `empty` handles.
         let (status, result) = unsafe {
             bytes(
                 &mut context,
@@ -367,35 +390,65 @@ fn scalar_map_reads_respect_versions_and_distinguish_missing_from_zero() {
     context.slice_remaining = 4096;
     let mut empty = 0;
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` with valid `flag` and writable `empty`.
         unsafe { heap_call(&mut context, HEAP_MAP_EMPTY, 0, &mut empty) },
         STATUS_OK
     );
-    let mut call = |operation, map: u64, value| unsafe {
-        bytes(&mut context, operation, [map as i64, -7, value])
+    let call = |context: &mut ScalarContext, heap: &mut AotHeap, operation, map: u64, value| {
+        rebind_heap(context, heap);
+        // SAFETY: `context` is freshly bound to `heap` with valid `flag` and null roots.
+        unsafe { bytes(context, operation, [map as i64, -7, value]) }
     };
-    let (status, first) = call(HEAP_MAP_SET, empty, 0);
+    let (status, first) = call(&mut context, &mut heap, HEAP_MAP_SET, empty, 0);
     assert_eq!(status, STATUS_OK);
-    let (status, second) = call(HEAP_MAP_SET, first, 42);
+    let (status, second) = call(&mut context, &mut heap, HEAP_MAP_SET, first, 42);
     assert_eq!(status, STATUS_OK);
-    assert_eq!(call(HEAP_MAP_CONTAINS, empty, 0), (STATUS_OK, 0));
-    assert_eq!(call(HEAP_MAP_GET, empty, 0).0, STATUS_INVALID_ROOT);
-    assert_eq!(call(HEAP_MAP_CONTAINS, first, 0), (STATUS_OK, 1));
-    assert_eq!(call(HEAP_MAP_GET, first, 0), (STATUS_OK, 0));
-    assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 42));
+    assert_eq!(
+        call(&mut context, &mut heap, HEAP_MAP_CONTAINS, empty, 0),
+        (STATUS_OK, 0)
+    );
+    assert_eq!(
+        call(&mut context, &mut heap, HEAP_MAP_GET, empty, 0).0,
+        STATUS_INVALID_ROOT
+    );
+    assert_eq!(
+        call(&mut context, &mut heap, HEAP_MAP_CONTAINS, first, 0),
+        (STATUS_OK, 1)
+    );
+    assert_eq!(
+        call(&mut context, &mut heap, HEAP_MAP_GET, first, 0),
+        (STATUS_OK, 0)
+    );
+    assert_eq!(
+        call(&mut context, &mut heap, HEAP_MAP_GET, second, 0),
+        (STATUS_OK, 42)
+    );
     let replace = HEAP_MAP_SET | wings_abi::HEAP_OP_INPLACE_FLAG;
-    assert_eq!(call(replace, second, 77), (STATUS_OK, second));
-    assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 77));
-    assert_eq!(call(HEAP_MAP_GET, first, 0), (STATUS_OK, 0));
+    assert_eq!(
+        call(&mut context, &mut heap, replace, second, 77),
+        (STATUS_OK, second)
+    );
+    assert_eq!(
+        call(&mut context, &mut heap, HEAP_MAP_GET, second, 0),
+        (STATUS_OK, 77)
+    );
+    assert_eq!(
+        call(&mut context, &mut heap, HEAP_MAP_GET, first, 0),
+        (STATUS_OK, 0)
+    );
     let reference = heap.heap.import_reference(second).unwrap();
     let snapshot = heap.heap.map(reference).unwrap().snapshot();
-    let (status, third) = call(replace, second, 88);
+    let (status, third) = call(&mut context, &mut heap, replace, second, 88);
     assert_eq!(status, STATUS_OK);
     assert_ne!(third, second);
     assert_eq!(snapshot.entry_at(0).unwrap().value, 77);
     heap.heap.pin_shared(reference);
     drop(snapshot);
-    assert_ne!(call(replace, second, 99).1, second);
-    assert_eq!(call(HEAP_MAP_GET, second, 0), (STATUS_OK, 77));
+    assert_ne!(call(&mut context, &mut heap, replace, second, 99).1, second);
+    assert_eq!(
+        call(&mut context, &mut heap, HEAP_MAP_GET, second, 0),
+        (STATUS_OK, 77)
+    );
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
@@ -506,30 +559,38 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
     context.slice_remaining = 1 << 20;
     let mut empty = 0;
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` with valid `flag` and writable `empty`.
         unsafe { heap_call(&mut context, HEAP_MAP_EMPTY, 0, &mut empty) },
         STATUS_OK
     );
     let replace = HEAP_MAP_SET | wings_abi::HEAP_OP_INPLACE_FLAG;
-    let mut call = |operation, map: u64, key: i64, value: i64| unsafe {
-        bytes(&mut context, operation, [map as i64, key, value])
+    let call = |context: &mut ScalarContext,
+                heap: &mut AotHeap,
+                operation,
+                map: u64,
+                key: i64,
+                value: i64| {
+        rebind_heap(context, heap);
+        // SAFETY: `context` is freshly bound to `heap` with valid `flag` and null roots.
+        unsafe { bytes(context, operation, [map as i64, key, value]) }
     };
 
     let before = crate::map_probe_stats();
-    let (status, first) = call(HEAP_MAP_SET, empty, 0, 0);
+    let (status, first) = call(&mut context, &mut heap, HEAP_MAP_SET, empty, 0, 0);
     assert_eq!(status, STATUS_OK);
     let after = crate::map_probe_stats();
     assert!(after.map_inplace_not_requested_count - before.map_inplace_not_requested_count >= 1);
     assert!(after.map_set_count - before.map_set_count >= 1);
 
     let before = crate::map_probe_stats();
-    let (status, second) = call(replace, empty, 0, 1);
+    let (status, second) = call(&mut context, &mut heap, replace, empty, 0, 1);
     assert_eq!(status, STATUS_OK);
     assert_ne!(second, empty);
     let after = crate::map_probe_stats();
     assert!(after.map_inplace_missing_key_count - before.map_inplace_missing_key_count >= 1);
 
     let before = crate::map_probe_stats();
-    let (status, same) = call(replace, first, 0, 42);
+    let (status, same) = call(&mut context, &mut heap, replace, first, 0, 42);
     assert_eq!(status, STATUS_OK);
     assert_eq!(same, first);
     let after = crate::map_probe_stats();
@@ -539,7 +600,7 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
     let first_ref = heap.heap.import_reference(first).unwrap();
     heap.set_committed_ref(Some(first_ref));
     let before = crate::map_probe_stats();
-    let (status, third) = call(replace, first, 0, 77);
+    let (status, third) = call(&mut context, &mut heap, replace, first, 0, 77);
     assert_eq!(status, STATUS_OK);
     assert_ne!(third, first);
     let after = crate::map_probe_stats();
@@ -549,7 +610,7 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
     let third_ref = heap.heap.import_reference(third).unwrap();
     heap.heap.pin_shared(third_ref);
     let before = crate::map_probe_stats();
-    let (status, fourth) = call(replace, third, 0, 88);
+    let (status, fourth) = call(&mut context, &mut heap, replace, third, 0, 88);
     assert_eq!(status, STATUS_OK);
     assert_ne!(fourth, third);
     let after = crate::map_probe_stats();
@@ -558,7 +619,7 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
     let fourth_ref = heap.heap.import_reference(fourth).unwrap();
     let snapshot = heap.heap.map(fourth_ref).unwrap().snapshot();
     let before = crate::map_probe_stats();
-    let (status, fifth) = call(replace, fourth, 0, 99);
+    let (status, fifth) = call(&mut context, &mut heap, replace, fourth, 0, 99);
     assert_eq!(status, STATUS_OK);
     assert_ne!(fifth, fourth);
     let after = crate::map_probe_stats();
@@ -567,19 +628,26 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
     drop(snapshot);
 
     let before = crate::map_probe_stats();
-    let (status, sixth) = call(replace, fifth, 999, 1);
+    let (status, sixth) = call(&mut context, &mut heap, replace, fifth, 999, 1);
     assert_eq!(status, STATUS_OK);
     let after = crate::map_probe_stats();
     assert!(after.map_inplace_missing_key_count - before.map_inplace_missing_key_count >= 1);
 
     let mut branch = sixth;
     for key in 0..20u64 {
-        let (status, next) = call(HEAP_MAP_SET, branch, key as i64, key as i64 * 10);
+        let (status, next) = call(
+            &mut context,
+            &mut heap,
+            HEAP_MAP_SET,
+            branch,
+            key as i64,
+            key as i64 * 10,
+        );
         assert_eq!(status, STATUS_OK);
         branch = next;
     }
     let before = crate::map_probe_stats();
-    let (status, after_child) = call(replace, branch, 12, 1200);
+    let (status, after_child) = call(&mut context, &mut heap, replace, branch, 12, 1200);
     assert_eq!(status, STATUS_OK);
     assert_eq!(after_child, branch);
     let after = crate::map_probe_stats();
@@ -601,7 +669,7 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
         .unwrap()
         .encoded();
     let before = crate::map_probe_stats();
-    let (status, _) = call(replace, record, 0, 1);
+    let (status, _) = call(&mut context, &mut heap, replace, record, 0, 1);
     assert_eq!(status, STATUS_INVALID_ROOT);
     let after = crate::map_probe_stats();
     assert!(after.map_inplace_unsupported_count - before.map_inplace_unsupported_count >= 1);

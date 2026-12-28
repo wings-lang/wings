@@ -34,9 +34,9 @@ struct Segment {
     generations: Box<[std::sync::atomic::AtomicU32]>,
 }
 
-// Safety: the pool owns its segments; entries are atomics and segments are
-// never moved or freed until `Drop`.
+// SAFETY: `SlotPool` exclusively owns its heap-allocated `Segment`s, which contain only atomics.
 unsafe impl Send for SlotPool {}
+// SAFETY: Segments are published atomically and never moved or freed until `&mut self` `Drop`.
 unsafe impl Sync for SlotPool {}
 
 impl Segment {
@@ -157,6 +157,7 @@ impl SlotPool {
         {
             Ok(charge) => charge,
             Err(error) => {
+                // SAFETY: Any non-null segment pointer installed in `slot` lives until `SlotPool::drop`.
                 return unsafe { slot.load(Ordering::Acquire).as_ref() }
                     .ok_or_else(|| error.into());
             }

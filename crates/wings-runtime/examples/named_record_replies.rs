@@ -185,8 +185,12 @@ fn main() {
     assert!(arguments.len() == 3 && arguments[0] == "--trusted");
     let runtime = ResourceAccount::runtime_accounted(limits()).unwrap();
     let baseline = runtime.used();
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let module =
         unsafe { ScalarModule::load_accounted(Path::new(&arguments[1]), &runtime) }.unwrap();
+    // SAFETY: `arguments[2]` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let state =
         unsafe { ScalarModule::load_accounted(Path::new(&arguments[2]), &runtime) }.unwrap();
     let tenant = runtime.tenant_accounted(limits()).unwrap();

@@ -42,6 +42,7 @@ unsafe extern "C" fn init_zero(
     _args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this initializer invocation.
     unsafe { (*context).output = ScalarOutput { state: 0, reply: 0 } };
     STATUS_OK
 }
@@ -54,6 +55,7 @@ unsafe extern "C" fn read_state(
     _args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this handler invocation.
     unsafe {
         (*context).output = ScalarOutput {
             state,
@@ -71,7 +73,9 @@ unsafe extern "C" fn echo_reply(
     args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
+    // SAFETY: `"echo"` declares 1 `Int` parameter (`v`).
     let v = unsafe { *args };
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe { (*context).output = ScalarOutput { state, reply: v } };
     STATUS_OK
 }
@@ -100,8 +104,8 @@ unsafe extern "C" fn arm_timer(
     args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
-    let delay_ms = unsafe { *args };
-    let value = unsafe { *args.add(1) };
+    // SAFETY: `"arm_timer"` declares 2 `Int` parameters `(delay, value)`.
+    let (delay_ms, value) = unsafe { (*args, *args.add(1)) };
     let req = EffectRequest {
         operation: EFFECT_SEND_AFTER_SELF,
         handler: 2, // tick
@@ -116,10 +120,12 @@ unsafe extern "C" fn arm_timer(
         string_mask: 0,
     };
     let mut out = 0i64;
+    // SAFETY: `context` is valid with `effect_call` set; `value`, `req`, and `out` live for the call.
     let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut out) };
     if status != STATUS_OK {
         return status;
     }
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
     STATUS_OK
 }
@@ -132,7 +138,9 @@ unsafe extern "C" fn on_tick(
     args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
+    // SAFETY: `"tick"` declares 1 `Int` parameter (`value`).
     let value = unsafe { *args };
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: state + value,
@@ -152,10 +160,9 @@ unsafe extern "C" fn start_ask(
     args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
-    let target = unsafe { *args };
-    let target_handler = unsafe { *args.add(1) } as u32;
-    let payload = unsafe { *args.add(2) };
-    let timeout_ms = unsafe { *args.add(3) };
+    // SAFETY: `"start_ask"` declares 4 parameters `(target, handler, payload, timeout)`.
+    let (target, target_handler, payload, timeout_ms) =
+        unsafe { (*args, *args.add(1) as u32, *args.add(2), *args.add(3)) };
     let req = EffectRequest {
         operation: EFFECT_REQUEST,
         handler: target_handler,
@@ -170,10 +177,12 @@ unsafe extern "C" fn start_ask(
         string_mask: 0,
     };
     let mut req_id = 0i64;
+    // SAFETY: `context` is valid with `effect_call` set; `payload`, `req`, and `req_id` live for the call.
     let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut req_id) };
     if status != STATUS_OK {
         return status;
     }
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: req_id,
@@ -206,10 +215,12 @@ unsafe extern "C" fn cancel_current(
         string_mask: 0,
     };
     let mut out = 0i64;
+    // SAFETY: `context` is valid with `effect_call` set; `req` and `out` live for the call.
     let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut out) };
     if status != STATUS_OK {
         return status;
     }
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
     STATUS_OK
 }
@@ -224,8 +235,9 @@ unsafe extern "C" fn on_done(
     args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
-    let status_code = unsafe { *args.add(1) };
-    let value = unsafe { *args.add(2) };
+    // SAFETY: Reply handler `"on_done"` declares 3 parameters `(id, status, value)`.
+    let (status_code, value) = unsafe { (*args.add(1), *args.add(2)) };
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: status_code * 1000 + value,
@@ -423,7 +435,9 @@ unsafe extern "C" fn on_io_done(
     args: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
+    // SAFETY: Reply handler `"on_io"` declares 3 parameters `(id, status, value)`.
     let status_code = unsafe { *args.add(1) };
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: status_code + 100,
@@ -498,6 +512,7 @@ fn io_module() -> ScalarModule {
         args: *const i64,
         context: *mut ScalarContext,
     ) -> u32 {
+        // SAFETY: `"cancel_id"` declares 1 `Int` parameter (`id`).
         let req_id = unsafe { *args };
         let req = EffectRequest {
             operation: EFFECT_CANCEL_REQUEST,
@@ -513,10 +528,12 @@ fn io_module() -> ScalarModule {
             string_mask: 0,
         };
         let mut out = 0i64;
+        // SAFETY: `context` is valid with `effect_call` set; `req` and `out` live for the call.
         let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut out) };
         if status != STATUS_OK {
             return status;
         }
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
         STATUS_OK
     }

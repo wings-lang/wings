@@ -22,6 +22,7 @@ fn committed_root_is_independent_from_sixty_four_compiler_slots() {
         slots: slots.as_ptr(),
         count: slots.len(),
     };
+    // SAFETY: `frame` and `slots` are live on this stack frame.
     unsafe { heap.collect(&frame) }.unwrap();
     assert_eq!(heap.stats().allocated, 2);
     let invalid_slots = [0];
@@ -31,7 +32,10 @@ fn committed_root_is_independent_from_sixty_four_compiler_slots() {
         count: 1,
     };
     let before = heap.stats();
-    assert!(unsafe { heap.collect(&invalid) }.is_err());
+    assert!(
+        // SAFETY: `invalid` links to live `frame` and `invalid_slots`; zero handle fails validation.
+        unsafe { heap.collect(&invalid) }.is_err()
+    );
     assert_eq!(heap.stats(), before);
     assert_eq!(heap.heap.get(committed, 0).unwrap(), RecordValue::Int(7));
     heap.commit_typed(
@@ -39,6 +43,7 @@ fn committed_root_is_independent_from_sixty_four_compiler_slots() {
         candidate.encoded() as i64,
     )
     .unwrap();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 1);
     assert!(heap.heap.get(committed, 0).is_err());
@@ -54,6 +59,7 @@ fn committed_root_is_independent_from_sixty_four_compiler_slots() {
         heap.commit_typed(wings_abi::ValueType::RecordRef(0), 0)
             .is_err()
     );
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.heap.get(candidate, 0).unwrap(), RecordValue::Int(9));
     drop(heap);
@@ -88,13 +94,16 @@ fn nested_compiler_frames_keep_only_explicit_references() {
         count: 2,
     };
     let charged = runtime.used();
+    // SAFETY: `child` and `parent` frames and their slot arrays are live on this stack frame.
     unsafe { heap.collect(&child) }.unwrap();
     assert_eq!(heap.stats().allocated, 2);
     assert!(heap.heap.get(dead, 0).is_err());
+    // SAFETY: `parent` and `parent_slots` are live on this stack frame.
     unsafe { heap.collect(&parent) }.unwrap();
     assert_eq!(heap.stats().allocated, 1);
     assert_eq!(heap.heap.get(first, 0).unwrap(), RecordValue::Int(11));
     assert!(heap.heap.get(second, 0).is_err());
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().allocated, 0);
     // Root array growth is incremental; idle compaction refunds the retained
@@ -133,10 +142,20 @@ fn invalid_roots_and_frame_limits_never_start_collection() {
         slots: std::ptr::null(),
         count: 0,
     };
-    cycle.previous = &cycle;
-    for frame in [&invalid_handle, &null_slots, &oversized, &cycle] {
+    let cycle_ptr = std::ptr::from_mut(&mut cycle);
+    // SAFETY: `cycle_ptr` points to local `cycle`; writing through the raw pointer keeps the self-link valid.
+    unsafe { (*cycle_ptr).previous = cycle_ptr.cast_const() };
+    for frame in [
+        std::ptr::from_ref(&invalid_handle),
+        std::ptr::from_ref(&null_slots),
+        std::ptr::from_ref(&oversized),
+        cycle_ptr.cast_const(),
+    ] {
         let before = heap.stats();
-        assert!(unsafe { heap.collect(frame) }.is_err());
+        assert!(
+            // SAFETY: Each `frame` points to an initialized local `ShadowFrame`; malformed metadata fails validation.
+            unsafe { heap.collect(frame) }.is_err()
+        );
         assert_eq!(heap.stats(), before);
         assert_eq!(heap.heap.get(live, 0).unwrap(), RecordValue::Int(1));
     }
@@ -152,8 +171,12 @@ fn invalid_roots_and_frame_limits_never_start_collection() {
         count: 1,
     };
     let before = heap.stats();
-    assert!(unsafe { heap.collect(&child) }.is_err());
+    assert!(
+        // SAFETY: `child` links to live `parent` and `slots`; total count 65 exceeds root limit.
+        unsafe { heap.collect(&child) }.is_err()
+    );
     assert_eq!(heap.stats(), before);
+    // SAFETY: `parent` and `slots` are live on this stack frame.
     unsafe { heap.collect(&parent) }.unwrap();
     assert_eq!(heap.stats().allocated, 1);
 }
@@ -165,6 +188,7 @@ fn stale_roots_fail_before_reclaiming_valid_objects() {
         .heap
         .allocate(heap.named_layout(0).unwrap(), &[RecordValue::Int(1)])
         .unwrap();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     let current = heap
         .heap
@@ -177,7 +201,10 @@ fn stale_roots_fail_before_reclaiming_valid_objects() {
         count: 1,
     };
     let before = heap.stats();
-    assert!(unsafe { heap.collect(&frame) }.is_err());
+    assert!(
+        // SAFETY: `frame` and `slots` are live on stack; stale generation handle fails validation.
+        unsafe { heap.collect(&frame) }.is_err()
+    );
     assert_eq!(heap.stats(), before);
     assert_eq!(heap.heap.get(current, 0).unwrap(), RecordValue::Int(2));
 }
@@ -301,6 +328,7 @@ fn aot_heap_wraps_exhausted_slot_generations_without_retiring_slots_or_blocking_
     heap.heap.set_slot_generation(0, u32::MAX);
     let max_gen_ref = heap.heap.allocate(layout, &[RecordValue::Int(11)]).unwrap();
     assert_eq!(max_gen_ref.encoded(), (u64::from(u32::MAX) << 32));
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.stats().retired, 0);
     assert_eq!(heap.stats().allocated, 0);
@@ -364,6 +392,7 @@ fn aot_heap_purges_cached_empty_list_and_dead_byte_undos_across_generation_wrap(
     // Populate cached_empty_list in slot 0 at generation 1.
     let mut empty_out = 0u64;
     assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with live `flag` and writable `empty_out`.
         unsafe { heap_call(&mut ctx, HEAP_EMPTY_INTS, 0, &mut empty_out) },
         STATUS_OK
     );
@@ -373,6 +402,7 @@ fn aot_heap_purges_cached_empty_list_and_dead_byte_undos_across_generation_wrap(
     // Simulate slot 0 wrapping back from u32::MAX -> 1 on GC sweep, then occupy slot 0
     // with a named record at generation 1.
     heap.heap.set_slot_generation(0, u32::MAX);
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert!(heap.cached_empty_list_ref().is_none());
 
@@ -389,8 +419,10 @@ fn aot_heap_purges_cached_empty_list_and_dead_byte_undos_across_generation_wrap(
     let mut ctx = context(&mut heap, &flag);
     heap.sync_to_context(&mut ctx);
     assert_eq!(ctx.heap_empty_list, 0);
+    rebind_heap(&mut ctx, &mut heap);
     let mut fresh_empty = 0u64;
     assert_eq!(
+        // SAFETY: `ctx` is freshly bound to `heap` with writable `fresh_empty`.
         unsafe { heap_call(&mut ctx, HEAP_EMPTY_INTS, 0, &mut fresh_empty) },
         STATUS_OK
     );
@@ -398,6 +430,7 @@ fn aot_heap_purges_cached_empty_list_and_dead_byte_undos_across_generation_wrap(
 
     // Dead byte_undo at slot 1 generation 1 is purged on GC and cannot corrupt a new buffer
     // allocated in the same slot after wrapping u32::MAX -> 1.
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     let dead_buf = raw_bytes(&mut heap, b"old!");
     let dead_slot = (dead_buf & 0xffff_ffff) as usize;
@@ -410,6 +443,7 @@ fn aot_heap_purges_cached_empty_list_and_dead_byte_undos_across_generation_wrap(
     );
     heap.record_byte_undo(dead_ref, 0, 1, [b'o', 0, 0, 0, 0, 0, 0, 0]);
     heap.heap.set_slot_generation(dead_slot, u32::MAX);
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.byte_undo_len(), 0);
 
@@ -443,14 +477,18 @@ fn full_gc_defers_active_shrink_until_low_utilization_persists_and_idle_still_sh
     let mut output = 0u64;
     // The first two full GCs after growth reuse capacity; the third shrinks.
     for _ in 0..2 {
+        rebind_heap(&mut ctx, &mut heap);
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap` with live `flag` and writable `output`.
             unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut output) },
             STATUS_OK
         );
         assert_eq!(heap.stats().allocated, 1);
         assert_eq!(heap.stats().capacity, 64);
     }
+    rebind_heap(&mut ctx, &mut heap);
     assert_eq!(
+        // SAFETY: `ctx` is freshly bound to `heap` with live `flag` and writable `output`.
         unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut output) },
         STATUS_OK
     );
@@ -490,6 +528,7 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         ctx.roots = &frame;
         let mut out = 0u64;
         assert_eq!(
+            // SAFETY: `ctx` is bound to `heap` with live `frame` rooting both records and writable `out`.
             unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
             STATUS_OK
         );
@@ -517,6 +556,7 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         ctx.slice_remaining = 4096;
         let args = [0u64, 999u64];
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap`; `args` matches `Box` schema and `out` is writable.
             unsafe {
                 heap_call(
                     &mut ctx,
@@ -536,9 +576,6 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         // 2. Now promote everything (no young objects left) and fill all slots
         //    with old objects where `old_dead` is unreachable: next full-heap
         //    allocation skips Minor completely and runs Major directly.
-        let mut ctx = context(&mut heap, &flag);
-        ctx.slow_path = Some(resume_one_step);
-        ctx.slice_remaining = 4096;
         let mut tmp_roots = vec![old_live.encoded()];
         for i in 0..5i64 {
             let r = heap
@@ -547,6 +584,9 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
                 .unwrap();
             tmp_roots.push(r.encoded());
         }
+        let mut ctx = context(&mut heap, &flag);
+        ctx.slow_path = Some(resume_one_step);
+        ctx.slice_remaining = 4096;
         let frame = ShadowFrame {
             previous: std::ptr::null(),
             slots: tmp_roots.as_ptr(),
@@ -554,6 +594,7 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         };
         ctx.roots = &frame;
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap` with live `frame` rooting `tmp_roots`.
             unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
             STATUS_OK
         );
@@ -574,7 +615,9 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
             count: tmp_roots.len(),
         };
         ctx.roots = &frame;
+        rebind_heap(&mut ctx, &mut heap);
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap` with `frame` pointing to updated `tmp_roots`.
             unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
             STATUS_OK
         );
@@ -585,7 +628,9 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         let minor_before = heap.heap.minor_collections();
         let total_before = heap.stats().collections;
         let args = [0u64, 777u64];
+        rebind_heap(&mut ctx, &mut heap);
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap`; `args` matches `Box` schema and `out` is writable.
             unsafe {
                 heap_call(
                     &mut ctx,
@@ -628,6 +673,7 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         ctx.slice_remaining = 4096;
         let fill_args = [big_len, b'a' as u64, 0];
         assert_eq!(
+            // SAFETY: `ctx` is bound to `heap`; `fill_args` holds 3 words and `out` is writable.
             unsafe {
                 heap_call(
                     &mut ctx,
@@ -646,6 +692,7 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         };
         ctx.roots = &frame;
         assert_eq!(
+            // SAFETY: `ctx` is bound to `heap` with live `frame` rooting `old_big`.
             unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
             STATUS_OK
         );
@@ -655,7 +702,9 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         // Compute remaining headroom and allocate a dead young 64-byte buffer,
         // then request a buffer that only fits if the 8 KiB old-gen buffer is reclaimed.
         let tiny_args = [64u64, b'b' as u64, 0];
+        rebind_heap(&mut ctx, &mut heap);
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap`; `tiny_args` holds 3 words and `out` is writable.
             unsafe {
                 heap_call(
                     &mut ctx,
@@ -676,7 +725,9 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
         let minor_before = heap.heap.minor_collections();
         let total_before = heap.stats().collections;
         let need_args = [need, b'c' as u64, 0];
+        rebind_heap(&mut ctx, &mut heap);
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap`; `need_args` holds 3 words and `out` is writable.
             unsafe {
                 heap_call(
                     &mut ctx,
@@ -699,7 +750,9 @@ fn allocation_retry_distinguishes_minor_escalation_major_fallback_and_exhaustion
             count: 1,
         };
         ctx.roots = &frame;
+        rebind_heap(&mut ctx, &mut heap);
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap` with live `frame` rooting `live_big`.
             unsafe {
                 heap_call(
                     &mut ctx,
@@ -729,6 +782,7 @@ fn chunked_minor_gc_observes_cancellation_and_preserves_explicit_major_collect()
     let mut out = 0u64;
     let args = [0u64, 1u64];
     assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with live `cancelled` flag; `args` matches `Box` schema.
         unsafe {
             heap_call(
                 &mut ctx,
@@ -741,11 +795,12 @@ fn chunked_minor_gc_observes_cancellation_and_preserves_explicit_major_collect()
     );
     // Explicit HEAP_COLLECT with clean flag still runs Major GC even with young slots.
     let clean = std::sync::atomic::AtomicU32::new(0);
+    let minor_before = heap.heap.minor_collections();
     let mut ctx = context(&mut heap, &clean);
     ctx.slow_path = Some(resume_one_step);
     ctx.slice_remaining = 4096;
-    let minor_before = heap.heap.minor_collections();
     assert_eq!(
+        // SAFETY: `ctx` is freshly bound to `heap` with live `clean` flag and writable `out`.
         unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
         STATUS_OK
     );

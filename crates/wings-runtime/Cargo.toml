@@ -34,5 +34,12 @@ object = { version = "=0.36.7", default-features = false, features = ["read_core
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
 object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned", "write_core", "write_std"] }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+inefficient_to_string = "warn"
+undocumented_unsafe_blocks = "warn"

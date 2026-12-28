@@ -54,12 +54,16 @@ pub(super) struct HamtNodeRef {
     ptr: NonNull<HamtNodeHeader>,
 }
 
+// SAFETY: `HamtNodeRef` uses atomic refcounting and only mutates payload entries
+// when `is_unique()` holds with an exclusive `&mut HamtNodeRef`.
 unsafe impl Send for HamtNodeRef {}
+// SAFETY: Shared `&HamtNodeRef` access is strictly read-only across threads.
 unsafe impl Sync for HamtNodeRef {}
 
 impl Clone for HamtNodeRef {
     #[inline]
     fn clone(&self) -> Self {
+        // SAFETY: `self.ptr` stays valid while at least one `HamtNodeRef` handle exists.
         let prev = unsafe { self.ptr.as_ref() }
             .refs
             .fetch_add(1, Ordering::Relaxed);
@@ -72,12 +76,14 @@ impl Clone for HamtNodeRef {
 
 impl Drop for HamtNodeRef {
     fn drop(&mut self) {
-        if unsafe { self.ptr.as_ref() }
+        // SAFETY: `self.ptr` is live until this handle drops the final reference count.
+        let last = unsafe { self.ptr.as_ref() }
             .refs
             .fetch_sub(1, Ordering::Release)
-            == 1
-        {
+            == 1;
+        if last {
             std::sync::atomic::fence(Ordering::Acquire);
+            // SAFETY: Refcount reached zero with Acquire fence; `self` uniquely owns `ptr`.
             unsafe { self.dealloc_recursive() };
         }
     }
@@ -102,6 +108,7 @@ fn node_layout_branch(entry_count: usize, child_count: usize) -> (Layout, usize,
 impl HamtNodeRef {
     #[inline]
     fn header(&self) -> &HamtNodeHeader {
+        // SAFETY: `self.ptr` points to an initialized, live `HamtNodeHeader`.
         unsafe { self.ptr.as_ref() }
     }
 
@@ -147,6 +154,7 @@ impl HamtNodeRef {
         debug_assert!(matches!(hdr.kind, NodeKind::Flat | NodeKind::Collision));
         let len = usize::from(hdr.payload_len);
         debug_assert_eq!(node_layout_entries(len).1, HEADER_BYTES);
+        // SAFETY: Flat/Collision nodes store `len` initialized `MapEntry`s immediately after header.
         unsafe {
             let base = self
                 .ptr
@@ -163,6 +171,7 @@ impl HamtNodeRef {
         let hdr = self.header();
         debug_assert!(hdr.kind == NodeKind::Branch);
         let entry_count = hdr.entry_bitmap.count_ones() as usize;
+        // SAFETY: Branch nodes store `entry_count` initialized `MapEntry`s at `HEADER_BYTES`.
         unsafe {
             let base = self
                 .ptr
@@ -180,6 +189,7 @@ impl HamtNodeRef {
         debug_assert!(hdr.kind == NodeKind::Branch);
         let entry_count = hdr.entry_bitmap.count_ones() as usize;
         let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
+        // SAFETY: Branch nodes store `child_count` initialized `HamtNodeRef`s right after `entry_count` entries.
         unsafe {
             let base = self
                 .ptr
@@ -198,6 +208,7 @@ impl HamtNodeRef {
         let entry_count = hdr.entry_bitmap.count_ones() as usize;
         let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
         let base = self.ptr.as_ptr().cast::<u8>();
+        // SAFETY: Branch allocation holds `entry_count` entries followed by `child_count` children.
         unsafe {
             let entries =
                 std::slice::from_raw_parts(base.add(HEADER_BYTES).cast::<MapEntry>(), entry_count);
@@ -215,11 +226,15 @@ impl HamtNodeRef {
         self.header().refs.load(Ordering::Acquire) == 1
     }
 
+    /// # Safety
+    /// Caller must have verified `self.is_unique()` and `index < entries.len()`.
     #[inline]
-    pub(super) fn entry_mut(&mut self, index: usize) -> &mut MapEntry {
+    pub(super) unsafe fn entry_mut(&mut self, index: usize) -> &mut MapEntry {
+        debug_assert!(self.is_unique());
         let hdr = self.header();
         debug_assert!(matches!(hdr.kind, NodeKind::Flat | NodeKind::Collision));
         debug_assert!(index < usize::from(hdr.payload_len));
+        // SAFETY: Unique refcount + `&mut self` guarantees exclusive access to in-bounds `MapEntry`.
         unsafe {
             &mut *self
                 .ptr
@@ -231,11 +246,15 @@ impl HamtNodeRef {
         }
     }
 
+    /// # Safety
+    /// Caller must have verified `self.is_unique()` and `index < branch_entries.len()`.
     #[inline]
-    pub(super) fn branch_entry_mut(&mut self, index: usize) -> &mut MapEntry {
+    pub(super) unsafe fn branch_entry_mut(&mut self, index: usize) -> &mut MapEntry {
+        debug_assert!(self.is_unique());
         let hdr = self.header();
         debug_assert!(hdr.kind == NodeKind::Branch);
         debug_assert!(index < hdr.entry_bitmap.count_ones() as usize);
+        // SAFETY: Unique refcount + `&mut self` guarantees exclusive access to in-bounds branch entry.
         unsafe {
             &mut *self
                 .ptr
@@ -247,8 +266,11 @@ impl HamtNodeRef {
         }
     }
 
+    /// # Safety
+    /// Caller must have verified `self.is_unique()` and `index < branch_children.len()`.
     #[inline]
-    pub(super) fn branch_child_mut(&mut self, index: usize) -> &mut HamtNodeRef {
+    pub(super) unsafe fn branch_child_mut(&mut self, index: usize) -> &mut HamtNodeRef {
+        debug_assert!(self.is_unique());
         let hdr = self.header();
         debug_assert!(hdr.kind == NodeKind::Branch);
         let entry_count = hdr.entry_bitmap.count_ones() as usize;
@@ -257,6 +279,7 @@ impl HamtNodeRef {
             let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
             debug_assert!(index < child_count);
         }
+        // SAFETY: Unique refcount + `&mut self` guarantees exclusive access to in-bounds child slot.
         unsafe {
             &mut *self
                 .ptr
@@ -275,6 +298,7 @@ impl HamtNodeRef {
         let hdr = self.header();
         debug_assert!(hdr.kind == NodeKind::Branch);
         debug_assert!(idx < hdr.entry_bitmap.count_ones() as usize);
+        // SAFETY: `idx` is within `entry_bitmap.count_ones()` direct entries at `HEADER_BYTES`.
         unsafe {
             &*self
                 .ptr
@@ -300,6 +324,7 @@ impl HamtNodeRef {
             let (_, _, child_offset) = node_layout_branch(entry_count, child_count);
             debug_assert_eq!(child_offset, HEADER_BYTES + entry_count * ENTRY_BYTES);
         }
+        // SAFETY: `idx` is within the initialized child array right after `entry_count` entries.
         unsafe {
             &*self
                 .ptr
@@ -318,10 +343,12 @@ impl HamtNodeRef {
     pub(super) fn try_release_one(self, push_child: &mut impl FnMut(HamtNodeRef)) -> u64 {
         let ptr = self.ptr;
         std::mem::forget(self);
+        // SAFETY: `self` held a strong reference, so `ptr` is live for the decrement.
         if unsafe { ptr.as_ref() }.refs.fetch_sub(1, Ordering::Release) != 1 {
             return 0;
         }
         std::sync::atomic::fence(Ordering::Acquire);
+        // SAFETY: Refcount reached zero with Acquire fence; `ptr` is uniquely owned and `MapEntry: Copy`.
         unsafe {
             let hdr = ptr.as_ref();
             let charged = u64::from(hdr.charged_bytes);
@@ -358,36 +385,34 @@ impl HamtNodeRef {
         let mut inline_len = 0usize;
         let mut overflow_stack: Vec<HamtNodeRef> = Vec::new();
         let ptr = self.ptr;
-        let hdr = unsafe { ptr.as_ref() };
-        let len = usize::from(hdr.payload_len);
-        match hdr.kind {
-            NodeKind::Branch => {
-                let entry_count = hdr.entry_bitmap.count_ones() as usize;
-                let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
-                let (layout, _, child_offset) = node_layout_branch(entry_count, child_count);
-                let base = unsafe {
-                    ptr.as_ptr()
+        // SAFETY: Caller verified refcount reached zero with Acquire fence; `ptr` is uniquely owned.
+        unsafe {
+            let hdr = ptr.as_ref();
+            let len = usize::from(hdr.payload_len);
+            match hdr.kind {
+                NodeKind::Branch => {
+                    let entry_count = hdr.entry_bitmap.count_ones() as usize;
+                    let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
+                    let (layout, _, child_offset) = node_layout_branch(entry_count, child_count);
+                    let base = ptr
+                        .as_ptr()
                         .cast::<u8>()
                         .add(child_offset)
-                        .cast::<HamtNodeRef>()
-                };
-                for i in 0..child_count {
-                    let child = unsafe { base.add(i).read() };
-                    if inline_len < inline_stack.len() {
-                        inline_stack[inline_len] = Some(child);
-                        inline_len += 1;
-                    } else {
-                        overflow_stack.push(child);
+                        .cast::<HamtNodeRef>();
+                    for i in 0..child_count {
+                        let child = base.add(i).read();
+                        if inline_len < inline_stack.len() {
+                            inline_stack[inline_len] = Some(child);
+                            inline_len += 1;
+                        } else {
+                            overflow_stack.push(child);
+                        }
                     }
-                }
-                unsafe {
                     std::ptr::drop_in_place(ptr.as_ptr());
                     dealloc(ptr.as_ptr().cast::<u8>(), layout);
                 }
-            }
-            NodeKind::Flat | NodeKind::Collision => {
-                let (layout, _) = node_layout_entries(len);
-                unsafe {
+                NodeKind::Flat | NodeKind::Collision => {
+                    let (layout, _) = node_layout_entries(len);
                     std::ptr::drop_in_place(ptr.as_ptr());
                     dealloc(ptr.as_ptr().cast::<u8>(), layout);
                 }
@@ -422,15 +447,17 @@ impl HamtNodeRef {
         charge: &mut Option<Reservation>,
     ) -> Result<Self, u32> {
         let (layout, offset) = node_layout_entries(entries.len());
-        let charged_bytes = layout.size() as u32;
-        if u64::from(charged_bytes) > MAX_MAP_BYTES {
+        if (layout.size() as u64) > MAX_MAP_BYTES || entries.len() > usize::from(u16::MAX) {
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         }
+        let charged_bytes = layout.size() as u32;
         reserve_node_bytes(account, charge, u64::from(charged_bytes))?;
+        // SAFETY: `layout` includes `HamtNodeHeader` (40 B), so size is non-zero.
         let raw = unsafe { alloc(layout) };
         let Some(ptr) = NonNull::new(raw.cast::<HamtNodeHeader>()) else {
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         };
+        // SAFETY: `raw` is freshly allocated for `layout` holding header plus `entries.len()` `MapEntry`s.
         unsafe {
             ptr.as_ptr().write(HamtNodeHeader {
                 refs: AtomicUsize::new(1),
@@ -494,10 +521,12 @@ impl HamtNodeRef {
         let (layout, entry_offset, child_offset) = node_layout_branch(entry_count, child_count);
         let charged_bytes = layout.size() as u32;
         reserve_node_bytes(account, charge, u64::from(charged_bytes))?;
+        // SAFETY: `layout` includes `HamtNodeHeader` (40 B), so size is non-zero.
         let raw = unsafe { alloc(layout) };
         let Some(ptr) = NonNull::new(raw.cast::<HamtNodeHeader>()) else {
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         };
+        // SAFETY: `entry_offset`/`child_offset` point to disjoint aligned regions within `raw`.
         unsafe {
             let entries_dst = raw
                 .add(entry_offset)
@@ -510,6 +539,7 @@ impl HamtNodeRef {
                 std::slice::from_raw_parts_mut(children_dst, child_count),
             );
         }
+        // SAFETY: `init` initialized all `child_count` `HamtNodeRef` slots at `child_offset`.
         let children = unsafe {
             std::slice::from_raw_parts(raw.add(child_offset).cast::<HamtNodeRef>(), child_count)
         };
@@ -519,7 +549,8 @@ impl HamtNodeRef {
             count += child.len();
             subtree_bytes = subtree_bytes.saturating_add(child.subtree_bytes());
         }
-        if u64::from(subtree_bytes) > MAX_MAP_BYTES {
+        if u64::from(subtree_bytes) > MAX_MAP_BYTES || count > usize::from(u16::MAX) {
+            // SAFETY: Dropping initialized children and freeing `raw` with matching `layout`; `MapEntry: Copy`.
             unsafe {
                 let children_dst = raw.add(child_offset).cast::<HamtNodeRef>();
                 for i in 0..child_count {
@@ -529,6 +560,7 @@ impl HamtNodeRef {
             }
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         }
+        // SAFETY: `ptr` is aligned and exclusively owned; payload arrays were initialized by `init`.
         unsafe {
             ptr.as_ptr().write(HamtNodeHeader {
                 refs: AtomicUsize::new(1),

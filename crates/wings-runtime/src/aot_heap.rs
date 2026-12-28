@@ -310,6 +310,7 @@ impl AotHeap {
                     return Err(err);
                 }
             };
+        // SAFETY: `size_of::<AotHeap>() > 0`.
         let pointer = unsafe { alloc(Layout::new::<Self>()) }.cast::<Self>();
         if pointer.is_null() {
             drop(heap);
@@ -317,6 +318,7 @@ impl AotHeap {
             account.refund_bytes(Self::METADATA_BYTES);
             return Err("AOT heap control allocation failed");
         }
+        // SAFETY: `pointer` is non-null, aligned, and exclusively owned for `Layout::new::<Self>()`.
         unsafe {
             pointer.write(Self {
                 heap,
@@ -454,11 +456,13 @@ impl AotHeap {
             ..Resources::default()
         })?;
         let roots = ShadowRoots::with_state_root(&heap)?;
+        // SAFETY: `size_of::<AotHeap>() > 0`.
         let pointer = unsafe { alloc(Layout::new::<Self>()) }.cast::<Self>();
         if pointer.is_null() {
             return Err("AOT heap control allocation failed".into());
         }
         let _ = metadata.into_raw_bytes();
+        // SAFETY: `pointer` is non-null, aligned, and exclusively owned for `Layout::new::<Self>()`.
         unsafe {
             pointer.write(Self {
                 heap,
@@ -468,9 +472,9 @@ impl AotHeap {
                 incoming_mask: 0,
                 single_incoming: 0,
                 cold: None,
-            })
-        };
-        Ok(unsafe { Box::from_raw(pointer) })
+            });
+            Ok(Box::from_raw(pointer))
+        }
     }
 
     pub(crate) fn ensure_incoming(&mut self) -> Result<&mut [u64; 64], u32> {
@@ -485,13 +489,18 @@ impl AotHeap {
                 .reserve_bytes(std::mem::size_of::<[u64; 64]>() as u64)
                 .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
             let layout = Layout::new::<[u64; 64]>();
+            // SAFETY: `Layout::new::<[u64; 64]>()` has non-zero size (512 B).
             let pointer = unsafe { alloc(layout) }.cast::<[u64; 64]>();
             if pointer.is_null() {
                 return Err(STATUS_HEAP_EXHAUSTED);
             }
-            unsafe { pointer.write([0; 64]) };
             let _ = charge.into_raw_bytes();
-            self.ensure_cold().incoming = Some(unsafe { Box::from_raw(pointer) });
+            // SAFETY: `pointer` is non-null, aligned, and uniquely owned for `Layout::new::<[u64; 64]>()`.
+            let boxed = unsafe {
+                pointer.write([0; 64]);
+                Box::from_raw(pointer)
+            };
+            self.ensure_cold().incoming = Some(boxed);
         }
         Ok(self
             .cold
@@ -557,13 +566,18 @@ impl AotHeap {
         let pending = context.heap_inline_allocs != 0 || context.heap_inline_reuses != 0;
         #[cfg(not(feature = "transfer-probe"))]
         let pending = context.heap_inline_allocs != 0;
-        if pending && let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() } {
+        if !pending {
+            return;
+        }
+        // SAFETY: Caller guarantees non-null `heap_data` points to an exclusively owned `AotHeap`.
+        if let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() } {
             heap.sync_from_context(context);
         }
     }
 
     #[inline]
     pub(crate) unsafe fn sync_to_context_ptr(context: &mut ScalarContext) {
+        // SAFETY: Caller guarantees non-null `heap_data` points to an exclusively owned `AotHeap`.
         if let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() } {
             heap.sync_to_context(context);
         }
@@ -719,6 +733,7 @@ impl AotHeap {
         let mut slow = frame;
         let mut advance_slow = false;
         while !frame.is_null() {
+            // SAFETY: Caller guarantees `frame` is null or a valid `ShadowFrame` chain.
             let current = unsafe { &*frame };
             if current.count > MAX_SHADOW_ROOTS || (current.count != 0 && current.slots.is_null()) {
                 return Err(ShadowRootError::Invalid);
@@ -730,6 +745,7 @@ impl AotHeap {
                 return Err(ShadowRootError::Exhausted);
             }
             for index in 0..current.count {
+                // SAFETY: Non-null `current.slots` holds at least `current.count` initialized `u64`s.
                 let encoded = unsafe { *current.slots.add(index) };
                 self.heap
                     .import_reference(encoded)
@@ -740,6 +756,7 @@ impl AotHeap {
             depth += 1;
             frame = current.previous;
             if advance_slow {
+                // SAFETY: `slow` only visits non-null nodes previously validated by `frame`.
                 slow = unsafe { (*slow).previous };
                 if !frame.is_null() && slow == frame {
                     return Err(ShadowRootError::Invalid);
@@ -781,7 +798,9 @@ impl AotHeap {
     ) -> Result<(), ShadowRootError> {
         let mut references: [std::mem::MaybeUninit<u64>; MAX_SHADOW_ROOTS + 65] =
             [const { std::mem::MaybeUninit::uninit() }; MAX_SHADOW_ROOTS + 65];
+        // SAFETY: Caller passes null or a valid `ShadowFrame` chain.
         let count = unsafe { self.gather_roots_into(frame, &mut references) }?;
+        // SAFETY: `gather_roots_into` initialized `references[..count]`.
         let initialized =
             unsafe { std::slice::from_raw_parts(references.as_ptr().cast::<u64>(), count) };
         self.roots
@@ -795,6 +814,7 @@ impl AotHeap {
 
     #[cfg(test)]
     unsafe fn prepare_roots(&mut self, frame: *const ShadowFrame) -> Result<(), String> {
+        // SAFETY: Caller passes null or a valid `ShadowFrame` chain.
         match unsafe { self.prepare_roots_checked(frame) } {
             Ok(()) => Ok(()),
             Err(ShadowRootError::Exhausted) => {
@@ -807,6 +827,7 @@ impl AotHeap {
 
     #[cfg(test)]
     unsafe fn collect(&mut self, frame: *const ShadowFrame) -> Result<(), String> {
+        // SAFETY: Caller passes null or a valid `ShadowFrame` chain.
         unsafe { self.prepare_roots(frame) }?;
         self.heap.collect(&self.roots)?;
         self.refresh_cached_handles();
@@ -882,14 +903,4 @@ impl AotHeap {
         crate::heap::decode_int_slice_all(bytes, start, len, out);
         Ok(Some(len))
     }
-}
-
-pub(super) unsafe fn allocate_managed(
-    context: &mut ScalarContext,
-    layout: RecordLayout,
-    values: &[RecordValue],
-) -> Result<u64, u32> {
-    // SAFETY: Caller upholds the `HeapContext::new` contract on `context`.
-    let mut ctx = unsafe { HeapContext::new(context)? };
-    ctx.allocate_managed(layout, values)
 }

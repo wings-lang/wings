@@ -19,9 +19,9 @@ pub(super) struct ReactorWake {
     pub(super) ready_slots: UnsafeCell<[u16; REACTOR_READY_QUEUE_CAP]>,
 }
 
-// Safety: `ready_overflow`, `ready_len`, and `ready_slots` are only accessed
-// while `ready_lock` is held with Acquire/Release ordering.
+// SAFETY: All `UnsafeCell` fields hold `Send` plain data guarded by `ready_lock`.
 unsafe impl Send for ReactorWake {}
+// SAFETY: `ready_overflow`, `ready_len`, and `ready_slots` are only accessed under `ready_lock` (Acquire/Release).
 unsafe impl Sync for ReactorWake {}
 
 impl ReactorWake {
@@ -41,6 +41,8 @@ impl ReactorWake {
     #[inline]
     fn push_ready(&self, slot: u16) {
         self.ready_lock.lock();
+        // SAFETY: `self.ready_lock` grants exclusive access to the `UnsafeCell` queue fields;
+        // `len < REACTOR_READY_QUEUE_CAP` bounds the array write.
         unsafe {
             let len = *self.ready_len.get() as usize;
             if len < REACTOR_READY_QUEUE_CAP {
@@ -56,6 +58,8 @@ impl ReactorWake {
     #[inline]
     fn drain_ready(&self, out: &mut [u16]) -> (usize, bool) {
         self.ready_lock.lock();
+        // SAFETY: `self.ready_lock` grants exclusive access to the queue fields; `take <= len <= CAP`
+        // and `take <= out.len()`, and `out` is a distinct caller buffer.
         let (count, overflow) = unsafe {
             let len = *self.ready_len.get() as usize;
             let mut overflow = *self.ready_overflow.get();
@@ -77,6 +81,7 @@ impl ReactorWake {
 
     fn reset_ready(&self) {
         self.ready_lock.lock();
+        // SAFETY: `self.ready_lock` grants exclusive access to `ready_len` and `ready_overflow`.
         unsafe {
             *self.ready_len.get() = 0;
             *self.ready_overflow.get() = false;
@@ -145,8 +150,8 @@ impl ReplyTable {
             let fd = wake.fd.load(Ordering::SeqCst);
             if fd >= 0 {
                 let byte: u8 = 1;
-                // SAFETY: the write end stays open until this counter drains; EAGAIN is ignored.
                 loop {
+                    // SAFETY: `fd` stays open until `wake.writers` drains to 0; `byte` is 1 readable byte.
                     if unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) } == 1 {
                         wake.writes.fetch_add(1, Ordering::Relaxed);
                         break;

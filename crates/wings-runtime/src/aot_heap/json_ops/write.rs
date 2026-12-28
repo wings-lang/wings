@@ -85,8 +85,8 @@ fn utf8_char_count(bytes: &[u8]) -> usize {
     if bytes.is_ascii() {
         bytes.len()
     } else {
-        // SAFETY: inputs are slices of already-validated UTF-8 managed strings.
         debug_assert!(std::str::from_utf8(bytes).is_ok());
+        // SAFETY: inputs are slices of already-validated UTF-8 managed strings.
         unsafe { std::str::from_utf8_unchecked(bytes) }
             .chars()
             .count()

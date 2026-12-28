@@ -70,6 +70,7 @@ fn thread_clock() -> Option<u64> {
         tv_sec: 0,
         tv_nsec: 0,
     };
+    // SAFETY: `&mut value` is a valid, aligned pointer to a writable stack `libc::timespec`.
     if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut value) } != 0 {
         return None;
     }

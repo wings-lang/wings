@@ -15,12 +15,14 @@ fn embedded_bundle_reserves_before_parsing_and_refunds_failures() {
             ..Resources::default()
         })
         .unwrap();
+    // SAFETY: Malformed manifest `b"{}"` fails quota admission before mapping or executing code.
     let error = unsafe { ScalarModule::load_embedded_accounted(b"{}", &[1], &runtime) }
         .err()
         .unwrap();
     assert!(error.contains("resource_exhausted"), "{error}");
     drop(hold);
     assert_eq!(runtime.used(), before);
+    // SAFETY: Malformed manifest `b"{}"` fails JSON parsing before mapping or executing code.
     let error = unsafe { ScalarModule::load_embedded_accounted(b"{}", &[1], &runtime) }
         .err()
         .unwrap();
@@ -79,6 +81,7 @@ fn module_control_admission_precedes_path_resolution_and_rolls_back() {
             };
             let baseline = runtime.used();
             for _ in 0..2 {
+                // SAFETY: Empty path `""` fails admission or path resolution before loading any native object.
                 let error = unsafe { ScalarModule::load_accounted(missing, &runtime) }
                     .err()
                     .unwrap();
@@ -107,6 +110,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         ENTRIES.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe {
             (*context).output = wings_abi::ScalarOutput {
                 state,
@@ -222,6 +226,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         ENTRIES.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe {
             (*context).output = wings_abi::ScalarOutput {
                 state,

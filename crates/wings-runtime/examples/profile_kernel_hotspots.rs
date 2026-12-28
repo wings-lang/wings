@@ -84,6 +84,8 @@ fn profile_mailbox_cohorts(
     };
     let runtime = ResourceAccount::runtime(limits);
     let _runtime_baseline = runtime.used();
+    // SAFETY: `module_dir` is a trusted Wings profiling artifact passed on the
+    // CLI and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(module_dir, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits)?;
     let scheduler = Scheduler::new(
@@ -346,8 +348,12 @@ fn profile_retire_scaling(
     };
     let runtime = ResourceAccount::runtime(limits);
     let runtime_baseline = runtime.used();
+    // SAFETY: `retire_bundle_dir` is a trusted Wings multi-actor bundle passed
+    // on the CLI and remains unchanged while loaded into `runtime`.
     let (modules, _entry_idx) =
         unsafe { ScalarModule::load_bundle_accounted(retire_bundle_dir, &runtime) }?;
+    // SAFETY: `counter_dir` is a trusted Wings artifact passed on the CLI and
+    // remains unchanged while loaded into `runtime`.
     let counter_mod = unsafe { ScalarModule::load_accounted(counter_dir, &runtime) }?;
     let caller_mod = modules
         .iter()

@@ -34,6 +34,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         if a0 < 0 {
             return wings_abi::STATUS_FAILED;
         }
+        // SAFETY: Runtime passes a valid mutable `ScalarContext` for this initializer invocation.
         unsafe {
             (*context).output = ScalarOutput {
                 state: a0 * 10,
@@ -51,6 +52,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         _args: *const i64,
         context: *mut ScalarContext,
     ) -> u32 {
+        // SAFETY: Runtime passes a valid mutable `ScalarContext` for this handler invocation.
         unsafe {
             (*context).output = ScalarOutput {
                 state,
@@ -68,8 +70,8 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
         _args: *const i64,
         context: *mut ScalarContext,
     ) -> u32 {
-        let ctx = unsafe { &mut *context };
-        let Some(effect_call) = ctx.effect_call else {
+        // SAFETY: Runtime passes a valid `ScalarContext`; read `effect_call` without holding `&mut`.
+        let Some(effect_call) = (unsafe { (*context).effect_call }) else {
             return STATUS_INVALID_CONTROL;
         };
         let args = [a0];
@@ -87,14 +89,18 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
             string_mask: 0,
         };
         let mut child_pid = 0i64;
+        // SAFETY: `context` is valid and unaliased; `args`, `request`, and `child_pid` outlive the call.
         let status = unsafe { effect_call(context, &request, &mut child_pid) };
         if status != STATUS_OK {
             return status;
         }
-        ctx.output = ScalarOutput {
-            state,
-            reply: child_pid,
-        };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
+        unsafe {
+            (*context).output = ScalarOutput {
+                state,
+                reply: child_pid,
+            };
+        }
         STATUS_OK
     }
 
@@ -274,31 +280,31 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
     };
 
     let mut empty_ref = 0u64;
-    assert_eq!(
-        unsafe { crate::aot_heap::heap_call(&mut ctx, HEAP_EMPTY_INTS, 0, &mut empty_ref) },
-        STATUS_OK
-    );
+    // SAFETY: `ctx` holds a live unaliased `sender_heap` pointer and valid `control` flag.
+    let status =
+        unsafe { crate::aot_heap::heap_call(&mut ctx, HEAP_EMPTY_INTS, 0, &mut empty_ref) };
+    assert_eq!(status, STATUS_OK);
     let text = "hello-typed-list";
     let str_args = [text.as_ptr() as usize as i64, text.len() as i64, 0];
     let mut str_ref = 0u64;
-    assert_eq!(
-        unsafe {
-            crate::aot_heap::heap_call(
-                &mut ctx,
-                HEAP_STRING_LITERAL,
-                str_args.as_ptr() as usize as u64,
-                &mut str_ref,
-            )
-        },
-        STATUS_OK
-    );
+    // SAFETY: `ctx` is valid and `str_args` points to live UTF-8 bytes in `text`.
+    let status = unsafe {
+        crate::aot_heap::heap_call(
+            &mut ctx,
+            HEAP_STRING_LITERAL,
+            str_args.as_ptr() as usize as u64,
+            &mut str_ref,
+        )
+    };
+    assert_eq!(status, STATUS_OK);
     let mut list_ref = empty_ref;
-    assert_eq!(
-        unsafe { crate::aot_heap::heap_call(&mut ctx, HEAP_PREPEND_REF, str_ref, &mut list_ref) },
-        STATUS_OK
-    );
+    // SAFETY: `ctx` is valid, `str_ref` is a live handle, and `list_ref` holds the tail handle.
+    let status =
+        unsafe { crate::aot_heap::heap_call(&mut ctx, HEAP_PREPEND_REF, str_ref, &mut list_ref) };
+    assert_eq!(status, STATUS_OK);
 
     let mut args = [list_ref as i64];
+    // SAFETY: `ctx` points to `sender_heap`, and bit 0 of `mask = 1` selects `args[0]`.
     let payload = unsafe { crate::aot_heap::export_lists(&mut ctx, &mut args, 1) }.unwrap();
     let params = vec![("xs".into(), ValueType::TypedListRef(0))];
     crate::message_values::validate_message_payload_with_schemas(
@@ -339,6 +345,7 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
         fault_stack: wings_abi::FaultStack::default(),
         ..ctx
     };
+    // SAFETY: `recv_ctx` points to an unaliased `recv_heap` and `payload` matches `params`.
     unsafe {
         crate::aot_heap::import_arguments_typed(
             &mut recv_ctx,
@@ -349,6 +356,7 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
         )
     }
     .unwrap();
+    // SAFETY: `recv_ctx` points to `recv_heap` and `args[0]` holds the imported typed-list root.
     let exported_back = unsafe {
         crate::aot_heap::export_typed_list_root(
             &mut recv_ctx,

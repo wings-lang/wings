@@ -94,6 +94,7 @@ pub(crate) fn initialize_direct_with_args(
         output: ScalarOutput::default(),
         fault_stack: wings_abi::FaultStack::default(),
     };
+    // SAFETY: `context.heap_data` points to `heap` (if `Some`) and `owned_args` matches `init_parameters`.
     let imported = unsafe {
         crate::aot_heap::import_arguments_typed(
             &mut context,
@@ -105,17 +106,18 @@ pub(crate) fn initialize_direct_with_args(
     };
     let status = match imported {
         Ok(()) => {
-            unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-            let s = unsafe {
-                wings_abi::call_scalar_entry(
+            // SAFETY: `module.inner.initializer` is a trusted entry point and `context` is valid for this call.
+            unsafe {
+                AotHeap::sync_to_context_ptr(&mut context);
+                let s = wings_abi::call_scalar_entry(
                     module.inner.initializer,
                     0,
                     owned_args.as_mut_slice(),
                     &mut context,
-                )
-            };
-            unsafe { AotHeap::sync_from_context_ptr(&mut context) };
-            s
+                );
+                AotHeap::sync_from_context_ptr(&mut context);
+                s
+            }
         }
         Err(status) => status,
     };

@@ -6,6 +6,7 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     assert!(arguments.len() == 2 && arguments[0] == "--trusted");
     let directory = Path::new(&arguments[1]);
+    // SAFETY: `directory` is a trusted Wings Counter artifact passed via `--trusted`.
     let module = unsafe { ScalarModule::load_trusted(directory) }.expect("trusted Counter module");
     let increment = module.handler("inc").expect("resolve Inc");
     let get = module.handler("get").expect("resolve Get");
@@ -28,6 +29,8 @@ fn main() {
             .invoke_handler(&increment, &[], 4, &cancellation)
             .is_err()
     );
+    // SAFETY: `directory` is the same trusted `--trusted` Counter artifact,
+    // loaded a second time to verify independent module identity.
     let other_module =
         unsafe { ScalarModule::load_trusted(directory) }.expect("other module identity");
     let other_increment = other_module.handler("inc").expect("other ID");

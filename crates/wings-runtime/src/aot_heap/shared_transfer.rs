@@ -78,7 +78,7 @@ fn allocate_int_slice_tail(
     }
 }
 
-fn import_shared_int_slice_ctx(
+pub(super) fn import_shared_int_slice_ctx(
     ctx: &mut HeapContext<'_>,
     shared: Arc<[u8]>,
     start: usize,
@@ -109,6 +109,7 @@ fn import_shared_int_slice_ctx(
     }
 }
 
+#[cfg(test)]
 pub(super) unsafe fn import_shared_int_slice(
     context: &mut ScalarContext,
     shared: Arc<[u8]>,
@@ -132,24 +133,22 @@ pub(crate) unsafe fn import_single_shared_int_list(
     if context.heap_data.is_null() {
         return Err(STATUS_HEAP_EXHAUSTED);
     }
-    crate::execution::runtime_checkpoint(context, true)?;
     // SAFETY: `context.heap_data` was checked non-null above; caller upholds lifetime/exclusivity.
-    let encoded = unsafe {
-        import_shared_int_slice(
-            context,
-            Arc::clone(&shared.data),
-            shared.start as usize,
-            shared.len as usize,
-        )
-    }?;
-    // SAFETY: `context` holds the active `AotHeap`.
-    unsafe { root_incoming(context, index, encoded) }?;
+    let mut ctx = unsafe { HeapContext::new(context)? };
+    ctx.checkpoint(true)?;
+    let encoded = import_shared_int_slice_ctx(
+        &mut ctx,
+        Arc::clone(&shared.data),
+        shared.start as usize,
+        shared.len as usize,
+    )?;
+    root_incoming(&mut ctx, index, encoded)?;
     arguments[index] = encoded as i64;
     Ok(())
 }
 
-pub(super) unsafe fn export_typed_shared_int_slice(
-    context: &mut ScalarContext,
+pub(super) fn export_typed_shared_int_slice(
+    ctx: &mut HeapContext<'_>,
     data: Arc<[u8]>,
     slice_start: usize,
     slice_len: usize,
@@ -170,7 +169,7 @@ pub(super) unsafe fn export_typed_shared_int_slice(
     {
         let mut rem = slice_len.div_ceil(16);
         while rem > 0 {
-            rem -= crate::execution::runtime_checkpoint_batch(context, rem)?;
+            rem -= ctx.checkpoint_batch(rem)?;
         }
         return Ok(TypedValue::SharedIntList(SharedIntSlice {
             data,
@@ -192,19 +191,17 @@ pub(super) unsafe fn export_typed_shared_int_slice(
     Ok(TypedValue::IntList(values))
 }
 
-pub(super) unsafe fn import_shared_scalar_list(
-    context: &mut ScalarContext,
+pub(super) fn import_shared_scalar_list(
+    ctx: &mut HeapContext<'_>,
     slice: &crate::message_values::SharedIntSlice,
 ) -> Result<i64, u32> {
-    // SAFETY: Caller passes a valid `ScalarContext` with initialized `heap_data`.
-    let mut ctx = unsafe { HeapContext::new(context)? };
     if slice.is_empty() {
         let layout = ctx.heap().heap.layout_for_index(0);
         let encoded = ctx.allocate_managed(layout, &[RecordValue::Unit])?;
         return Ok(encoded as i64);
     }
     let encoded = import_shared_int_slice_ctx(
-        &mut ctx,
+        ctx,
         Arc::clone(&slice.data),
         slice.start as usize,
         slice.len as usize,
@@ -223,44 +220,38 @@ pub(crate) unsafe fn import_single_shared_bytes(
     if context.heap_data.is_null() {
         return Err(STATUS_HEAP_EXHAUSTED);
     }
+    // SAFETY: `context.heap_data` was checked non-null above; caller upholds lifetime/exclusivity.
+    let mut ctx = unsafe { HeapContext::new(context)? };
     let mut bits = payload.mask;
     while bits != 0 {
         let index = bits.trailing_zeros() as usize;
         bits &= bits - 1;
         let bit = 1u64 << index;
-        crate::execution::runtime_checkpoint(context, true)?;
+        ctx.checkpoint(true)?;
         let is_string = (payload.string_mask & bit) != 0;
         let encoded = if (payload.shared_mask & bit) != 0 {
-            // SAFETY: `context.heap_data` is non-null and valid for this call.
-            unsafe {
-                import_shared_bytes(
-                    context,
-                    Arc::clone(&payload.shared),
-                    is_string,
-                    payload.char_len.map(|n| n as usize),
-                )
-            }?
+            import_shared_bytes(
+                &mut ctx,
+                Arc::clone(&payload.shared),
+                is_string,
+                payload.char_len.map(|n| n as usize),
+            )?
         } else if is_string {
-            // SAFETY: `context.heap_data` is non-null and valid for this call.
-            unsafe { import_validated_string(context, &[], Some(0)) }?
+            import_validated_string(&mut ctx, &[], Some(0))?
         } else {
-            // SAFETY: `context.heap_data` is non-null and valid for this call.
-            unsafe { import_bytes(context, &[]) }?
+            import_bytes(&mut ctx, &[])?
         };
-        // SAFETY: `context.heap_data` is non-null and valid for this call.
-        unsafe { root_incoming(context, index, encoded) }?;
+        root_incoming(&mut ctx, index, encoded)?;
         arguments[index] = encoded as i64;
     }
     Ok(())
 }
 
-pub(super) unsafe fn import_validated_string(
-    context: &mut ScalarContext,
+pub(super) fn import_validated_string(
+    ctx: &mut HeapContext<'_>,
     data: &[u8],
     cached_chars: Option<usize>,
 ) -> Result<u64, u32> {
-    // SAFETY: Caller passes a valid `ScalarContext` with initialized `heap_data`.
-    let mut ctx = unsafe { HeapContext::new(context)? };
     let mut buffer = ctx.acquire_buffer(data.len())?;
     let mut offset = 0;
     while offset < data.len() {
@@ -282,9 +273,9 @@ pub(super) unsafe fn import_validated_string(
         }
         None if data.is_ascii() => data.len(),
         None => {
+            debug_assert!(std::str::from_utf8(data).is_ok());
             // SAFETY: `validated_utf8_mask` is set exclusively from already-validated
             // managed `STRING_LAYOUT` slots or Rust `&str` host inputs.
-            debug_assert!(std::str::from_utf8(data).is_ok());
             unsafe { std::str::from_utf8_unchecked(data) }
                 .chars()
                 .count()
@@ -293,8 +284,8 @@ pub(super) unsafe fn import_validated_string(
     ctx.commit_string(buffer, char_len)
 }
 
-pub(super) unsafe fn import_shared_bytes(
-    context: &mut ScalarContext,
+pub(super) fn import_shared_bytes(
+    ctx: &mut HeapContext<'_>,
     shared: Arc<[u8]>,
     is_string: bool,
     cached_chars: Option<usize>,
@@ -309,9 +300,7 @@ pub(super) unsafe fn import_shared_bytes(
     } else {
         0
     };
-    // SAFETY: Caller passes a valid `ScalarContext` with initialized `heap_data`.
-    let mut ctx = unsafe { HeapContext::new(context)? };
-    let mut buffer = Some(prepare_shared_buffer(&mut ctx, &shared)?);
+    let mut buffer = Some(prepare_shared_buffer(ctx, &shared)?);
     let mut gc = GcEscalation::None;
     loop {
         let allow_grow = gc != GcEscalation::None || !ctx.heap().heap.has_young();

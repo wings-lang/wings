@@ -262,6 +262,9 @@ impl LocalWorker {
                     budget: initial_budget,
                     args_ptr: arguments.as_ptr(),
                 };
+                // SAFETY: `direct_entry` belongs to this actor's validated module, `arguments`
+                // matches its scalar ABI signature, `exec` is held exclusively with a clean scalar
+                // image, and `io` plus the cancellation atomic remain valid for the call.
                 let status = unsafe {
                     wings_abi::call_direct_scalar_entry(
                         direct_entry,

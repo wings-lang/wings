@@ -11,10 +11,12 @@ unsafe extern "C" fn check_stack(
 ) -> u32 {
     let marker = 0_u64;
     let address = std::ptr::addr_of!(marker) as usize;
+    // SAFETY: Runtime passes a valid `ScalarContext` for this invocation.
     let limit = unsafe { (*context).stack_limit };
     if limit == 0 || address <= limit || address - limit > 256 * 1024 {
         return STATUS_STACK_EXHAUSTED;
     }
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state,
@@ -32,6 +34,7 @@ unsafe extern "C" fn stack_failure(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: 99,
@@ -452,6 +455,7 @@ unsafe extern "C" fn observed_control_account(
         let Some(account) = slot.as_ref() else {
             return STATUS_INVALID_CONTROL;
         };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state,

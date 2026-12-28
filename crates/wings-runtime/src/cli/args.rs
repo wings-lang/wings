@@ -607,8 +607,9 @@ mod tests {
             .iter()
             .map(|value| value.as_ptr())
             .collect::<Vec<_>>();
-        Startup::read(account, None, || unsafe {
-            Arguments::from_raw(pointers.len() as libc::c_int, pointers.as_ptr())
+        Startup::read(account, None, || {
+            // SAFETY: `pointers` holds `pointers.len()` live NUL-terminated `CString` pointers for this call.
+            unsafe { Arguments::from_raw(pointers.len() as libc::c_int, pointers.as_ptr()) }
         })
     }
 
@@ -792,13 +793,14 @@ mod tests {
     #[test]
     fn raw_count_null_pointer_and_exact_nul_inclusive_byte_limits_are_checked() {
         for count in [-1, 0, MAX_ARGUMENTS as libc::c_int + 2, libc::c_int::MAX] {
+            // SAFETY: Out-of-range `count` is rejected before `pointers` is ever dereferenced.
             assert!(unsafe { Arguments::from_raw(count, std::ptr::null()) }.is_err());
         }
+        // SAFETY: Null `pointers` is explicitly checked and rejected before any dereference.
         assert!(unsafe { Arguments::from_raw(1, std::ptr::null()) }.is_err());
-        assert!(
-            unsafe { Arguments::from_raw(2, [std::ptr::null(), std::ptr::null()].as_ptr()) }
-                .is_err()
-        );
+        let null_pair = [std::ptr::null(), std::ptr::null()];
+        // SAFETY: `null_pair` is valid for 2 pointers; `from_raw` checks the entry for null before reading.
+        assert!(unsafe { Arguments::from_raw(2, null_pair.as_ptr()) }.is_err());
         let (_, _, account) = accounts();
         let exact = vec![b'x'; MAX_BYTES - b"run\0--trusted\0".len() - 1];
         let startup = parse(&account, &[b"run", b"--trusted", &exact]).unwrap();
@@ -818,6 +820,7 @@ mod tests {
         assert_eq!(account.used(), before);
         let first = CString::new("--help").unwrap();
         let pointers = [std::ptr::null(), first.as_ptr()];
+        // SAFETY: `pointers` has 2 entries and entry 1 points to the live NUL-terminated `first`.
         let view = unsafe { Arguments::from_raw(2, pointers.as_ptr()) }.unwrap();
         assert_eq!(view.values[0], b"--help");
     }

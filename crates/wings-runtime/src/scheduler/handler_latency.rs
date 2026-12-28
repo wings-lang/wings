@@ -30,9 +30,9 @@ struct Row {
     max_ns: AtomicU64,
 }
 
-// Safety: rows are immutable after publication except for their atomic stats;
-// the `ScalarModule` is an `Arc` handle and `next` is an atomic link.
+// SAFETY: `Row` owns `ScalarModule` (`Send`), atomics, and an atomic link `next`.
 unsafe impl Send for Row {}
+// SAFETY: Rows are immutable after publication except for atomic counters and the atomic `next` link.
 unsafe impl Sync for Row {}
 
 impl Row {

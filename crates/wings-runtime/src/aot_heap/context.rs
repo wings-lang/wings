@@ -271,4 +271,54 @@ impl<'a> HeapContext<'a> {
         self.context.roots = previous;
         result
     }
+
+    /// Links a fixed-capacity dynamic root frame onto `context.roots` for the
+    /// duration of `f`, unlinking it before returning.
+    pub(super) fn with_dynamic_roots<const N: usize, R>(
+        &mut self,
+        initial: [u64; N],
+        initial_count: usize,
+        f: impl FnOnce(&mut HeapContext<'_>, &DynamicRoots<N>) -> R,
+    ) -> R {
+        assert!(initial_count <= N);
+        let roots = DynamicRoots {
+            slots: initial.map(std::cell::Cell::new),
+            frame: std::cell::UnsafeCell::new(ShadowFrame {
+                previous: self.context.roots,
+                slots: std::ptr::null(),
+                count: initial_count,
+            }),
+        };
+        // `Cell<u64>` is `#[repr(transparent)]` over `u64`, so `slots.as_ptr().cast::<u64>()`
+        // keeps interior-mutable provenance across `Cell::set` mutations inside `f`.
+        // SAFETY: `roots` stays stationary on this stack frame and is not yet linked.
+        unsafe {
+            (*roots.frame.get()).slots = roots.slots.as_ptr().cast::<u64>();
+        }
+        let previous = self.context.roots;
+        self.context.roots = roots.frame.get();
+        let result = f(self, &roots);
+        self.context.roots = previous;
+        result
+    }
+}
+
+pub(super) struct DynamicRoots<const N: usize> {
+    slots: [std::cell::Cell<u64>; N],
+    frame: std::cell::UnsafeCell<ShadowFrame>,
+}
+
+impl<const N: usize> DynamicRoots<N> {
+    #[inline]
+    pub(super) fn set(&self, index: usize, value: u64) {
+        self.slots[index].set(value);
+    }
+
+    #[inline]
+    pub(super) fn set_count(&self, count: usize) {
+        assert!(count <= N);
+        // SAFETY: `frame` lives inside `UnsafeCell`; GC only reads it during
+        // allocations/collections, never concurrently with `set_count`.
+        unsafe { (*self.frame.get()).count = count };
+    }
 }

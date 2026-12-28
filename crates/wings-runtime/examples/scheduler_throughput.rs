@@ -66,6 +66,8 @@ fn one_run(
     observe_locks: bool,
 ) -> Result<Sample, String> {
     let runtime = ResourceAccount::runtime(limits(actors as u64));
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits(actors as u64))?;
     let scheduler = Scheduler::new(

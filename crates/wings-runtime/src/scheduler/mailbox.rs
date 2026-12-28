@@ -154,7 +154,9 @@ const _: () = assert!(std::mem::offset_of!(ActiveMailbox, head) >= CACHE_LINE);
 const _: () = assert!(std::mem::offset_of!(ActiveMailbox, stash) >= CACHE_LINE);
 const _: () = assert!(size_of::<ActiveMailbox>() == 2 * CACHE_LINE);
 
+// SAFETY: All owned mailbox fields, chunk pointers, and execution states are `Send`.
 unsafe impl Send for SharedMailboxInner {}
+// SAFETY: MPSC chunk ops use atomics; `exec`/`execution` use `exec_locked`; `live_execution` uses `live_execution_locked`.
 unsafe impl Sync for SharedMailboxInner {}
 
 impl SharedMailboxInner {
@@ -264,21 +266,26 @@ impl Drop for SharedMailboxInner {
             (head, tail, cur, spare)
         };
         for pos in head..tail {
-            while !cur.is_null() && pos >= unsafe { (*cur).base } + MAILBOX_CHUNK_SIZE {
-                let next = unsafe { *(*cur).next.get_mut() };
-                self.free_chunk(cur);
-                cur = next;
-            }
-            if cur.is_null() {
-                break;
-            }
-            let off = pos & MAILBOX_CHUNK_MASK;
-            if unsafe { *(*cur).ready[off].get_mut() } != 0 {
-                let message = unsafe { (*(*cur).slots[off].get()).assume_init_read() };
-                message.discard(&self.account, &self.shared.replies);
+            // SAFETY: `&mut self` grants exclusive access during `Drop`; every chunk
+            // reachable from `first_chunk` is owned by this mailbox and valid until freed.
+            unsafe {
+                while !cur.is_null() && pos >= (*cur).base + MAILBOX_CHUNK_SIZE {
+                    let next = *(*cur).next.get_mut();
+                    self.free_chunk(cur);
+                    cur = next;
+                }
+                if cur.is_null() {
+                    break;
+                }
+                let off = pos & MAILBOX_CHUNK_MASK;
+                if *(*cur).ready[off].get_mut() != 0 {
+                    let message = (*(*cur).slots[off].get()).assume_init_read();
+                    message.discard(&self.account, &self.shared.replies);
+                }
             }
         }
         while !cur.is_null() {
+            // SAFETY: Exclusive drop walks and frees each remaining chunk once.
             let next = unsafe { *(*cur).next.get_mut() };
             self.free_chunk(cur);
             cur = next;
@@ -320,9 +327,10 @@ impl SharedMailbox {
                 committed_state,
             ),
         };
+        let manifest = module.manifest();
         if template_state.is_none()
-            && module.manifest().init_parameters.is_empty()
-            && module.manifest().supervisor.is_none()
+            && manifest.init_parameters.is_empty()
+            && manifest.supervisor.is_none()
             && let Ok(layouts) = module.shared_aot_layouts()
         {
             exec.try_cache_init_template(&layouts);
@@ -358,9 +366,11 @@ impl SharedMailbox {
     }
 
     pub(super) fn set_live_execution(&self, snapshot: Option<ExecutionSnapshot>) {
+        let queue = self.inner.queue();
         self.inner.live_execution_locked.lock();
+        // SAFETY: `live_execution_locked` grants exclusive access to `queue.live_execution`.
         unsafe {
-            let slot = &mut *self.inner.queue().live_execution.get();
+            let slot = &mut *queue.live_execution.get();
             match (slot, snapshot) {
                 (Some(boxed), Some(snap)) => **boxed = snap,
                 (slot, Some(snap)) => *slot = Some(Box::new(snap)),
@@ -373,6 +383,7 @@ impl SharedMailbox {
     pub(super) fn live_execution(&self) -> Option<ExecutionSnapshot> {
         let queue = self.inner.active_queue()?;
         self.inner.live_execution_locked.lock();
+        // SAFETY: `live_execution_locked` grants exclusive access to `queue.live_execution`.
         let snapshot = unsafe { (*queue.live_execution.get()).as_deref().copied() };
         self.inner.live_execution_locked.unlock();
         snapshot
@@ -429,46 +440,44 @@ impl SharedMailbox {
         if self.inner.active_queue().is_none() {
             return;
         }
+        let queue = self.inner.queue();
+        // SAFETY: `retire_clear` runs with exclusive consumer ownership (no active worker).
         unsafe {
-            if let Some(mut stash) = (*self.inner.queue().stash.get()).take() {
+            if let Some(mut stash) = (*queue.stash.get()).take() {
                 while let Some(message) = stash.messages.pop_front() {
                     message.discard(&self.inner.account, &self.inner.shared.replies);
                 }
             }
         }
-        // Wait out any in-flight boundary chunk installation so `tail` reflects
-        // linked chunks.
+        // Wait out any in-flight boundary chunk installation so `tail` reflects linked chunks.
         let mut backoff = locks::Backoff::new();
         let tail = loop {
-            let raw = self.inner.queue().tail.load(Ordering::Acquire);
+            let raw = queue.tail.load(Ordering::Acquire);
             if (raw & TAIL_LOCK_BIT) == 0 {
                 break raw & TAIL_POSITION;
             }
             backoff.snooze();
         };
-        let head = unsafe { *self.inner.queue().head.get() };
         let mut drained = Vec::new();
-        let _ = drained.try_reserve_exact(tail.saturating_sub(head));
-        for pos in head..tail {
-            let chunk = unsafe { self.ensure_head_chunk(pos) };
-            let off = pos & MAILBOX_CHUNK_MASK;
-            let mut slot_backoff = locks::Backoff::new();
-            while unsafe { (*chunk).ready[off].load(Ordering::Acquire) } == 0 {
-                slot_backoff.snooze();
-            }
-            let message = unsafe { (*(*chunk).slots[off].get()).assume_init_read() };
-            drained.push(message);
-        }
+        // SAFETY: Exclusive consumer owns `head` and `ensure_head_chunk`; each `pos < tail`
+        // is read once after `ready[off]` publishes with `Acquire`.
         unsafe {
-            *self.inner.queue().head.get() = tail;
+            let head = *queue.head.get();
+            let _ = drained.try_reserve_exact(tail.saturating_sub(head));
+            for pos in head..tail {
+                let chunk = self.ensure_head_chunk(pos);
+                let off = pos & MAILBOX_CHUNK_MASK;
+                let mut slot_backoff = locks::Backoff::new();
+                while (*chunk).ready[off].load(Ordering::Acquire) == 0 {
+                    slot_backoff.snooze();
+                }
+                drained.push((*(*chunk).slots[off].get()).assume_init_read());
+            }
+            *queue.head.get() = tail;
         }
-        // Every enqueued message was either discarded above or is being
-        // discarded below, so nothing remains queued.
-        let still_queued = tail.saturating_sub(self.inner.queue().popped.load(Ordering::Relaxed));
-        self.inner.queue().popped.store(tail, Ordering::Release);
+        let still_queued = tail.saturating_sub(queue.popped.load(Ordering::Relaxed));
+        queue.popped.store(tail, Ordering::Release);
         self.inner.shared.gauge.add(-(still_queued as i64));
-        // Reclaim any cached spare chunk immediately; the single remaining tail
-        // chunk (if any) is freed when `SharedMailboxInner` drops.
         self.inner.release_spare_chunk();
         for message in drained {
             message.discard(&self.inner.account, &self.inner.shared.replies);
@@ -518,9 +527,9 @@ impl SharedMailbox {
             self.inner.active_or_queued.store(true, Ordering::Release);
             return true;
         }
-        // Reclaim any burst-grown stash backing and cached spare chunk while we
-        // still hold exclusive consumer ownership before publishing
-        // `active_or_queued = false`.
+        // Reclaim burst-grown stash backing and cached spare chunk while holding
+        // exclusive consumer ownership before publishing `active_or_queued = false`.
+        // SAFETY: Caller holds exclusive consumer ownership of `stash`.
         unsafe {
             let stash = &mut *self.inner.queue().stash.get();
             if stash.as_deref().is_some_and(|buf| buf.messages.is_empty()) {

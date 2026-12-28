@@ -52,6 +52,8 @@ fn run(directory: &Path, count: usize, window: Duration) -> Result<(), String> {
         return Err("metrics probe requires 1000/10000/100000/1000000 actors".into());
     }
     let runtime = ResourceAccount::runtime(limits(count));
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits(count))?;
     let scheduler = Scheduler::new(

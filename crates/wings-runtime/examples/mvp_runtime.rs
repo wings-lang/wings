@@ -50,6 +50,8 @@ fn verify_scheduler_and_serve_tcp_http(bundle_dir: &Path, runtime_bin: &Path) {
     let bootstrap = runtime.used();
     {
         let tenant = runtime.tenant_accounted(limits).unwrap();
+        // SAFETY: `bundle_dir` is a trusted Wings multi-actor bundle passed via
+        // `--trusted` and remains unchanged while loaded into `runtime`.
         let (modules, entry_idx) =
             unsafe { ScalarModule::load_bundle_accounted(bundle_dir, &runtime) }.unwrap();
         let scheduler = Scheduler::new(

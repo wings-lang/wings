@@ -76,12 +76,14 @@ pub const fn allocator_usable_size(layout: Layout) -> usize {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[inline]
 unsafe fn measured_usable_size(ptr: *mut u8) -> u64 {
+    // SAFETY: Caller guarantees `ptr` is a live non-null block returned by `System`.
     unsafe { libc::malloc_usable_size(ptr.cast()) as u64 }
 }
 
 #[cfg(target_os = "macos")]
 #[inline]
 unsafe fn measured_usable_size(ptr: *mut u8) -> u64 {
+    // SAFETY: Caller guarantees `ptr` is a live non-null block returned by `System`.
     unsafe { libc::malloc_size(ptr.cast()) as u64 }
 }
 
@@ -91,6 +93,7 @@ unsafe fn measured_usable_size(ptr: *mut u8) -> u64 {
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 #[inline]
 unsafe fn usable_size_of(ptr: *mut u8, _layout: Layout) -> u64 {
+    // SAFETY: Caller guarantees `ptr` is a live non-null block returned by `System`.
     unsafe { measured_usable_size(ptr) }
 }
 
@@ -402,6 +405,8 @@ impl WingsAllocator {
     }
 }
 
+// SAFETY: Delegates all memory operations directly to `std::alloc::System` and only
+// records atomic/TLS byte accounting around valid `GlobalAlloc` calls.
 #[cfg(not(test))]
 unsafe impl GlobalAlloc for WingsAllocator {
     // Production builds carry no global hard limit (quotas are admitted upfront
@@ -410,9 +415,11 @@ unsafe impl GlobalAlloc for WingsAllocator {
     // estimate/correction round-trips.
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Caller upholds `GlobalAlloc::alloc`'s nonzero-size layout contract.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             let req = layout.size() as u64;
+            // SAFETY: `ptr` is non-null and freshly allocated by `System`.
             let actual = unsafe { usable_size_of(ptr, layout) };
             active_add(req as i64, actual as i64);
             #[cfg(feature = "transfer-probe")]
@@ -423,9 +430,11 @@ unsafe impl GlobalAlloc for WingsAllocator {
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Caller upholds `GlobalAlloc::alloc_zeroed`'s layout contract.
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             let req = layout.size() as u64;
+            // SAFETY: `ptr` is non-null and freshly allocated by `System`.
             let actual = unsafe { usable_size_of(ptr, layout) };
             active_add(req as i64, actual as i64);
             #[cfg(feature = "transfer-probe")]
@@ -440,10 +449,13 @@ unsafe impl GlobalAlloc for WingsAllocator {
             return std::ptr::null_mut();
         };
         let old_req = old_layout.size() as i64;
+        // SAFETY: `ptr` is a live block allocated by `System` with `old_layout`; measured before realloc.
         let old_usable = unsafe { usable_size_of(ptr, old_layout) } as i64;
+        // SAFETY: Caller upholds `GlobalAlloc::realloc`'s contract for `ptr`, `old_layout`, and `new_size`.
         let resized = unsafe { System.realloc(ptr, old_layout, new_size) };
         if !resized.is_null() {
             let new_req = new_size as i64;
+            // SAFETY: `resized` is non-null and live after `System.realloc`.
             let new_usable = unsafe { usable_size_of(resized, new_layout) } as i64;
             active_add(new_req - old_req, new_usable - old_usable);
             #[cfg(feature = "transfer-probe")]
@@ -455,12 +467,16 @@ unsafe impl GlobalAlloc for WingsAllocator {
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         let req = layout.size() as i64;
+        // SAFETY: `ptr` is still live with `layout`; measure before passing it to `System.dealloc`.
         let usable = unsafe { usable_size_of(ptr, layout) } as i64;
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc`'s ownership and layout contract.
         unsafe { System.dealloc(ptr, layout) };
         active_add(-req, -usable);
     }
 }
 
+// SAFETY: Delegates all memory operations directly to `std::alloc::System` and gates
+// test-only hard limits via atomic accounting before allocating.
 #[cfg(test)]
 unsafe impl GlobalAlloc for WingsAllocator {
     // Charges are admitted against the size-class estimate *before* the system
@@ -476,12 +492,14 @@ unsafe impl GlobalAlloc for WingsAllocator {
         if !self.try_reserve(req, estimate) {
             return std::ptr::null_mut();
         }
+        // SAFETY: Caller upholds `GlobalAlloc::alloc`'s nonzero-size layout contract.
         let ptr = unsafe { System.alloc(layout) };
         if ptr.is_null() {
             self.release(req, estimate);
             return ptr;
         }
         if MEASURED {
+            // SAFETY: `ptr` is non-null and freshly allocated by `System`.
             let actual = unsafe { usable_size_of(ptr, layout) };
             if actual != estimate {
                 self.adjust_active(0, actual as i64 - estimate as i64);
@@ -499,12 +517,14 @@ unsafe impl GlobalAlloc for WingsAllocator {
         if !self.try_reserve(req, estimate) {
             return std::ptr::null_mut();
         }
+        // SAFETY: Caller upholds `GlobalAlloc::alloc_zeroed`'s layout contract.
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if ptr.is_null() {
             self.release(req, estimate);
             return ptr;
         }
         if MEASURED {
+            // SAFETY: `ptr` is non-null and freshly allocated by `System`.
             let actual = unsafe { usable_size_of(ptr, layout) };
             if actual != estimate {
                 self.adjust_active(0, actual as i64 - estimate as i64);
@@ -528,6 +548,7 @@ unsafe impl GlobalAlloc for WingsAllocator {
         // size-class estimate of the new layout and corrected after measuring
         // the resized block, while shrinkage needs no admission at all.
         let old_usable = if MEASURED {
+            // SAFETY: `ptr` is a live block allocated by `System` with `old_layout`.
             unsafe { usable_size_of(ptr, old_layout) }
         } else {
             allocator_usable_size(old_layout) as u64
@@ -538,6 +559,7 @@ unsafe impl GlobalAlloc for WingsAllocator {
         if growth > 0 && !admitted {
             return std::ptr::null_mut();
         }
+        // SAFETY: Caller upholds `GlobalAlloc::realloc`'s contract for `ptr`, `old_layout`, and `new_size`.
         let resized = unsafe { System.realloc(ptr, old_layout, new_size) };
         if resized.is_null() {
             if admitted {
@@ -546,6 +568,7 @@ unsafe impl GlobalAlloc for WingsAllocator {
             return resized;
         }
         let new_usable = if MEASURED {
+            // SAFETY: `resized` is non-null and live after `System.realloc`.
             unsafe { usable_size_of(resized, new_layout) }
         } else {
             estimate
@@ -568,7 +591,9 @@ unsafe impl GlobalAlloc for WingsAllocator {
         let req = layout.size() as u64;
         // Measure before freeing: the charge is symmetric per pointer, so the
         // ledger settles exactly no matter how size classes round.
+        // SAFETY: `ptr` is still live with `layout`; measure before freeing.
         let usable = unsafe { usable_size_of(ptr, layout) };
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc`'s ownership and layout contract.
         unsafe { System.dealloc(ptr, layout) };
         self.release(req, usable);
     }
@@ -590,8 +615,10 @@ mod tests {
         let before = alloc.stats();
         let layout = Layout::from_size_align(24, 8).unwrap();
         assert_eq!(allocator_usable_size(layout), 32);
+        // SAFETY: `layout` has non-zero size (24) and power-of-two alignment (8).
         let ptr = unsafe { alloc.alloc(layout) };
         assert!(!ptr.is_null());
+        // SAFETY: `ptr` is a live block just returned by `alloc`.
         let first_usable = unsafe { usable_size_of(ptr, layout) };
         assert!(first_usable >= 24);
         let stats = alloc.stats();
@@ -604,6 +631,7 @@ mod tests {
         assert!(stats.peak_usable_bytes >= stats.usable_bytes);
 
         alloc.set_limit_bytes(before.usable_bytes + first_usable + 1);
+        // SAFETY: Non-zero layout; exercises limit-rejection path returning null.
         let denied = unsafe { alloc.alloc(Layout::from_size_align(32, 8).unwrap()) };
         assert!(denied.is_null());
         assert_eq!(
@@ -616,9 +644,11 @@ mod tests {
         );
 
         alloc.set_limit_bytes(0);
+        // SAFETY: `ptr` was allocated with `layout` and `100 > 0`.
         let grown = unsafe { alloc.realloc(ptr, layout, 100) };
         assert!(!grown.is_null());
         let grown_layout = Layout::from_size_align(100, 8).unwrap();
+        // SAFETY: `grown` is a live block returned by `realloc`.
         let grown_usable = unsafe { usable_size_of(grown, grown_layout) };
         assert!(grown_usable >= 100);
         let after_grow = alloc.stats();
@@ -629,6 +659,7 @@ mod tests {
             before.fragmentation_bytes + (grown_usable - 100)
         );
 
+        // SAFETY: `grown` is live and matches `grown_layout`.
         unsafe { alloc.dealloc(grown, grown_layout) };
         let final_stats = alloc.stats();
         assert_eq!(final_stats.requested_bytes, before.requested_bytes);
@@ -645,10 +676,13 @@ mod tests {
         // consumer thread, and confirm the ledger settles exactly.
         let layout = Layout::from_size_align(8192, 16).unwrap();
         let ptrs: Vec<(*mut u8, u64)> = (0..8)
-            .map(|_| unsafe {
-                let ptr = alloc.alloc(layout);
-                assert!(!ptr.is_null());
-                (ptr, usable_size_of(ptr, layout))
+            .map(|_| {
+                // SAFETY: `layout` is non-zero; `ptr` is checked non-null before measuring.
+                unsafe {
+                    let ptr = alloc.alloc(layout);
+                    assert!(!ptr.is_null());
+                    (ptr, usable_size_of(ptr, layout))
+                }
             })
             .collect();
         let usable_total: u64 = ptrs.iter().map(|&(_, usable)| usable).sum();
@@ -656,6 +690,7 @@ mod tests {
         let moved: Vec<usize> = ptrs.iter().map(|&(ptr, _)| ptr as usize).collect();
         std::thread::spawn(move || {
             for ptr in moved {
+                // SAFETY: Each pointer was allocated with `layout` above and transferred uniquely here.
                 unsafe { alloc.dealloc(ptr as *mut u8, layout) };
             }
         })

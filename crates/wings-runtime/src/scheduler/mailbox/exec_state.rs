@@ -460,12 +460,14 @@ impl ActorExecGuard<'_> {
 impl std::ops::Deref for ActorExecGuard<'_> {
     type Target = ActorExecState;
     fn deref(&self) -> &Self::Target {
+        // SAFETY: Holding `ActorExecGuard` guarantees `exec_locked` is held exclusively.
         unsafe { &*self.inner.exec.get() }
     }
 }
 
 impl std::ops::DerefMut for ActorExecGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: Holding `ActorExecGuard` guarantees `exec_locked` is held exclusively.
         unsafe { &mut *self.inner.exec.get() }
     }
 }

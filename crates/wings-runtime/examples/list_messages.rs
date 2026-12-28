@@ -49,6 +49,7 @@ fn allow_child_heap(handle: &SchedulerHandle, module: &ScalarModule, records: us
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     assert!(arguments.len() == 2 && arguments[0] == "--trusted");
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`.
     let module = unsafe { ScalarModule::load_trusted(Path::new(&arguments[1])) }.unwrap();
     for (entry, values, has_child, parent_value, heap_records) in [
         ("start", vec![7, 0], true, Some(-1), 16),

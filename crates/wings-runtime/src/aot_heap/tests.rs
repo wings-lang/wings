@@ -71,9 +71,16 @@ fn context(heap: &mut AotHeap, flag: &std::sync::atomic::AtomicU32) -> ScalarCon
     }
 }
 
+fn rebind_heap(context: &mut ScalarContext, heap: &mut AotHeap) {
+    context.heap_data = std::ptr::from_mut(heap).cast();
+}
+
 unsafe extern "C" fn collect_on_resume(pointer: *mut ScalarContext) -> u32 {
+    // SAFETY: `runtime_checkpoint` invokes `slow_path` with a valid, exclusive `ScalarContext`.
     let context = unsafe { &mut *pointer };
+    // SAFETY: Test binds `context.heap_data` to a live `AotHeap` exclusively accessible here.
     let heap = unsafe { &mut *context.heap_data.cast::<AotHeap>() };
+    // SAFETY: `context.roots` is null or points to a valid stack `ShadowFrame` chain.
     if unsafe { heap.collect(context.roots) }.is_err() {
         return STATUS_INVALID_ROOT;
     }
@@ -82,12 +89,14 @@ unsafe extern "C" fn collect_on_resume(pointer: *mut ScalarContext) -> u32 {
 }
 
 unsafe extern "C" fn resume_one_step(pointer: *mut ScalarContext) -> u32 {
+    // SAFETY: `runtime_checkpoint` invokes `slow_path` with a valid, exclusive `ScalarContext`.
     unsafe { (*pointer).slice_remaining = 1 };
     STATUS_OK
 }
 
 unsafe fn bytes(context: &mut ScalarContext, operation: u32, arguments: [i64; 3]) -> (u32, u64) {
     let mut output = 79;
+    // SAFETY: Caller upholds valid `context` (`heap_data`, `control`, `roots`); `arguments` and `output` are live stack slots.
     let status = unsafe {
         heap_call(
             context,

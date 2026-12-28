@@ -10,17 +10,36 @@ use wings_runtime::ScalarModule;
 fn stack_pointer() -> usize {
     let address: usize;
     #[cfg(target_arch = "aarch64")]
-    unsafe {
-        std::arch::asm!("mov {}, sp", out(reg) address, options(nomem, nostack, preserves_flags));
+    {
+        // SAFETY: Reading `sp` into a register accesses no memory, leaves the
+        // stack untouched, and preserves condition flags.
+        unsafe {
+            std::arch::asm!(
+                "mov {}, sp",
+                out(reg) address,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
     }
     #[cfg(target_arch = "x86_64")]
-    unsafe {
-        std::arch::asm!("mov {}, rsp", out(reg) address, options(nomem, nostack, preserves_flags));
+    {
+        // SAFETY: Reading `rsp` into a register accesses no memory, leaves the
+        // stack untouched, and preserves condition flags.
+        unsafe {
+            std::arch::asm!(
+                "mov {}, rsp",
+                out(reg) address,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
     }
     address
 }
 
 unsafe extern "C" fn unexpected_slow_path(context: *mut ScalarContext) -> u32 {
+    // SAFETY: Invoked only from `call_scalar_entry` in `verify`, where
+    // `context` points to a live `ScalarContext` whose `data` points to the
+    // coroutine-local `called: bool` exclusively accessible during this call.
     unsafe { *(*context).data.cast::<bool>() = true };
     STATUS_STACK_EXHAUSTED
 }
@@ -32,6 +51,8 @@ fn verify(directory: &Path, name: &str, argument: i64, expected: i64) {
         .iter()
         .position(|handler| handler.name == name)
         .expect("handler");
+    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
+    // whose manifest was read above and whose entries honor the scalar ABI.
     let module = unsafe { ScalarModule::load_trusted(directory) }.expect("trusted module");
     let initializer = module.raw_initializer();
     let handler = module.raw_handler_entry(index).expect("handler");
@@ -72,6 +93,9 @@ fn verify(directory: &Path, name: &str, argument: i64, expected: i64) {
                         },
                         fault_stack: wings_abi::FaultStack::default(),
                     };
+                    // SAFETY: `entry` comes from the live `module`, `context`
+                    // is exclusively borrowed with live `control` and `called`
+                    // storage, and `mode == 3` leaves 128 KiB on this 256 KiB stack.
                     let status = unsafe {
                         wings_abi::call_scalar_entry(entry, 0, &[argument], &mut context)
                     };

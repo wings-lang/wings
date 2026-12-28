@@ -195,6 +195,7 @@ impl RecordHeap {
                     }
                     collection.pending -= 1;
                     steps += 1;
+                    // SAFETY: `pending` was pushed by `mark` onto a non-null worklist of len `>= slots.len()`.
                     let slot_index = usize::from(unsafe { *wl_ptr.add(collection.pending) });
                     let slot = &self.slots[slot_index];
                     if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT) {
@@ -421,6 +422,7 @@ impl RecordHeap {
             mark_bits[word] |= bit;
             self.slots[index].unique = 0;
             if !worklist.is_null() {
+                // SAFETY: Each slot `< slots.len()` is marked at most once and `worklist` holds `>= slots.len()` entries.
                 unsafe {
                     *worklist.add(*pending) = index as u16;
                 }
@@ -438,6 +440,7 @@ impl RecordHeap {
     pub(crate) fn drop_worklist(&mut self) {
         if let Some(ptr) = self.worklist.take() {
             let layout = std::alloc::Layout::array::<u16>(self.slots.len()).expect("worklist");
+            // SAFETY: `worklist` was allocated via `allocate_array(self.slots.len(), 0u16)` and cleared before any resize.
             unsafe { std::alloc::dealloc(ptr.as_ptr().cast::<u8>(), layout) };
         }
     }

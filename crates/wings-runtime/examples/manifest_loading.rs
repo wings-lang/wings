@@ -26,6 +26,8 @@ fn main() {
             })
             .unwrap();
         let full = runtime.used();
+        // SAFETY: `path` is a trusted or intentionally malformed test-harness
+        // artifact; `runtime` is full so admission fails before loading code.
         let error = unsafe { ScalarModule::load_accounted(path, &runtime) }
             .err()
             .unwrap();
@@ -33,6 +35,9 @@ fn main() {
         assert_eq!(runtime.used(), full);
         drop(fill);
         for _ in 0..2 {
+            // SAFETY: `path` is a test-harness artifact passed via `--trusted`:
+            // valid cases contain trusted Wings code, and negative cases fail
+            // manifest validation before executing native code.
             let result = unsafe { ScalarModule::load_accounted(path, &runtime) };
             if expected == "ok" {
                 let module = result.unwrap();
@@ -53,6 +58,8 @@ fn main() {
                 rejected += 1;
             }
             assert_eq!(runtime.used(), baseline);
+            // SAFETY: Same test-harness artifact as above; valid cases honor
+            // the Wings ABI and negative cases fail manifest validation.
             let tools = unsafe { ScalarModule::load_trusted(path) };
             if expected == "ok" {
                 drop(tools.unwrap());

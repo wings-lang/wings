@@ -34,14 +34,15 @@ pub(crate) struct LoadedCodeImage {
     _charge: Option<Reservation>,
 }
 
-// SAFETY: The mapped code and read-only data pages are immutable once
-// protected as RX / RO, and the symbol table is read-only after construction.
+// SAFETY: Mapped RX/RO pages and symbol maps are exclusively owned and immutable after construction.
 unsafe impl Send for LoadedCodeImage {}
+// SAFETY: Mapped RX/RO pages and symbol maps are read-only after construction, so sharing `&Self` is race-free.
 unsafe impl Sync for LoadedCodeImage {}
 
 impl Drop for LoadedCodeImage {
     fn drop(&mut self) {
         if self.mapped_bytes != 0 {
+            // SAFETY: `self.base` and `self.mapped_bytes` are the exclusive `mmap` region owned by `self`.
             unsafe {
                 let _ = libc::munmap(self.base.as_ptr().cast(), self.mapped_bytes);
             }
@@ -82,6 +83,7 @@ impl LoadedCodeImage {
         if bytes.len() as u64 > MAX_LIBRARY_BYTES {
             return Err("module object exceeds 64 MiB".into());
         }
+        // SAFETY: Querying `_SC_PAGESIZE` has no pointer arguments or preconditions.
         let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
             .map_err(|_| "failed to query OS page size")?;
         if !page.is_power_of_two() {
@@ -254,6 +256,7 @@ impl LoadedCodeImage {
             })
             .transpose()?;
 
+        // SAFETY: Requests a fresh anonymous RW mapping of nonzero page-aligned `total_len` bytes.
         let raw = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -273,6 +276,7 @@ impl LoadedCodeImage {
         let base = match NonNull::new(raw.cast::<u8>()) {
             Some(base) => base,
             None => {
+                // SAFETY: `raw` was returned by `mmap` above with length `total_len`.
                 unsafe { libc::munmap(raw, total_len) };
                 return Err("mmap returned null pointer".into());
             }
@@ -295,7 +299,13 @@ impl LoadedCodeImage {
                 continue;
             }
             let data = section.data().map_err(|error| error.to_string())?;
+            let sec_size = *section_sizes.get(&sec_idx).ok_or("missing section size")?;
+            if data.len() > sec_size {
+                return Err("section data exceeds declared section size".into());
+            }
             if !data.is_empty() {
+                // SAFETY: `offset + data.len() <= offset + sec_size <= total_len` lies within the
+                // freshly mapped RW buffer and cannot overlap the input slice `data`.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         data.as_ptr(),
@@ -308,7 +318,9 @@ impl LoadedCodeImage {
 
         for (idx, &target_addr) in veneer_targets.iter().enumerate() {
             let offset = veneer_base + idx * veneer_stride;
-            emit_veneer(unsafe { base.as_ptr().add(offset) }, target_addr)?;
+            // SAFETY: `veneer_base + veneer_targets.len() * 16 <= code_len <= total_len`.
+            let slot = unsafe { base.as_ptr().add(offset) };
+            emit_veneer(slot, target_addr)?;
         }
 
         let mut sym_addrs: HashMap<usize, usize> = HashMap::new();
@@ -366,8 +378,9 @@ impl LoadedCodeImage {
                     .get(sym_raw_idx)
                     .ok_or("unresolved GOT symbol target")?,
             };
-            let slot_ptr = unsafe { base.as_ptr().add(got_base + idx * 8).cast::<u64>() };
+            // SAFETY: `got_base + (idx + 1) * 8 <= ro_end <= total_len` is writable RW memory.
             unsafe {
+                let slot_ptr = base.as_ptr().add(got_base + idx * 8).cast::<u64>();
                 slot_ptr.write_unaligned(target_addr as u64);
             }
         }
@@ -392,6 +405,7 @@ impl LoadedCodeImage {
                 if patch_end > total_len {
                     return Err("relocation range exceeds mapped bounds".into());
                 }
+                // SAFETY: `patch_off + width <= total_len` was checked above within this mapping.
                 let patch_ptr = unsafe { base.as_ptr().add(patch_off) };
                 let patch_addr = base_addr
                     .checked_add(patch_off)
@@ -450,6 +464,7 @@ impl LoadedCodeImage {
             }
         }
 
+        // SAFETY: `base` is page-aligned and `code_len <= total_len` is page-aligned within this mapping.
         let rc = unsafe {
             libc::mprotect(
                 base.as_ptr().cast(),
@@ -465,6 +480,7 @@ impl LoadedCodeImage {
         }
 
         if ro_len != 0 {
+            // SAFETY: `base + code_len` and `ro_len` are page-aligned and fit within `total_len`.
             let rc = unsafe {
                 libc::mprotect(base.as_ptr().add(code_len).cast(), ro_len, libc::PROT_READ)
             };
@@ -565,10 +581,12 @@ fn align_up(value: usize, align: usize) -> Result<usize, String> {
 
 fn flush_icache(base: *mut u8, len: usize) {
     #[cfg(target_os = "macos")]
+    // SAFETY: `[base, base + len)` is the mapped RX code region just written by this loader.
     unsafe {
         sys_icache_invalidate(base.cast(), len);
     }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    // SAFETY: `[base, base + len)` is the mapped RX code region just written by this loader.
     unsafe {
         __clear_cache(base.cast(), base.add(len).cast());
     }

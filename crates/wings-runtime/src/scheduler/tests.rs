@@ -35,6 +35,7 @@ unsafe extern "C" fn entry(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
     unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
     wings_abi::STATUS_OK
 }
@@ -102,6 +103,7 @@ unsafe extern "C" fn invalid_scalar_reply(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
     unsafe {
         (*context).output = ScalarOutput {
             state: 77,
@@ -119,6 +121,7 @@ unsafe extern "C" fn scalar_completion(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime invokes `Done` completion handler with valid `context` and 3 `i64` args.
     unsafe {
         (*context).output = ScalarOutput {
             state: *arguments.add(1) * 100 + *arguments.add(2),

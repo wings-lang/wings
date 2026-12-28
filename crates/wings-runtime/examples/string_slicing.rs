@@ -41,6 +41,8 @@ fn main() -> Result<(), String> {
         .nth(1)
         .ok_or("usage: string_slicing ARTIFACT")?;
     let runtime = ResourceAccount::runtime_accounted(limits(64 << 20))?;
+    // SAFETY: `path` is a trusted Wings artifact passed as the CLI argument
+    // and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(Path::new(&path), &runtime) }?;
     let tenant = runtime.tenant_accounted(limits(48 << 20))?;
     let baseline = tenant.used();

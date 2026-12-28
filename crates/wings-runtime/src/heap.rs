@@ -299,7 +299,10 @@ pub struct RecordHeap {
 
 const _: () = assert!(std::mem::size_of::<RecordHeap>() <= 184);
 
+// SAFETY: `RecordHeap` exclusively owns `worklist` (and all backing storage)
+// and never exposes interior mutability through `&self`.
 unsafe impl Send for RecordHeap {}
+// SAFETY: Shared `&RecordHeap` methods never mutate `worklist` or any raw pointer.
 unsafe impl Sync for RecordHeap {}
 
 impl Drop for RecordHeap {

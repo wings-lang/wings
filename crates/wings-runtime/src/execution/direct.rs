@@ -4,8 +4,14 @@ pub(super) static DIRECT_NEVER_YIELD: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
 
 pub(super) unsafe extern "C" fn direct_unexpected_slow(context: *mut ScalarContext) -> u32 {
-    let context = unsafe { &mut *context };
-    if (unsafe { &*context.control }.load(Ordering::Acquire) & wings_abi::CONTROL_CANCELLED) != 0 {
+    // SAFETY: Invoked via the direct-call slow-path ABI with a valid `ScalarContext`
+    // whose `control` points to the live cancellation `AtomicU32`.
+    let (context, flags) = unsafe {
+        let context = &mut *context;
+        let flags = (&*context.control).load(Ordering::Acquire);
+        (context, flags)
+    };
+    if (flags & wings_abi::CONTROL_CANCELLED) != 0 {
         return STATUS_CANCELLED;
     }
     if context.remaining_steps == 0 {
@@ -19,15 +25,20 @@ pub(super) unsafe extern "C" fn direct_inline_effect(
     request: *const wings_abi::EffectRequest,
     output: *mut i64,
 ) -> u32 {
+    // SAFETY: Invoked via the direct-call effect ABI with a valid `ScalarContext`.
     let context = unsafe { &mut *context };
     let target_ptr = context.data.cast::<crate::scheduler::EffectSendTarget>();
     if target_ptr.is_null() || request.is_null() || output.is_null() {
         return wings_abi::STATUS_INVALID_CONTROL;
     }
-    let target = unsafe { &*target_ptr };
-    let request = unsafe { &*request };
-    unsafe { target.try_effect(context, request, output, context.remaining_steps, true) }
-        .unwrap_or(wings_abi::STATUS_INVALID_CONTROL)
+    // SAFETY: Non-null `target_ptr` points to the caller's live `EffectSendTarget`,
+    // and `request`/`output` are valid effect ABI pointers for this synchronous call.
+    unsafe {
+        let target = &*target_ptr;
+        let request = &*request;
+        target.try_effect(context, request, output, context.remaining_steps, true)
+    }
+    .unwrap_or(wings_abi::STATUS_INVALID_CONTROL)
 }
 
 pub(crate) struct DirectBatchContext {

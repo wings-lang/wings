@@ -106,12 +106,17 @@ impl FlagWord {
             return;
         }
         if (packed & MULTI_MIRROR_TAG) != 0 {
-            let list = unsafe { &*((packed & PTR_MASK) as *const Vec<(usize, u32)>) };
-            for &(target, mask) in list.iter() {
-                unsafe { &*(target as *const AtomicU32) }.fetch_or(mask, Ordering::Release);
+            // SAFETY: `_guard` holds `LOCK_BIT`; `MULTI_MIRROR_TAG` identifies a live boxed `Vec`
+            // whose entries are valid `&AtomicU32` targets that cannot detach while `LOCK_BIT` is held.
+            unsafe {
+                let list = &*((packed & PTR_MASK) as *const Vec<(usize, u32)>);
+                for &(target, mask) in list.iter() {
+                    (&*(target as *const AtomicU32)).fetch_or(mask, Ordering::Release);
+                }
             }
         } else {
             let ptr = (packed & PTR_MASK) as *const AtomicU32;
+            // SAFETY: `_guard` holds `LOCK_BIT`, preventing the attached `AtomicU32` from detaching.
             unsafe { &*ptr }.fetch_or(bit, Ordering::Release);
         }
     }
@@ -121,12 +126,16 @@ impl FlagWord {
         let prev = self.value.swap(0, Ordering::AcqRel);
         let packed = self.load_locked();
         if (packed & MULTI_MIRROR_TAG) != 0 {
-            let list = unsafe { &*((packed & PTR_MASK) as *const Vec<(usize, u32)>) };
-            for &(target, mask) in list.iter() {
-                unsafe { &*(target as *const AtomicU32) }.fetch_and(!mask, Ordering::Release);
+            // SAFETY: `_guard` holds `LOCK_BIT`, guaranteeing the boxed mirror `Vec` and its targets are live.
+            unsafe {
+                let list = &*((packed & PTR_MASK) as *const Vec<(usize, u32)>);
+                for &(target, mask) in list.iter() {
+                    (&*(target as *const AtomicU32)).fetch_and(!mask, Ordering::Release);
+                }
             }
         } else if packed != 0 {
             let ptr = (packed & PTR_MASK) as *const AtomicU32;
+            // SAFETY: `_guard` holds `LOCK_BIT`, preventing the attached `AtomicU32` from detaching.
             unsafe { &*ptr }.fetch_and(!bit, Ordering::Release);
         }
         prev
@@ -154,6 +163,7 @@ impl FlagWord {
         if cur == 0 {
             self.store_locked(target_addr | tag);
         } else if (cur & MULTI_MIRROR_TAG) != 0 {
+            // SAFETY: `_guard` holds `LOCK_BIT` exclusively; `cur & PTR_MASK` is the owned boxed `Vec`.
             let list = unsafe { &mut *((cur & PTR_MASK) as *mut Vec<(usize, u32)>) };
             list.push((target_addr, bit));
         } else {
@@ -200,12 +210,14 @@ impl FlagWord {
             }
         } else {
             let list_ptr = (cur & PTR_MASK) as *mut Vec<(usize, u32)>;
+            // SAFETY: `_guard` holds `LOCK_BIT` exclusively; `list_ptr` is the owned boxed `Vec`.
             let list = unsafe { &mut *list_ptr };
             if let Some(pos) = list.iter().position(|&(t, _)| t == target_addr) {
                 list.swap_remove(pos);
             }
             if list.is_empty() {
                 self.store_locked(0);
+                // SAFETY: `mirror_ptr` was cleared to 0 under `LOCK_BIT`; reclaim the boxed `Vec`.
                 unsafe {
                     drop(Box::from_raw(list_ptr));
                 }
@@ -217,6 +229,7 @@ impl FlagWord {
                     0
                 };
                 self.store_locked(only_addr | tag);
+                // SAFETY: `mirror_ptr` was replaced with the single mirror under `LOCK_BIT`; reclaim `list_ptr`.
                 unsafe {
                     drop(Box::from_raw(list_ptr));
                 }
@@ -247,6 +260,7 @@ impl<'a> ControlMirrorGuard<'a> {
         yield_req: &'a ControlFlag,
         target: &'a AtomicU32,
     ) -> Self {
+        // SAFETY: `cancel` and `yield_req` outlive `'a` and therefore outlive the returned guard.
         unsafe { Self::bind_raw(cancel.word_ptr(), yield_req.word_ptr(), target) }
     }
 
@@ -256,6 +270,7 @@ impl<'a> ControlMirrorGuard<'a> {
         yield_req: *const FlagWord,
         target: &'a AtomicU32,
     ) -> Self {
+        // SAFETY: Caller guarantees `cancel` and `yield_req` remain valid until this guard drops.
         unsafe {
             (*cancel).attach(target, wings_abi::CONTROL_CANCELLED);
             (*yield_req).attach(target, CONTROL_YIELD_REQUESTED);
@@ -272,6 +287,7 @@ impl Drop for ControlMirrorGuard<'_> {
     #[inline]
     fn drop(&mut self) {
         let target_ptr = std::ptr::from_ref(self.target);
+        // SAFETY: `bind_raw`'s caller guarantees `cancel` and `yield_req` stay live through `Drop`.
         unsafe {
             (*self.yield_req).detach(target_ptr);
             (*self.cancel).detach(target_ptr);

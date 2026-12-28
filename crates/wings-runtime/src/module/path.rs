@@ -7,6 +7,7 @@ const NATIVE_PATH_BYTES: usize = libc::PATH_MAX as usize;
 
 pub(super) fn resolve(directory: &Path) -> Result<PathBuf, String> {
     resolve_with(directory, |source, output| {
+        // SAFETY: `source` is a NUL-terminated `CStr` and `output` holds `PATH_MAX` writable bytes.
         let pointer = unsafe { libc::realpath(source.as_ptr(), output.as_mut_ptr().cast()) };
         if pointer.is_null() {
             return Err(std::io::Error::last_os_error().to_string());

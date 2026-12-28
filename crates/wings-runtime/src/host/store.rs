@@ -142,6 +142,7 @@ impl StoreCapability {
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(root.join(".wings-store.lock"))?;
+        // SAFETY: `lock` is a live open file descriptor owned by this function.
         if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(io::Error::last_os_error());
         }

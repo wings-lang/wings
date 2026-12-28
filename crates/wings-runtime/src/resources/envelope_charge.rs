@@ -97,6 +97,8 @@ impl Reservation {
             me.amount.processes == 1 && me.amount.messages == 0 && me.amount.requests == 0
         );
         let bytes = me.amount.bytes;
+        // SAFETY: `ManuallyDrop` skips `Reservation::drop` (which would refund
+        // the charge); we still drop the owned `ResourceAccount` `Arc`.
         unsafe { std::ptr::drop_in_place(&mut me.account) };
         bytes
     }

@@ -46,28 +46,35 @@ fn named_records_reject_same_shape_wrong_tags_and_stale_references() {
         [32, 0, 0],
     ] {
         let before = heap.stats();
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with live `flag` and null roots.
             unsafe { bytes(&mut context, wings_abi::HEAP_RECORD_NEW, arguments) },
             (STATUS_INVALID_ROOT, 79)
         );
         assert_eq!(heap.stats(), before);
     }
+    rebind_heap(&mut context, &mut heap);
     for arguments in [
         [1, first.encoded() as i64, 0],
         [0, second.encoded() as i64, 0],
         [0, first.encoded() as i64, 1],
     ] {
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with live `flag` and null roots.
             unsafe { bytes(&mut context, wings_abi::HEAP_RECORD_FIELD, arguments) },
             (STATUS_INVALID_ROOT, 79)
         );
     }
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert!(
         heap.typed_reference(ValueType::RecordRef(1), second.encoded() as i64)
             .is_err()
     );
     assert_eq!(heap.committed_ref(), Some(first));
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with live `flag` and null roots.
     let (status, holder) = unsafe {
         bytes(
             &mut context,
@@ -78,6 +85,7 @@ fn named_records_reject_same_shape_wrong_tags_and_stale_references() {
     assert_eq!(status, STATUS_OK);
     heap.commit_typed(ValueType::RecordRef(2), holder as i64)
         .unwrap();
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(heap.heap.get(first, 0).unwrap(), RecordValue::Int(7));
     drop(heap);

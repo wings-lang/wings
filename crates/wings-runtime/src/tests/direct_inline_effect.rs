@@ -32,8 +32,8 @@ fn effect_call(
     target: i64,
     arguments: &[i64],
 ) -> (u32, i64) {
-    let ctx = unsafe { &mut *context };
-    let Some(effect_call) = ctx.effect_call else {
+    // SAFETY: Caller passes the runtime's valid `ScalarContext` for this invocation.
+    let Some(effect_call) = (unsafe { (*context).effect_call }) else {
         return (STATUS_INVALID_CONTROL, 0);
     };
     let request = EffectRequest {
@@ -50,11 +50,13 @@ fn effect_call(
         string_mask: 0,
     };
     let mut output = 0i64;
+    // SAFETY: `context` is valid and unaliased; `request` and `output` live for the call.
     let status = unsafe { effect_call(context, &request, &mut output) };
     (status, output)
 }
 
 fn finish(context: *mut ScalarContext, state: i64, reply: i64) -> u32 {
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe { (*context).output = ScalarOutput { state, reply } };
     STATUS_OK
 }

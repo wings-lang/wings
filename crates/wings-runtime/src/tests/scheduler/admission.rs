@@ -371,9 +371,11 @@ fn scheduler_start_admission_failure_restores_front_message_and_other_actors_pro
     let original = handle.spawn(&module, limited).unwrap();
     let baseline = handle.snapshot(original).unwrap().resources.bytes;
     handle.stop(original).unwrap();
+    // SAFETY: `sysconf(_SC_PAGESIZE)` is a stateless POSIX query with no pointer preconditions.
+    let page_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
     limited.bytes = baseline
         + crate::stack_pool::EXECUTION_STACK_BYTES as u64
-        + unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64
+        + page_bytes
         + crate::execution::INVOCATION_OVERHEAD;
     let constrained = handle.spawn(&module, limited).unwrap();
     let queued = handle

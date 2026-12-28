@@ -66,10 +66,12 @@ pub(super) struct ReplyWakePipe<'a> {
 impl<'a> ReplyWakePipe<'a> {
     pub(super) fn install_shard(handle: &'a SchedulerHandle, shard: usize) -> Option<Self> {
         let mut fds = [-1; 2];
+        // SAFETY: `fds` is a valid 2-element `c_int` buffer for `pipe(2)`.
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
             return None;
         }
         for &fd in &fds {
+            // SAFETY: `fd` is one of the freshly opened pipe descriptors from `pipe(2)`.
             unsafe {
                 let flags = libc::fcntl(fd, libc::F_GETFL);
                 if flags >= 0 {
@@ -100,6 +102,7 @@ impl<'a> ReplyWakePipe<'a> {
     fn drain(&self) {
         let mut buf = [0u8; 64];
         loop {
+            // SAFETY: `self.read_fd` is our owned non-blocking pipe read end and `buf` is valid for 64 bytes.
             let n = unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) };
             if n < buf.len() as isize {
                 break;
@@ -111,6 +114,7 @@ impl<'a> ReplyWakePipe<'a> {
 impl Drop for ReplyWakePipe<'_> {
     fn drop(&mut self) {
         self.handle.set_reply_wake_fd_shard(self.shard, -1);
+        // SAFETY: `set_reply_wake_fd_shard(-1)` drained all concurrent writers, so both fds are exclusively ours.
         unsafe {
             libc::close(self.read_fd);
             libc::close(self.write_fd);

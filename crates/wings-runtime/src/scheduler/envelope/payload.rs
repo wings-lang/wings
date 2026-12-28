@@ -52,34 +52,48 @@ pub(crate) struct BoxedEnvelopePayload {
     raw: std::num::NonZeroUsize,
 }
 
+// SAFETY: `BoxedEnvelopePayload` uniquely owns one of the five `Send` payload variants.
 unsafe impl Send for BoxedEnvelopePayload {}
+// SAFETY: All five owned payload variants are `Sync` and immutable through `&self`.
 unsafe impl Sync for BoxedEnvelopePayload {}
 
 const _: () = assert!(std::mem::size_of::<Option<BoxedEnvelopePayload>>() == 8);
+const _: () = assert!(std::mem::align_of::<SingleSharedBytes>() > TAG_MASK);
+const _: () = assert!(std::mem::align_of::<BytePayload>() > TAG_MASK);
+const _: () = assert!(std::mem::align_of::<ListPayload>() > TAG_MASK);
+const _: () = assert!(std::mem::align_of::<(ListPayload, BytePayload)>() > TAG_MASK);
+const _: () = assert!(std::mem::align_of::<SharedIntList>() > TAG_MASK);
 
 impl Drop for BoxedEnvelopePayload {
     fn drop(&mut self) {
         let raw = self.raw.get();
         let ptr = raw & !TAG_MASK;
-        match raw & TAG_MASK {
-            TAG_SINGLE_SHARED => unsafe {
-                single_shared_pool::recycle_drop(ptr as *mut SingleSharedBytes)
-            },
-            TAG_BYTES => unsafe { bytes_pool::recycle_drop(ptr as *mut BytePayload) },
-            TAG_LISTS => unsafe { lists_pool::recycle_drop(ptr as *mut ListPayload) },
-            TAG_BOTH => unsafe { both_pool::recycle_drop(ptr as *mut (ListPayload, BytePayload)) },
-            TAG_SHARED_INTS => unsafe { shared_ints_pool::recycle_drop(ptr as *mut SharedIntList) },
-            _ => unreachable!(),
+        // SAFETY: The tag identifies the exact pool that allocated `ptr`, and `Drop` runs once.
+        unsafe {
+            match raw & TAG_MASK {
+                TAG_SINGLE_SHARED => {
+                    single_shared_pool::recycle_drop(ptr as *mut SingleSharedBytes)
+                }
+                TAG_BYTES => bytes_pool::recycle_drop(ptr as *mut BytePayload),
+                TAG_LISTS => lists_pool::recycle_drop(ptr as *mut ListPayload),
+                TAG_BOTH => both_pool::recycle_drop(ptr as *mut (ListPayload, BytePayload)),
+                TAG_SHARED_INTS => shared_ints_pool::recycle_drop(ptr as *mut SharedIntList),
+                _ => unreachable!(),
+            }
         }
     }
 }
 
 impl BoxedEnvelopePayload {
-    fn from_raw<T>(ptr: *mut T, tag: usize) -> Self {
+    fn encode_raw<T>(ptr: *mut T, tag: usize) -> std::num::NonZeroUsize {
         let ptr = ptr as usize;
         debug_assert_eq!(ptr & TAG_MASK, 0);
+        std::num::NonZeroUsize::new(ptr | tag).expect("non-null payload")
+    }
+
+    fn from_raw<T>(ptr: *mut T, tag: usize) -> Self {
         Self {
-            raw: std::num::NonZeroUsize::new(ptr | tag).expect("non-null payload"),
+            raw: Self::encode_raw(ptr, tag),
         }
     }
 
@@ -88,7 +102,9 @@ impl BoxedEnvelopePayload {
         let raw = self.raw.get();
         let ptr = raw & !TAG_MASK;
         match raw & TAG_MASK {
+            // SAFETY: Tag guarantees `ptr` is a live `ListPayload` owned by `self`.
             TAG_LISTS => unsafe { &*(ptr as *const ListPayload) },
+            // SAFETY: Tag guarantees `ptr` is a live `(ListPayload, BytePayload)` owned by `self`.
             TAG_BOTH => unsafe { &(*(ptr as *const (ListPayload, BytePayload))).0 },
             TAG_SINGLE_SHARED | TAG_BYTES | TAG_SHARED_INTS => ListPayload::empty_ref(),
             _ => unreachable!(),
@@ -98,15 +114,23 @@ impl BoxedEnvelopePayload {
     #[inline]
     pub(crate) fn single_shared(&self) -> Option<&SingleSharedBytes> {
         let raw = self.raw.get();
-        ((raw & TAG_MASK) == TAG_SINGLE_SHARED)
-            .then(|| unsafe { &*((raw & !TAG_MASK) as *const SingleSharedBytes) })
+        if (raw & TAG_MASK) == TAG_SINGLE_SHARED {
+            // SAFETY: Tag guarantees `raw & !TAG_MASK` points to a live `SingleSharedBytes` owned by `self`.
+            Some(unsafe { &*((raw & !TAG_MASK) as *const SingleSharedBytes) })
+        } else {
+            None
+        }
     }
 
     #[inline]
     pub(crate) fn single_shared_ints(&self) -> Option<&SharedIntList> {
         let raw = self.raw.get();
-        ((raw & TAG_MASK) == TAG_SHARED_INTS)
-            .then(|| unsafe { &*((raw & !TAG_MASK) as *const SharedIntList) })
+        if (raw & TAG_MASK) == TAG_SHARED_INTS {
+            // SAFETY: Tag guarantees `raw & !TAG_MASK` points to a live `SharedIntList` owned by `self`.
+            Some(unsafe { &*((raw & !TAG_MASK) as *const SharedIntList) })
+        } else {
+            None
+        }
     }
 
     #[inline]
@@ -114,7 +138,9 @@ impl BoxedEnvelopePayload {
         let raw = self.raw.get();
         let ptr = raw & !TAG_MASK;
         match raw & TAG_MASK {
+            // SAFETY: Tag guarantees `ptr` is a live `BytePayload` owned by `self`.
             TAG_BYTES => Some(unsafe { &*(ptr as *const BytePayload) }),
+            // SAFETY: Tag guarantees `ptr` is a live `(ListPayload, BytePayload)` owned by `self`.
             TAG_BOTH => Some(unsafe { &(*(ptr as *const (ListPayload, BytePayload))).1 }),
             TAG_SINGLE_SHARED | TAG_LISTS | TAG_SHARED_INTS => None,
             _ => unreachable!(),
@@ -126,7 +152,9 @@ impl BoxedEnvelopePayload {
         let raw = self.raw.get();
         let ptr = raw & !TAG_MASK;
         match raw & TAG_MASK {
+            // SAFETY: `&mut self` grants exclusive access and tag guarantees `ptr` is a live `BytePayload`.
             TAG_BYTES => Some(unsafe { &mut *(ptr as *mut BytePayload) }),
+            // SAFETY: `&mut self` grants exclusive access and tag guarantees `ptr` is a live `(ListPayload, BytePayload)`.
             TAG_BOTH => Some(unsafe { &mut (*(ptr as *mut (ListPayload, BytePayload))).1 }),
             TAG_SINGLE_SHARED | TAG_LISTS | TAG_SHARED_INTS => None,
             _ => unreachable!(),
@@ -137,42 +165,48 @@ impl BoxedEnvelopePayload {
         match self.raw.get() & TAG_MASK {
             TAG_SINGLE_SHARED => {
                 // Upgrade on demand for the cold non-fast path (`ScalarTask::start_scheduled`).
+                // Allocate the target slot before moving out of `ptr` so an unwind cannot double-drop.
+                let new_ptr = bytes_pool::alloc_uninit();
                 let ptr = (self.raw.get() & !TAG_MASK) as *mut SingleSharedBytes;
-                let value = unsafe { ptr.read() };
-                unsafe { single_shared_pool::recycle_raw(ptr) };
-                let SingleSharedBytes {
-                    mask,
-                    string_mask,
-                    shared_mask,
-                    shared,
-                    char_len,
-                    _charge,
-                } = value;
-                let bytes = BytePayload::from_single_shared_raw(
-                    mask,
-                    string_mask,
-                    shared_mask,
-                    shared,
-                    char_len,
-                    _charge,
-                );
-                let new_ptr = bytes_pool::alloc(bytes);
-                self.raw = std::num::NonZeroUsize::new(new_ptr as usize | TAG_BYTES)
-                    .expect("non-null payload");
+                // SAFETY: `ptr` is uniquely owned and matches `TAG_SINGLE_SHARED`; `new_ptr` is an
+                // uninitialized `BytePayload` slot; `self.raw` is updated before recycling `ptr`.
+                unsafe {
+                    let SingleSharedBytes {
+                        mask,
+                        string_mask,
+                        shared_mask,
+                        shared,
+                        char_len,
+                        _charge,
+                    } = ptr.read();
+                    new_ptr.write(BytePayload::from_single_shared_raw(
+                        mask,
+                        string_mask,
+                        shared_mask,
+                        shared,
+                        char_len,
+                        _charge,
+                    ));
+                    self.raw = Self::encode_raw(new_ptr, TAG_BYTES);
+                    single_shared_pool::recycle_raw(ptr);
+                }
             }
             TAG_SHARED_INTS => {
+                let new_ptr = lists_pool::alloc_uninit();
                 let ptr = (self.raw.get() & !TAG_MASK) as *mut SharedIntList;
-                let shared = unsafe { ptr.read() };
-                unsafe { shared_ints_pool::recycle_raw(ptr) };
-                let lists = ListPayload {
-                    mask: shared.bit(),
-                    values: Default::default(),
-                    shared_ints: Some(shared),
-                    typed: None,
-                };
-                let new_ptr = lists_pool::alloc(lists);
-                self.raw = std::num::NonZeroUsize::new(new_ptr as usize | TAG_LISTS)
-                    .expect("non-null payload");
+                // SAFETY: `ptr` is uniquely owned and matches `TAG_SHARED_INTS`; `new_ptr` is an
+                // uninitialized `ListPayload` slot; `self.raw` is updated before recycling `ptr`.
+                unsafe {
+                    let shared = ptr.read();
+                    new_ptr.write(ListPayload {
+                        mask: shared.bit(),
+                        values: Default::default(),
+                        shared_ints: Some(shared),
+                        typed: None,
+                    });
+                    self.raw = Self::encode_raw(new_ptr, TAG_LISTS);
+                    shared_ints_pool::recycle_raw(ptr);
+                }
             }
             _ => {}
         }
@@ -181,10 +215,13 @@ impl BoxedEnvelopePayload {
         match raw & TAG_MASK {
             TAG_BYTES => (
                 ListPayload::empty_ref(),
+                // SAFETY: `&mut self` grants exclusive access and tag guarantees `ptr` is a live `BytePayload`.
                 Some(unsafe { &mut *(ptr as *mut BytePayload) }),
             ),
+            // SAFETY: Tag guarantees `ptr` is a live `ListPayload` owned by `self`.
             TAG_LISTS => (unsafe { &*(ptr as *const ListPayload) }, None),
             TAG_BOTH => {
+                // SAFETY: `&mut self` grants exclusive access and tag guarantees `ptr` is a live `(ListPayload, BytePayload)`.
                 let both = unsafe { &mut *(ptr as *mut (ListPayload, BytePayload)) };
                 (&both.0, Some(&mut both.1))
             }

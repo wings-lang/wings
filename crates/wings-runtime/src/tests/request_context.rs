@@ -120,7 +120,9 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
         arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: Handler 3 takes 1 `Int` parameter (`target`).
         let target = unsafe { *arguments };
+        // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
         let Some(heap_call) = (unsafe { (*context).heap_call }) else {
             return STATUS_INVALID_CONTROL;
         };
@@ -131,6 +133,7 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
             0,
         ];
         let mut tag_ref = 0u64;
+        // SAFETY: `context` is valid, `tag_scratch` points to static UTF-8 bytes, and `tag_ref` is writable.
         let status = unsafe {
             heap_call(
                 context,
@@ -149,6 +152,7 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
             0,
         ];
         let mut raw_ref = 0u64;
+        // SAFETY: `context` is valid, `raw_scratch` points to static bytes, and `raw_ref` is writable.
         let status = unsafe {
             heap_call(
                 context,
@@ -174,6 +178,7 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
             bytes_mask: 0,
             string_mask: 0,
         };
+        // SAFETY: `context` is valid with `effect_call` set; `self_req` and `self_pid` live for the call.
         let status =
             unsafe { ((*context).effect_call.unwrap())(context, &self_req, &mut self_pid) };
         if status != STATUS_OK {
@@ -194,10 +199,12 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
             string_mask: 1u64 << 1,
         };
         let mut req_id = 0i64;
+        // SAFETY: `context` is valid with `effect_call` set; `all_args`, `req`, and `req_id` live for the call.
         let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut req_id) };
         if status != STATUS_OK {
             return status;
         }
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state,
@@ -215,14 +222,20 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
         arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
-        let status_val = unsafe { *arguments.add(1) };
-        let reply_val = unsafe { *arguments.add(2) };
-        let tag_ref = unsafe { *arguments.add(3) };
-        let num = unsafe { *arguments.add(5) };
-        let flag = unsafe { *arguments.add(6) };
-        let origin = unsafe { *arguments.add(7) };
+        // SAFETY: Reply handler `"Done"` declares 8 parameters (indices 0..=7).
+        let (status_val, reply_val, tag_ref, num, flag, origin) = unsafe {
+            (
+                *arguments.add(1),
+                *arguments.add(2),
+                *arguments.add(3),
+                *arguments.add(5),
+                *arguments.add(6),
+                *arguments.add(7),
+            )
+        };
         let scratch = [tag_ref, 0, 0];
         let mut tag_len = 0u64;
+        // SAFETY: `context` is valid with `heap_call` set, `scratch` is `[i64; 3]`, and `tag_len` is writable.
         let status = unsafe {
             ((*context).heap_call.unwrap())(
                 context,
@@ -239,6 +252,7 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
         } else {
             -1
         };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state: combined,
@@ -270,7 +284,9 @@ fn reply_context_delivers_string_bytes_int_bool_pid_and_refunds_on_caller_exit()
             string_mask: 0,
         };
         let mut me = 0i64;
+        // SAFETY: `context` is valid with `effect_call` set; `req` and `me` live for the call.
         let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut me) };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe { (*context).output = ScalarOutput { state, reply: me } };
         status
     }
@@ -369,10 +385,12 @@ fn idempotent_cancel_and_stale_generation_rejection_across_slot_reuse() {
         arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: Handler 5 takes 1 `Int` parameter (`id`).
+        let target = unsafe { *arguments };
         let req = EffectRequest {
             operation: EFFECT_CANCEL_REQUEST,
             handler: 0,
-            target: unsafe { *arguments },
+            target,
             arguments: std::ptr::null(),
             count: 0,
             context_count: 0,
@@ -383,7 +401,9 @@ fn idempotent_cancel_and_stale_generation_rejection_across_slot_reuse() {
             string_mask: 0,
         };
         let mut out = 0i64;
+        // SAFETY: `context` is valid with `effect_call` set; `req` and `out` live for the call.
         let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut out) };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state,
@@ -405,10 +425,12 @@ fn idempotent_cancel_and_stale_generation_rejection_across_slot_reuse() {
         arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: Handler 3 takes 1 `Int` parameter (`target`).
+        let target = unsafe { *arguments };
         let req = EffectRequest {
             operation: EFFECT_REQUEST,
             handler: 2,
-            target: unsafe { *arguments },
+            target,
             arguments: std::ptr::null(),
             count: 0,
             context_count: 0,
@@ -419,7 +441,9 @@ fn idempotent_cancel_and_stale_generation_rejection_across_slot_reuse() {
             string_mask: 0,
         };
         let mut id = 0i64;
+        // SAFETY: `context` is valid with `effect_call` set; `req` and `id` live for the call.
         let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut id) };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe { (*context).output = ScalarOutput { state, reply: id } };
         status
     }
@@ -446,7 +470,9 @@ fn idempotent_cancel_and_stale_generation_rejection_across_slot_reuse() {
             string_mask: 0,
         };
         let mut me = 0i64;
+        // SAFETY: `context` is valid with `effect_call` set; `req` and `me` live for the call.
         let status = unsafe { ((*context).effect_call.unwrap())(context, &req, &mut me) };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe { (*context).output = ScalarOutput { state, reply: me } };
         status
     }
@@ -459,6 +485,7 @@ fn idempotent_cancel_and_stale_generation_rejection_across_slot_reuse() {
         _arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state: state + 1,

@@ -68,6 +68,7 @@ impl ScalarModule {
     /// Code must not depend on loading-thread TLS or mutable native globals,
     /// and the library must permit final unloading on any owner thread.
     pub unsafe fn load_trusted(directory: &Path) -> Result<Self, String> {
+        // SAFETY: Caller upholds `load_trusted`'s native-code and ABI contract.
         unsafe { Self::load(directory, None) }
     }
 
@@ -78,6 +79,7 @@ impl ScalarModule {
         directory: &Path,
         runtime: &ResourceAccount,
     ) -> Result<Self, String> {
+        // SAFETY: Caller upholds `load_accounted`'s native-code and artifact-immutability contract.
         unsafe { Self::load(directory, Some(runtime)) }
     }
 
@@ -85,6 +87,7 @@ impl ScalarModule {
     /// Every actor artifact in `directory/actors/<name>` must satisfy the same
     /// trusted native code and lifetime requirements as `load_trusted`.
     pub unsafe fn load_bundle_trusted(directory: &Path) -> Result<(Vec<Self>, usize), String> {
+        // SAFETY: Caller upholds `load_bundle_trusted`'s contract for every bundled actor.
         unsafe { Self::load_bundle(directory, None) }
     }
 
@@ -95,6 +98,7 @@ impl ScalarModule {
         directory: &Path,
         runtime: &ResourceAccount,
     ) -> Result<(Vec<Self>, usize), String> {
+        // SAFETY: Caller upholds `load_bundle_accounted`'s contract for every bundled actor.
         unsafe { Self::load_bundle(directory, Some(runtime)) }
     }
 
@@ -102,8 +106,9 @@ impl ScalarModule {
         directory: &Path,
         runtime: Option<&ResourceAccount>,
     ) -> Result<(Vec<Self>, usize), String> {
-        let (resolved, library, lease) = unsafe { Self::open_library(directory, runtime)? };
+        let (resolved, library, lease) = Self::open_library(directory, runtime)?;
         let bundle = BundleManifest::read(&resolved)?;
+        // SAFETY: Caller upholds the trusted native-code contract for `library` and `bundle`.
         unsafe { Self::resolve_bundle(bundle, library, lease) }
     }
 
@@ -119,6 +124,7 @@ impl ScalarModule {
         lease.reserve_library(object.len() as u64)?;
         let bundle = BundleManifest::decode(manifest)?;
         let library = Arc::new(LoadedCodeImage::load_bytes(object, Some(runtime))?);
+        // SAFETY: Caller guarantees `object` is trusted native code matching `manifest`.
         unsafe { Self::resolve_bundle(bundle, library, Some(Arc::new(lease))) }
     }
 
@@ -145,6 +151,7 @@ impl ScalarModule {
                 routes.http = http.take();
                 routes.rpc = rpc.take();
             }
+            // SAFETY: Caller guarantees `library` contains trusted entries matching `manifest`.
             let module = unsafe {
                 Self::resolve_symbols(
                     manifest,
@@ -160,13 +167,14 @@ impl ScalarModule {
     }
 
     unsafe fn load(directory: &Path, runtime: Option<&ResourceAccount>) -> Result<Self, String> {
-        let (resolved, library, lease) = unsafe { Self::open_library(directory, runtime)? };
+        let (resolved, library, lease) = Self::open_library(directory, runtime)?;
         let manifest = Manifest::read(&resolved)?;
         let routes = ActorRoutes::single(&manifest.process);
+        // SAFETY: Caller guarantees `library` contains trusted entries matching `manifest`.
         unsafe { Self::resolve_symbols(manifest, routes, library, lease, None) }
     }
 
-    unsafe fn open_library(
+    fn open_library(
         directory: &Path,
         runtime: Option<&ResourceAccount>,
     ) -> Result<OpenedLibrary, String> {
@@ -203,15 +211,15 @@ impl ScalarModule {
         lease: Option<Arc<ModuleLease>>,
         actor_index: Option<usize>,
     ) -> Result<Self, String> {
-        let init_sym = match actor_index {
-            Some(a) => bundle_initializer_symbol(a),
-            None => INITIALIZER_SYMBOL.to_string(),
-        };
-        let meta_sym = match actor_index {
-            Some(a) => bundle_direct_meta_symbol(a),
-            None => DIRECT_META_SYMBOL.to_string(),
+        let (init_sym, meta_sym) = match actor_index {
+            Some(a) => (bundle_initializer_symbol(a), bundle_direct_meta_symbol(a)),
+            None => (
+                INITIALIZER_SYMBOL.to_string(),
+                DIRECT_META_SYMBOL.to_string(),
+            ),
         };
         let init_ptr = required_entry_symbol(&image, &init_sym, "initializer")?;
+        // SAFETY: `init_ptr` is a validated RX symbol in `image` with the `ScalarEntry` ABI signature.
         let initializer: ScalarEntry = unsafe { std::mem::transmute(init_ptr) };
         let mut entries = Vec::new();
         entries
@@ -222,18 +230,20 @@ impl ScalarModule {
             .try_reserve_exact(manifest.handlers.len())
             .map_err(|error| error.to_string())?;
         for index in 0..manifest.handlers.len() {
-            let h_sym = match actor_index {
-                Some(a) => bundle_handler_symbol(a, index),
-                None => handler_symbol(index),
+            let (h_sym, d_sym) = match actor_index {
+                Some(a) => (
+                    bundle_handler_symbol(a, index),
+                    bundle_direct_handler_symbol(a, index),
+                ),
+                None => (handler_symbol(index), direct_handler_symbol(index)),
             };
             let h_ptr = required_entry_symbol(&image, &h_sym, "handler")?;
+            // SAFETY: `h_ptr` is a validated RX symbol in `image` with the `ScalarEntry` ABI signature.
             entries.push(unsafe { std::mem::transmute::<*const u8, ScalarEntry>(h_ptr) });
-            let d_sym = match actor_index {
-                Some(a) => bundle_direct_handler_symbol(a, index),
-                None => direct_handler_symbol(index),
-            };
-            let direct = optional_entry_symbol(&image, &d_sym)?
-                .map(|ptr| unsafe { std::mem::transmute::<*const u8, DirectScalarEntry>(ptr) });
+            let direct = optional_entry_symbol(&image, &d_sym)?.map(|ptr| {
+                // SAFETY: `ptr` is a validated RX symbol in `image` with the `DirectScalarEntry` signature.
+                unsafe { std::mem::transmute::<*const u8, DirectScalarEntry>(ptr) }
+            });
             direct_entries.push(direct);
         }
         let mut direct_meta = Vec::new();
@@ -263,10 +273,14 @@ impl ScalarModule {
                 direct_meta.push(if has_ref_boundary {
                     DirectHandlerMeta::default()
                 } else {
-                    DirectHandlerMeta {
-                        base_steps: unsafe { base_ptr.add(index * 2).read_unaligned() },
-                        flags: unsafe { base_ptr.add(index * 2 + 1).read_unaligned() },
-                    }
+                    // SAFETY: `available >= manifest.handlers.len() * 16` bounds `(index * 2 + 1) * 8 + 8`.
+                    let (base_steps, flags) = unsafe {
+                        (
+                            base_ptr.add(index * 2).read_unaligned(),
+                            base_ptr.add(index * 2 + 1).read_unaligned(),
+                        )
+                    };
+                    DirectHandlerMeta { base_steps, flags }
                 });
             }
         }
@@ -413,15 +427,12 @@ impl ScalarModule {
         )
     }
 
-    pub(crate) fn instantiate_owned_with_args(
+    fn validate_init_payload(
         &self,
-        pool: &crate::StackPool,
-        heap: Option<Box<crate::aot_heap::AotHeap>>,
         arguments: &[i64],
         lists: &crate::message_values::ListPayload,
         bytes: &crate::message_values::BytePayload,
-    ) -> Result<ScalarProcess, String> {
-        self.validate_pool(pool)?;
+    ) -> Result<bool, String> {
         crate::message_values::validate_message_payload_with_schemas(
             &self.inner.manifest.init_parameters,
             arguments,
@@ -434,14 +445,26 @@ impl ScalarModule {
             &self.inner.manifest.map_schemas,
         )
         .map_err(String::from)?;
-        let needs_heap = self.inner.manifest.uses_heap
+        Ok(self.inner.manifest.uses_heap
             || self.inner.manifest.state.is_reference()
             || self
                 .inner
                 .manifest
                 .init_parameters
                 .iter()
-                .any(|(_, ty)| ty.is_reference());
+                .any(|(_, ty)| ty.is_reference()))
+    }
+
+    pub(crate) fn instantiate_owned_with_args(
+        &self,
+        pool: &crate::StackPool,
+        heap: Option<Box<crate::aot_heap::AotHeap>>,
+        arguments: &[i64],
+        lists: &crate::message_values::ListPayload,
+        bytes: &crate::message_values::BytePayload,
+    ) -> Result<ScalarProcess, String> {
+        self.validate_pool(pool)?;
+        let needs_heap = self.validate_init_payload(arguments, lists, bytes)?;
         let heap = match heap {
             Some(heap) => Some(heap),
             None if needs_heap => {
@@ -455,12 +478,7 @@ impl ScalarModule {
                         "heap-using modules require a process-accounted stack pool or an \
                          explicitly configured accounted heap",
                     )?;
-                let shared_layouts = self.shared_aot_layouts()?;
-                Some(crate::aot_heap::AotHeap::new_with_shared_layouts(
-                    account,
-                    crate::DEFAULT_HEAP_RECORDS,
-                    &shared_layouts,
-                )?)
+                Some(self.allocate_heap(account, crate::DEFAULT_HEAP_RECORDS)?)
             }
             None => None,
         };
@@ -496,6 +514,15 @@ impl ScalarModule {
         Ok(Arc::clone(self.inner.aot_layouts.get().unwrap_or(&built)))
     }
 
+    fn allocate_heap(
+        &self,
+        account: &crate::ResourceAccount,
+        capacity: usize,
+    ) -> Result<Box<crate::aot_heap::AotHeap>, String> {
+        let shared_layouts = self.shared_aot_layouts()?;
+        crate::aot_heap::AotHeap::new_with_shared_layouts(account, capacity, &shared_layouts)
+    }
+
     pub fn instantiate_with_heap(
         &self,
         pool: &crate::StackPool,
@@ -506,9 +533,7 @@ impl ScalarModule {
         if !pool.is_for_process(account) {
             return Err("AOT heap requires a stack pool bound to the same process account".into());
         }
-        let shared_layouts = self.shared_aot_layouts()?;
-        let heap =
-            crate::aot_heap::AotHeap::new_with_shared_layouts(account, capacity, &shared_layouts)?;
+        let heap = self.allocate_heap(account, capacity)?;
         self.instantiate_owned(pool, Some(heap))
     }
 
@@ -521,36 +546,10 @@ impl ScalarModule {
         bytes: &crate::message_values::BytePayload,
     ) -> Result<crate::DetachedProcess, String> {
         self.validate_runtime(account)?;
-        crate::message_values::validate_message_payload_with_schemas(
-            &self.inner.manifest.init_parameters,
-            arguments,
-            false,
-            true,
-            lists,
-            bytes,
-            &self.inner.manifest.records,
-            &self.inner.manifest.list_schemas,
-            &self.inner.manifest.map_schemas,
-        )
-        .map_err(String::from)?;
-        let needs_heap = self.inner.manifest.uses_heap
-            || self.inner.manifest.state.is_reference()
-            || self
-                .inner
-                .manifest
-                .init_parameters
-                .iter()
-                .any(|(_, ty)| ty.is_reference());
+        let needs_heap = self.validate_init_payload(arguments, lists, bytes)?;
         let heap_records = heap_records.or(needs_heap.then_some(crate::DEFAULT_HEAP_RECORDS));
         let heap = heap_records
-            .map(|capacity| {
-                let shared_layouts = self.shared_aot_layouts()?;
-                crate::aot_heap::AotHeap::new_with_shared_layouts(
-                    account,
-                    capacity,
-                    &shared_layouts,
-                )
-            })
+            .map(|capacity| self.allocate_heap(account, capacity))
             .transpose()?;
         let (status, output, mut heap) =
             crate::execution::initialize_direct_with_args(self, heap, arguments, lists, bytes)?;

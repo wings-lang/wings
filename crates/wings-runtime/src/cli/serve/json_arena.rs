@@ -138,6 +138,7 @@ impl JsonScratch {
                 let key_str = if key_span.escaped {
                     &self.strings[key_span.start as usize..(key_span.start + key_span.len) as usize]
                 } else {
+                    // SAFETY: `key_span` was recorded from a `serde_json`-validated `&str` slice of `trimmed`.
                     unsafe {
                         std::str::from_utf8_unchecked(
                             &trimmed
@@ -184,11 +185,14 @@ impl JsonScratch {
     #[inline]
     fn record_borrowed_str(&mut self, s: &str, base: usize, end: usize) -> StrSpan {
         let ptr = s.as_ptr() as usize;
-        if ptr >= base && ptr + s.len() <= end {
+        if ptr >= base
+            && ptr.checked_add(s.len()).is_some_and(|s_end| s_end <= end)
+            && let (Ok(start), Ok(len)) = (u32::try_from(ptr - base), u32::try_from(s.len()))
+        {
             StrSpan {
                 escaped: false,
-                start: (ptr - base) as u32,
-                len: s.len() as u32,
+                start,
+                len,
             }
         } else {
             self.record_escaped_str(s)

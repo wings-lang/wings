@@ -81,6 +81,8 @@ pub(super) fn new_coroutine(
             Some(idx) => m.manifest().handlers[idx].parameters.as_slice(),
             None => m.manifest().init_parameters.as_slice(),
         });
+        // SAFETY: `context.heap_data` points to `heap` (if `Some`), and `owned_arguments`
+        // matches the handler or initializer parameter schema.
         let imported = unsafe {
             crate::aot_heap::import_arguments_typed(
                 &mut context,
@@ -93,17 +95,19 @@ pub(super) fn new_coroutine(
         drop(bytes);
         let status = match imported {
             Ok(()) => {
-                unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-                let s = unsafe {
-                    wings_abi::call_scalar_entry(
+                // SAFETY: `entry` is a trusted module entry point and `context` holds valid
+                // control, stack-limit, and `heap_data` pointers for the duration of the call.
+                unsafe {
+                    AotHeap::sync_to_context_ptr(&mut context);
+                    let s = wings_abi::call_scalar_entry(
                         entry,
                         state,
                         owned_arguments.as_mut_slice(),
                         &mut context,
-                    )
-                };
-                unsafe { AotHeap::sync_from_context_ptr(&mut context) };
-                s
+                    );
+                    AotHeap::sync_from_context_ptr(&mut context);
+                    s
+                }
             }
             Err(status) => status,
         };
@@ -125,6 +129,7 @@ pub(super) fn new_coroutine(
             };
             context.roots = &frame;
             let mut arguments = [output.reply];
+            // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame` on this stack.
             match unsafe { crate::aot_heap::export_lists(&mut context, &mut arguments, 1) } {
                 Ok(payload) => {
                     let copied = heap
@@ -171,6 +176,7 @@ pub(super) fn new_coroutine(
             };
             context.roots = &frame;
             let exported = if output_types[1].is_map() {
+                // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
                 unsafe {
                     crate::aot_heap::export_typed_map_root(
                         &mut context,
@@ -179,6 +185,7 @@ pub(super) fn new_coroutine(
                     )
                 }
             } else {
+                // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
                 unsafe {
                     crate::aot_heap::export_typed_list_root(
                         &mut context,
@@ -218,13 +225,16 @@ pub(super) fn new_coroutine(
             let exported = module
                 .as_ref()
                 .ok_or(wings_abi::STATUS_INVALID_ROOT)
-                .and_then(|module| unsafe {
-                    crate::aot_heap::export_record_reply(
-                        &mut context,
-                        output.reply,
-                        schema,
-                        module.shared_record_schemas(),
-                    )
+                .and_then(|module| {
+                    // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
+                    unsafe {
+                        crate::aot_heap::export_record_reply(
+                            &mut context,
+                            output.reply,
+                            schema,
+                            module.shared_record_schemas(),
+                        )
+                    }
                 });
             match exported {
                 Ok(value) => record = Some(value),
@@ -252,6 +262,7 @@ pub(super) fn new_coroutine(
                 output_types[1],
                 wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef
             );
+            // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
             match unsafe {
                 crate::aot_heap::export_buffers(
                     &mut context,

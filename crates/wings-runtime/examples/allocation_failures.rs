@@ -70,12 +70,16 @@ fn reject(size: usize) -> bool {
     true
 }
 
+// SAFETY: Delegates all allocations to `std::alloc::System` with identical
+// arguments or returns null on injected failure without touching existing
+// allocations, upholding the `GlobalAlloc` contract.
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         trace(layout.size());
         if reject(layout.size()) {
             return std::ptr::null_mut();
         }
+        // SAFETY: Caller upholds `GlobalAlloc::alloc` preconditions for `layout`.
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
             LIVE.fetch_add(layout.size() as isize, Ordering::SeqCst);
@@ -88,6 +92,7 @@ unsafe impl GlobalAlloc for Allocator {
         if reject(layout.size()) {
             return std::ptr::null_mut();
         }
+        // SAFETY: Caller upholds `GlobalAlloc::alloc_zeroed` preconditions for `layout`.
         let pointer = unsafe { System.alloc_zeroed(layout) };
         if !pointer.is_null() {
             LIVE.fetch_add(layout.size() as isize, Ordering::SeqCst);
@@ -100,6 +105,8 @@ unsafe impl GlobalAlloc for Allocator {
         if reject(size) {
             return std::ptr::null_mut();
         }
+        // SAFETY: Caller upholds `GlobalAlloc::realloc` preconditions for
+        // `pointer`, `layout`, and `size`.
         let resized = unsafe { System.realloc(pointer, layout, size) };
         if !resized.is_null() {
             LIVE.fetch_add(size as isize - layout.size() as isize, Ordering::SeqCst);
@@ -109,6 +116,8 @@ unsafe impl GlobalAlloc for Allocator {
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
         LIVE.fetch_sub(layout.size() as isize, Ordering::SeqCst);
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc` preconditions for
+        // `pointer` and `layout`, originally allocated by `System`.
         unsafe { System.dealloc(pointer, layout) };
     }
 }
@@ -131,8 +140,12 @@ fn disarm(expected: usize) {
 fn require_limits() {
     for (resource, maximum) in [(libc::RLIMIT_CPU, 20), (libc::RLIMIT_CORE, 0)] {
         let mut limits = std::mem::MaybeUninit::<libc::rlimit>::uninit();
-        assert_eq!(unsafe { libc::getrlimit(resource, limits.as_mut_ptr()) }, 0);
-        assert!(unsafe { limits.assume_init() }.rlim_cur <= maximum);
+        // SAFETY: `limits.as_mut_ptr()` points to aligned, writable `libc::rlimit` storage.
+        let status = unsafe { libc::getrlimit(resource, limits.as_mut_ptr()) };
+        assert_eq!(status, 0);
+        // SAFETY: `getrlimit` returned `0` above, initializing `limits`.
+        let limits = unsafe { limits.assume_init() };
+        assert!(limits.rlim_cur <= maximum);
     }
 }
 
@@ -677,6 +690,8 @@ fn module_loading(directory: &Path, accounts: [&ResourceAccount; 3]) -> ScalarMo
     let before = accounts.map(ResourceAccount::used);
     let live = LIVE.load(Ordering::SeqCst);
     arm(1, requested, 1);
+    // SAFETY: `directory` is the trusted `--trusted` CLI artifact and remains
+    // unmodified while `load_accounted` runs under injected allocation failure.
     let result = unsafe { ScalarModule::load_accounted(directory, accounts[0]) };
     disarm(1);
     let error = result
@@ -686,6 +701,8 @@ fn module_loading(directory: &Path, accounts: [&ResourceAccount; 3]) -> ScalarMo
     drop(error);
     assert_eq!(accounts.map(ResourceAccount::used), before);
     assert_eq!(LIVE.load(Ordering::SeqCst), live);
+    // SAFETY: `directory` is the trusted `--trusted` CLI artifact and remains
+    // unmodified while loaded into `accounts[0]`.
     unsafe { ScalarModule::load_accounted(directory, accounts[0]) }.unwrap()
 }
 
@@ -701,6 +718,8 @@ fn main() {
     let account_baselines = accounts.map(ResourceAccount::used);
     fixed_heap(accounts);
     let module = module_loading(Path::new(&arguments[1]), accounts);
+    // SAFETY: `arguments[3]` is the trusted `--maps` Wings artifact passed on
+    // the CLI and remains unchanged during validation and loading.
     let map_module =
         unsafe { ScalarModule::load_accounted(Path::new(&arguments[3]), accounts[0]) }.unwrap();
     let pool = StackPool::new_accounted(&tenant, 1, 1).unwrap();

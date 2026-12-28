@@ -8,10 +8,13 @@ fn byte_calls_keep_source_live_through_every_copy_checkpoint_and_validate_shape(
     let (runtime, mut heap) = fixture(4);
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, original) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [65536, 255, 0]) };
     assert_eq!(status, STATUS_OK);
     heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
         .unwrap();
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with `original` committed as a root.
     let (status, replaced) =
         unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 32768, 7]) };
     assert_eq!(status, STATUS_OK);
@@ -23,15 +26,19 @@ fn byte_calls_keep_source_live_through_every_copy_checkpoint_and_validate_shape(
         count: 1,
     };
     context.roots = &frame;
+    rebind_heap(&mut context, &mut heap);
     assert_eq!(
+        // SAFETY: `context` is freshly bound to `heap` with `replaced` rooted in `frame`.
         unsafe { bytes(&mut context, HEAP_BYTES_LEN, [replaced as i64, 0, 0]) },
         (STATUS_OK, 65536)
     );
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` with `replaced` rooted in `frame`.
         unsafe { bytes(&mut context, HEAP_BYTE_AT, [replaced as i64, 32768, 0]) },
         (STATUS_OK, 7)
     );
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` with `original` committed and `frame` live.
         unsafe { bytes(&mut context, HEAP_BYTE_AT, [original as i64, 32768, 0]) },
         (STATUS_OK, 255)
     );
@@ -47,6 +54,7 @@ fn byte_calls_keep_source_live_through_every_copy_checkpoint_and_validate_shape(
         (HEAP_REPLACE_BYTE, [original as i64, 0, 256]),
     ] {
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with live `frame`; invalid args fail validation.
             unsafe { bytes(&mut context, operation, arguments) },
             (STATUS_INVALID_BYTES, 79)
         );
@@ -61,7 +69,9 @@ fn byte_calls_keep_source_live_through_every_copy_checkpoint_and_validate_shape(
         .heap
         .allocate(heap.named_layout(0).unwrap(), &[RecordValue::Int(3)])
         .unwrap();
+    rebind_heap(&mut context, &mut heap);
     assert_eq!(
+        // SAFETY: `context` is freshly bound to `heap` with live `frame`; wrong tag fails validation.
         unsafe {
             bytes(
                 &mut context,
@@ -90,6 +100,7 @@ fn byte_builder_budget_and_cancellation_release_unpublished_data_at_every_chunk(
         let flag = std::sync::atomic::AtomicU32::new(0);
         let mut context = context(&mut heap, &flag);
         context.slow_path = Some(resume_one_step);
+        // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
         let (_, original) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [65536, 9, 0]) };
         heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
             .unwrap();
@@ -102,7 +113,9 @@ fn byte_builder_budget_and_cancellation_release_unpublished_data_at_every_chunk(
             } else {
                 [original as i64, 42, 7]
             };
+            rebind_heap(&mut context, &mut heap);
             assert_eq!(
+                // SAFETY: `context` is freshly bound to `heap` with `original` committed.
                 unsafe { bytes(&mut context, operation, arguments) },
                 (STATUS_BUDGET_EXHAUSTED, 79)
             );
@@ -111,7 +124,9 @@ fn byte_builder_budget_and_cancellation_release_unpublished_data_at_every_chunk(
         }
         flag.store(1, std::sync::atomic::Ordering::SeqCst);
         context.remaining_steps = 4096;
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with live `flag` and null roots.
             unsafe { bytes(&mut context, HEAP_FILL_BYTES, [65536, 1, 0]) },
             (STATUS_CANCELLED, 79)
         );
@@ -129,10 +144,13 @@ fn byte_i64_access_is_big_endian_signed_unaligned_immutable_and_rooted() {
             let (runtime, mut heap) = fixture(4);
             let flag = std::sync::atomic::AtomicU32::new(0);
             let mut context = context(&mut heap, &flag);
+            // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
             let (status, original) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [16, 0, 0]) };
             assert_eq!(status, STATUS_OK);
             heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
                 .unwrap();
+            rebind_heap(&mut context, &mut heap);
+            // SAFETY: `context` is freshly bound to `heap` with `original` committed.
             let (status, replacement) = unsafe {
                 bytes(
                     &mut context,
@@ -147,7 +165,9 @@ fn byte_i64_access_is_big_endian_signed_unaligned_immutable_and_rooted() {
             let mut expected = [0; 16];
             expected[offset as usize..offset as usize + 8].copy_from_slice(&value.to_be_bytes());
             assert_eq!(heap.heap.bytes(replacement_ref).unwrap(), expected);
+            rebind_heap(&mut context, &mut heap);
             assert_eq!(
+                // SAFETY: `context` is freshly bound to `heap` and `replacement` is a live buffer.
                 unsafe {
                     bytes(
                         &mut context,
@@ -159,6 +179,7 @@ fn byte_i64_access_is_big_endian_signed_unaligned_immutable_and_rooted() {
             );
             heap.commit_typed(wings_abi::ValueType::BytesRef, replacement as i64)
                 .unwrap();
+            // SAFETY: Null root pointer signals an empty shadow-frame chain.
             unsafe { heap.collect(std::ptr::null()) }.unwrap();
             assert_eq!(heap.stats().allocated, 1);
             assert_eq!(heap.heap.bytes(replacement_ref).unwrap(), expected);
@@ -175,6 +196,7 @@ fn byte_i64_range_rejections_do_not_allocate_or_change_output() {
         let (runtime, mut heap) = fixture(4);
         let flag = std::sync::atomic::AtomicU32::new(0);
         let mut context = context(&mut heap, &flag);
+        // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
         let (status, original) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [length, 255, 0]) };
         assert_eq!(status, STATUS_OK);
         heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
@@ -182,7 +204,9 @@ fn byte_i64_range_rejections_do_not_allocate_or_change_output() {
         let baseline = runtime.used();
         for offset in [i64::MIN, -1, length.saturating_sub(7), length, i64::MAX] {
             for operation in [HEAP_READ_I64_BE, HEAP_REPLACE_I64_BE] {
+                rebind_heap(&mut context, &mut heap);
                 assert_eq!(
+                    // SAFETY: `context` is freshly bound to `heap` with `original` committed.
                     unsafe { bytes(&mut context, operation, [original as i64, offset, i64::MIN]) },
                     (STATUS_INVALID_BYTES, 79)
                 );
@@ -203,17 +227,21 @@ fn zero_bytes_and_slot_gc_retry_keep_control_and_data_charges_separate() {
     let mut context = context(&mut heap, &flag);
     context.slow_path = Some(resume_one_step);
     let baseline = runtime.used();
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, empty) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [0, 0, 0]) };
     assert_eq!(status, STATUS_OK);
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` and `empty` is a live buffer handle.
         unsafe { bytes(&mut context, HEAP_BYTES_LEN, [empty as i64, 0, 0]) },
         (STATUS_OK, 0)
     );
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` and `empty` is a live buffer handle.
         unsafe { bytes(&mut context, HEAP_BYTE_AT, [empty as i64, 0, 0]) },
         (STATUS_INVALID_BYTES, 79)
     );
     assert_eq!(runtime.used(), baseline);
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, next) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [512, 9, 0]) };
     assert_eq!(status, STATUS_OK);
     assert_ne!(empty, next);
@@ -241,6 +269,7 @@ fn mismatched_spare_is_refunded_before_retry_without_collecting_live_bytes() {
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
     context.slow_path = Some(resume_one_step);
+    // SAFETY: `context` is bound to `heap` with live `flag` and `live` committed.
     let (status, result) = unsafe { bytes(&mut context, wings_abi::HEAP_FILL_BYTES, [256, 9, 0]) };
     assert_eq!(status, STATUS_OK);
     assert_eq!(heap.stats().collections, 0);
@@ -265,8 +294,10 @@ fn byte_quota_retry_reclaims_only_unreachable_data_and_rejects_live_overflow() {
             ..Resources::default()
         })
         .unwrap();
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, stale) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [512, 1, 0]) };
     assert_eq!(status, STATUS_OK);
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, current) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [512, 2, 0]) };
     assert_eq!(status, STATUS_OK);
     assert_ne!(stale, current);
@@ -275,7 +306,9 @@ fn byte_quota_retry_reclaims_only_unreachable_data_and_rejects_live_overflow() {
     heap.commit_typed(wings_abi::ValueType::BytesRef, current as i64)
         .unwrap();
     let full = runtime.used();
+    rebind_heap(&mut context, &mut heap);
     assert_eq!(
+        // SAFETY: `context` is freshly bound to `heap` with `current` committed.
         unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [current as i64, 0, 3]) },
         (STATUS_HEAP_EXHAUSTED, 79)
     );
@@ -309,6 +342,7 @@ fn pack_bytes_encodes_explicit_integer_widths_and_rejects_out_of_range_values() 
         count: 2,
     };
     context.roots = &frame;
+    rebind_heap(&mut context, &mut heap);
 
     let mut scratch = [0u64; 1 + 8 * 2];
     scratch[0] = 8;
@@ -327,6 +361,7 @@ fn pack_bytes_encodes_explicit_integer_widths_and_rejects_out_of_range_values() 
         scratch[1 + idx * 2 + 1] = *val;
     }
     let mut out = 0u64;
+    // SAFETY: `context` is freshly bound to `heap` with `frame` live; `scratch` holds 8 valid tag/value pairs.
     let status = unsafe {
         heap_call(
             &mut context,
@@ -344,6 +379,7 @@ fn pack_bytes_encodes_explicit_integer_widths_and_rejects_out_of_range_values() 
     assert_eq!(heap.heap.bytes(packed_ref).unwrap(), expected);
 
     let baseline = runtime.used();
+    rebind_heap(&mut context, &mut heap);
     for (tag, bad_val) in [
         (PACK_U8, (-1i64) as u64),
         (PACK_U8, 256),
@@ -356,6 +392,7 @@ fn pack_bytes_encodes_explicit_integer_widths_and_rejects_out_of_range_values() 
     ] {
         let bad_scratch = [1u64, tag, bad_val];
         let mut bad_out = 79u64;
+        // SAFETY: `context` is freshly bound to `heap`; `bad_scratch` has 1 pair and `bad_out` is writable.
         let st = unsafe {
             heap_call(
                 &mut context,
@@ -415,6 +452,8 @@ fn continuous_deframing_shares_views_keeps_quota_bounded_and_refunds_cleanly() {
             let cur_len = heap.heap.bytes(cur_ref).unwrap().len();
             assert_eq!(cur_len, (count - i) * frame_size);
 
+            rebind_heap(&mut context, &mut heap);
+            // SAFETY: `context` is freshly bound to `heap` with `cur` rooted in `frame`.
             let (st_body, body_val) = unsafe {
                 bytes(
                     &mut context,
@@ -429,6 +468,8 @@ fn continuous_deframing_shares_views_keeps_quota_bounded_and_refunds_cleanly() {
 
             let rem_len = cur_len - frame_size;
             let prev_ptr = heap.heap.bytes(cur_ref).unwrap().as_ptr();
+            rebind_heap(&mut context, &mut heap);
+            // SAFETY: `context` is freshly bound to `heap` with `cur` rooted in `frame`.
             let (st_rest, rest_val) = unsafe {
                 bytes(
                     &mut context,
@@ -440,7 +481,7 @@ fn continuous_deframing_shares_views_keeps_quota_bounded_and_refunds_cleanly() {
             let rest_ref = heap.heap.import_reference(rest_val).unwrap();
             let rest_slice = heap.heap.bytes(rest_ref).unwrap();
             assert_eq!(rest_slice.len(), rem_len);
-            let expected_view_ptr = unsafe { prev_ptr.add(frame_size) };
+            let expected_view_ptr = prev_ptr.wrapping_add(frame_size);
             if rest_slice.as_ptr() != expected_view_ptr {
                 copied_bytes += rem_len;
             }
@@ -470,6 +511,7 @@ fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() 
     static LAST_REMAINING: AtomicUsize = AtomicUsize::new(usize::MAX);
 
     unsafe extern "C" fn counting_resume(pointer: *mut ScalarContext) -> u32 {
+        // SAFETY: `runtime_checkpoint` invokes `slow_path` with a valid, exclusive `ScalarContext`.
         let ctx = unsafe { &mut *pointer };
         let n = RESUME_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
         let prev = LAST_REMAINING.swap(ctx.remaining_steps as usize, Ordering::SeqCst);
@@ -478,6 +520,7 @@ fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() 
             "remaining_steps must never reset or increase across resumes"
         );
         if n >= CANCEL_AFTER.load(Ordering::SeqCst) {
+            // SAFETY: Test binds `ctx.control` to a live stack-allocated `AtomicU32`.
             unsafe { &*ctx.control }.store(wings_abi::CONTROL_CANCELLED, Ordering::SeqCst);
             return STATUS_CANCELLED;
         }
@@ -490,6 +533,7 @@ fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() 
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
     context.slow_path = Some(counting_resume);
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, original) = unsafe { bytes(&mut context, HEAP_FILL_BYTES, [4096, 5, 0]) };
     assert_eq!(status, STATUS_OK);
     heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
@@ -501,6 +545,8 @@ fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() 
     LAST_REMAINING.store(usize::MAX, Ordering::SeqCst);
     context.remaining_steps = 1024;
     context.slice_remaining = 1;
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with `original` committed.
     let (status, replaced) =
         unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 2048, 99]) };
     assert_eq!(status, STATUS_OK);
@@ -512,14 +558,17 @@ fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() 
         "budget spent ({steps_spent}) must match chunk work ({resumes}) without redoing chunks"
     );
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` and `replaced` is a live buffer handle.
         unsafe { bytes(&mut context, HEAP_BYTE_AT, [replaced as i64, 2048, 0]) },
         (STATUS_OK, 99)
     );
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` and `original` is committed.
         unsafe { bytes(&mut context, HEAP_BYTE_AT, [original as i64, 2048, 0]) },
         (STATUS_OK, 5)
     );
     // Drop unpublished `replaced` via GC to return to baseline.
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
     assert_eq!(runtime.used(), baseline);
 
@@ -531,13 +580,17 @@ fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() 
         flag.store(0, Ordering::SeqCst);
         context.remaining_steps = budget;
         context.slice_remaining = 1;
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
-            unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 2048, 42],) },
+            // SAFETY: `context` is freshly bound to `heap` with `original` committed.
+            unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 2048, 42]) },
             (STATUS_BUDGET_EXHAUSTED, 79)
         );
         assert_eq!(runtime.used(), baseline);
         assert_eq!(heap.stats().allocated, 1);
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with `original` committed.
             unsafe { bytes(&mut context, HEAP_BYTE_AT, [original as i64, 2048, 0]) },
             (STATUS_OK, 5)
         );
@@ -551,15 +604,19 @@ fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() 
         flag.store(0, Ordering::SeqCst);
         context.remaining_steps = 1024;
         context.slice_remaining = 1;
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
-            unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 2048, 77],) },
+            // SAFETY: `context` is freshly bound to `heap` with `original` committed.
+            unsafe { bytes(&mut context, HEAP_REPLACE_BYTE, [original as i64, 2048, 77]) },
             (STATUS_CANCELLED, 79)
         );
         assert_eq!(RESUME_COUNT.load(Ordering::SeqCst), cancel_at);
         assert_eq!(runtime.used(), baseline);
         assert_eq!(heap.stats().allocated, 1);
         flag.store(0, Ordering::SeqCst);
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with `original` committed.
             unsafe { bytes(&mut context, HEAP_BYTE_AT, [original as i64, 2048, 0]) },
             (STATUS_OK, 5)
         );

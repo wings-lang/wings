@@ -13,6 +13,7 @@ fn string_literals_copy_static_data_in_chunks_with_gc_and_distinct_tags() {
         let mut context = context(&mut heap, &flag);
         let before = runtime.used();
         let arguments = [value.as_ptr() as usize as i64, value.len() as i64, 0];
+        // SAFETY: `context` is bound to `heap` with null roots; `value` bytes stay live for the call.
         let (status, reference) =
             unsafe { bytes(&mut context, wings_abi::HEAP_STRING_LITERAL, arguments) };
         assert_eq!(status, STATUS_OK);
@@ -22,9 +23,11 @@ fn string_literals_copy_static_data_in_chunks_with_gc_and_distinct_tags() {
         assert!(heap.heap.bytes(reference).is_err());
         heap.commit_typed(wings_abi::ValueType::StringRef, reference.encoded() as i64)
             .unwrap();
+        // SAFETY: Null root pointer signals an empty shadow-frame chain.
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
         assert_eq!(heap.heap.string_bytes(reference).unwrap(), value);
         heap.set_committed_ref(None);
+        // SAFETY: Null root pointer signals an empty shadow-frame chain.
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
         assert!(heap.heap.import_reference(reference.encoded()).is_err());
         assert_eq!(runtime.used(), before);
@@ -46,6 +49,7 @@ fn string_literal_invalid_input_budget_and_cancel_leave_output_and_charges_uncha
         let mut context = context(&mut heap, &flag);
         let before = runtime.used();
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with null roots; `value` bytes stay live for UTF-8 check.
             unsafe {
                 bytes(
                     &mut context,
@@ -65,6 +69,7 @@ fn string_literal_invalid_input_budget_and_cancel_leave_output_and_charges_uncha
     let before = runtime.used();
     for length in [-1, 65537, i64::MAX] {
         assert_eq!(
+            // SAFETY: `context` is bound to `heap`; out-of-range `length` is rejected before reading `value`.
             unsafe {
                 bytes(
                     &mut context,
@@ -76,12 +81,14 @@ fn string_literal_invalid_input_budget_and_cancel_leave_output_and_charges_uncha
         );
     }
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; null pointer is rejected before dereferencing.
         unsafe { bytes(&mut context, wings_abi::HEAP_STRING_LITERAL, [0, 0, 0]) },
         (wings_abi::STATUS_INVALID_STRING, 79)
     );
     for steps in [0, 1, 64, 128, 255, 256] {
         context.remaining_steps = steps;
         assert_eq!(
+            // SAFETY: `context` is bound to `heap`; `value` has 65536 readable bytes for the call.
             unsafe {
                 bytes(
                     &mut context,
@@ -96,6 +103,7 @@ fn string_literal_invalid_input_budget_and_cancel_leave_output_and_charges_uncha
     context.remaining_steps = 4096;
     flag.store(1, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; `value` has 65536 readable bytes for the call.
         unsafe {
             bytes(
                 &mut context,
@@ -131,6 +139,7 @@ fn string_literal_storage_admission_rolls_back_at_all_three_levels() {
             .unwrap();
         let before = levels.map(ResourceAccount::used);
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with null roots; static `b"hello"` has 5 bytes.
             unsafe {
                 bytes(
                     &mut context,
@@ -143,6 +152,7 @@ fn string_literal_storage_admission_rolls_back_at_all_three_levels() {
         assert_eq!(levels.map(ResourceAccount::used), before);
         drop(charge);
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with null roots; static `b"hello"` has 5 bytes.
             unsafe {
                 bytes(
                     &mut context,
@@ -175,6 +185,8 @@ fn string_values_validate_utf8_boundaries_and_copy_independent_storage() {
         heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
             .unwrap();
         let baseline = runtime.used();
+        rebind_heap(&mut context, &mut heap);
+        // SAFETY: `context` is freshly bound to `heap` with `original` committed.
         let (status, string) = unsafe {
             bytes(
                 &mut context,
@@ -194,13 +206,16 @@ fn string_values_validate_utf8_boundaries_and_copy_independent_storage() {
         );
         heap.commit_typed(wings_abi::ValueType::StringRef, string as i64)
             .unwrap();
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with `string` committed.
             unsafe { bytes(&mut context, HEAP_STRING_LEN, [string as i64, 0, 0]) },
             (
                 STATUS_OK,
                 std::str::from_utf8(&data).unwrap().chars().count() as u64
             )
         );
+        // SAFETY: `context` is bound to `heap` with `string` committed.
         let (status, copy) =
             unsafe { bytes(&mut context, HEAP_STRING_BYTES, [string as i64, 0, 0]) };
         assert_eq!(status, STATUS_OK);
@@ -238,7 +253,9 @@ fn string_values_reject_invalid_utf8_wrong_tags_and_stale_references() {
         heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
             .unwrap();
         let baseline = runtime.used();
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with `original` committed.
             unsafe {
                 bytes(
                     &mut context,
@@ -250,14 +267,18 @@ fn string_values_reject_invalid_utf8_wrong_tags_and_stale_references() {
         );
         for operation in [HEAP_STRING_BYTES, HEAP_STRING_LEN] {
             assert_eq!(
+                // SAFETY: `context` is bound to `heap` with `original` committed; wrong tag fails validation.
                 unsafe { bytes(&mut context, operation, [original as i64, 0, 0]) },
                 (STATUS_INVALID_ROOT, 79)
             );
         }
         assert_eq!(runtime.used(), baseline);
         heap.set_committed_ref(None);
+        // SAFETY: Null root pointer signals an empty shadow-frame chain.
         unsafe { heap.collect(std::ptr::null()) }.unwrap();
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with null roots; stale handle fails validation.
             unsafe {
                 bytes(
                     &mut context,
@@ -281,6 +302,8 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     let original = raw_bytes(&mut heap, &vec![b'a'; 32768]);
     heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
         .unwrap();
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with `original` committed.
     let (status, string) = unsafe {
         bytes(
             &mut context,
@@ -291,6 +314,8 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     assert_eq!(status, STATUS_OK);
     heap.commit_typed(wings_abi::ValueType::StringRef, string as i64)
         .unwrap();
+    rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is freshly bound to `heap` with `string` committed.
     let (status, doubled) = unsafe {
         bytes(
             &mut context,
@@ -307,11 +332,13 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     };
     context.roots = &frame;
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` with `doubled` rooted in `frame`.
         unsafe { bytes(&mut context, HEAP_STRING_LEN, [doubled as i64, 0, 0]) },
         (STATUS_OK, 65536)
     );
     let before = runtime.used();
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` with `string` and `doubled` rooted in `frame`.
         unsafe {
             bytes(
                 &mut context,
@@ -353,6 +380,8 @@ fn string_copy_budget_and_cancellation_release_unpublished_reservations() {
             let original = raw_bytes(&mut heap, &vec![b'a'; 65536]);
             heap.commit_typed(wings_abi::ValueType::BytesRef, original as i64)
                 .unwrap();
+            rebind_heap(&mut context, &mut heap);
+            // SAFETY: `context` is freshly bound to `heap` with `original` committed.
             let (status, string) = unsafe {
                 bytes(
                     &mut context,
@@ -375,6 +404,8 @@ fn string_copy_budget_and_cancellation_release_unpublished_reservations() {
             };
             let other = if operation == HEAP_CONCAT_STRINGS {
                 let empty = raw_bytes(&mut heap, &[]);
+                rebind_heap(&mut context, &mut heap);
+                // SAFETY: `context` is freshly bound to `heap` with `frame` live.
                 let (status, empty) =
                     unsafe { bytes(&mut context, HEAP_STRING_FROM_BYTES, [empty as i64, 0, 0]) };
                 assert_eq!(status, STATUS_OK);
@@ -388,13 +419,18 @@ fn string_copy_budget_and_cancellation_release_unpublished_reservations() {
             // incremental root array reach their steady-state capacities, then
             // collect the warm-up output. Measured usage must stay flat.
             context.remaining_steps = 4096;
+            rebind_heap(&mut context, &mut heap);
+            // SAFETY: `context` is freshly bound to `heap` with `source` rooted in `frame`.
             let (warm_status, _) =
                 unsafe { bytes(&mut context, operation, [source as i64, other as i64, 0]) };
             assert_eq!(warm_status, STATUS_OK);
+            // SAFETY: `context.roots` points to live stack `frame`.
             unsafe { heap.collect(context.roots) }.unwrap();
             let before = runtime.used();
             context.remaining_steps = steps;
+            rebind_heap(&mut context, &mut heap);
             assert_eq!(
+                // SAFETY: `context` is freshly bound to `heap` with live `frame` and `flag`.
                 unsafe { bytes(&mut context, operation, [source as i64, other as i64, 0]) },
                 (wings_abi::STATUS_BUDGET_EXHAUSTED, 79)
             );
@@ -402,6 +438,7 @@ fn string_copy_budget_and_cancellation_release_unpublished_reservations() {
             context.remaining_steps = 4096;
             flag.store(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(
+                // SAFETY: `context` is bound to `heap` with live `frame` and `flag`.
                 unsafe { bytes(&mut context, operation, [source as i64, other as i64, 0]) },
                 (wings_abi::STATUS_CANCELLED, 79)
             );
@@ -439,6 +476,7 @@ fn string_copy_admission_rejects_at_each_resource_level_without_leaking() {
             .unwrap();
         let before = levels.map(ResourceAccount::used);
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with `original` committed.
             unsafe {
                 bytes(
                     &mut context,
@@ -450,6 +488,7 @@ fn string_copy_admission_rejects_at_each_resource_level_without_leaking() {
         );
         assert_eq!(levels.map(ResourceAccount::used), before);
         drop(guard);
+        // SAFETY: `context` is bound to `heap` with `original` committed.
         let (status, _) = unsafe {
             bytes(
                 &mut context,
@@ -484,6 +523,7 @@ fn string_equality_compares_contents_without_allocating_and_survives_every_gc_ch
         context.slow_path = Some(resume_one_step);
         let mut sources = [0; 2];
         for (index, value) in [first, second].iter().enumerate() {
+            // SAFETY: `context` is bound to `heap` with null roots; `value` bytes stay live for the call.
             let (status, reference) = unsafe {
                 bytes(
                     &mut context,
@@ -503,9 +543,12 @@ fn string_equality_compares_contents_without_allocating_and_survives_every_gc_ch
         context.roots = &frame;
         context.slow_path = Some(collect_on_resume);
         // Warm up the incremental root array so byte equality measures leaks only.
+        // SAFETY: `context.roots` points to live stack `frame`.
         unsafe { heap.collect(context.roots) }.unwrap();
         let before = runtime.used();
+        rebind_heap(&mut context, &mut heap);
         assert_eq!(
+            // SAFETY: `context` is freshly bound to `heap` with both sources rooted in `frame`.
             unsafe {
                 bytes(
                     &mut context,
@@ -529,6 +572,7 @@ fn string_equality_checks_budget_cancel_invalid_types_and_stale_roots_without_ou
     let mut context = context(&mut heap, &flag);
     context.slow_path = Some(resume_one_step);
     let value = "a".repeat(65536);
+    // SAFETY: `context` is bound to `heap` with null roots; `value` bytes stay live for the call.
     let (status, source) = unsafe {
         bytes(
             &mut context,
@@ -537,6 +581,7 @@ fn string_equality_checks_budget_cancel_invalid_types_and_stale_roots_without_ou
         )
     };
     assert_eq!(status, STATUS_OK);
+    // SAFETY: `context` is bound to `heap` with null roots; `value` bytes stay live for the call.
     let (status, peer) = unsafe {
         bytes(
             &mut context,
@@ -549,6 +594,7 @@ fn string_equality_checks_budget_cancel_invalid_types_and_stale_roots_without_ou
     // Identical handle short-circuits in 1 step after the upfront checkpoint.
     context.remaining_steps = 1;
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` and `source` is a live string handle.
         unsafe {
             bytes(
                 &mut context,
@@ -561,6 +607,7 @@ fn string_equality_checks_budget_cancel_invalid_types_and_stale_roots_without_ou
     for steps in [0, 1, 128, 256] {
         context.remaining_steps = steps;
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` and both handles are live.
             unsafe {
                 bytes(
                     &mut context,
@@ -575,6 +622,7 @@ fn string_equality_checks_budget_cancel_invalid_types_and_stale_roots_without_ou
     context.remaining_steps = 4096;
     flag.store(1, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` with live `flag`.
         unsafe {
             bytes(
                 &mut context,
@@ -585,6 +633,7 @@ fn string_equality_checks_budget_cancel_invalid_types_and_stale_roots_without_ou
         (wings_abi::STATUS_CANCELLED, 79)
     );
     flag.store(0, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, wrong_type) =
         unsafe { bytes(&mut context, wings_abi::HEAP_FILL_BYTES, [0, 0, 0]) };
     assert_eq!(status, STATUS_OK);
@@ -594,12 +643,16 @@ fn string_equality_checks_budget_cancel_invalid_types_and_stale_roots_without_ou
         [0, source as i64, 0],
     ] {
         assert_eq!(
+            // SAFETY: `context` is bound to `heap`; mismatched or zero handles fail validation.
             unsafe { bytes(&mut context, wings_abi::HEAP_EQUAL_STRINGS, operands) },
             (STATUS_INVALID_ROOT, 79)
         );
     }
+    // SAFETY: Null root pointer signals an empty shadow-frame chain.
     unsafe { heap.collect(std::ptr::null()) }.unwrap();
+    rebind_heap(&mut context, &mut heap);
     assert_eq!(
+        // SAFETY: `context` is freshly bound to `heap` with null roots; stale handle fails validation.
         unsafe {
             bytes(
                 &mut context,

@@ -40,6 +40,7 @@ impl SharedDeadlineTimer {
         workers: usize,
         stack_check: impl FnOnce(usize) -> Result<usize, &'static str> + Send + 'static,
     ) -> Result<Self, String> {
+        // SAFETY: Querying `_SC_PAGESIZE` has no pointer arguments or preconditions.
         let page_bytes = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
             .map_err(|_| "failed to query timer OS page size")?;
         if !page_bytes.is_power_of_two() {
@@ -371,6 +372,7 @@ mod tests {
     use super::*;
 
     fn timer_bytes(stack: usize) -> u64 {
+        // SAFETY: Querying `_SC_PAGESIZE` has no pointer arguments or preconditions.
         let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
         (TIMER_CONTROL_BYTES + size_of::<SharedWorkerSlot>() + 2 * page + stack) as u64
     }

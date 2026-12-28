@@ -350,6 +350,7 @@ pub(crate) unsafe extern "C" fn heap_call(
     unsafe { AotHeap::sync_from_context_ptr(context) };
     // SAFETY: `heap_data` was verified non-null; `HeapContext` confines raw access.
     let status = match unsafe { HeapContext::new(context) } {
+        // SAFETY: `heap_call` checked `output` is non-null and forwards `operation`'s ABI contract.
         Ok(mut ctx) => unsafe { heap_call_inner(&mut ctx, operation, argument, output) },
         Err(status) => status,
     };
@@ -415,7 +416,10 @@ unsafe fn heap_call_inner(
         };
         if inplace && base_op == wings_abi::HEAP_CONCAT_STRINGS {
             match super::format::try_concat_in_place(ctx, arguments) {
-                Ok(Some(value)) => return unsafe { write_result(output, Ok(value)) },
+                Ok(Some(value)) => {
+                    // SAFETY: `output` is non-null and writable.
+                    return unsafe { write_result(output, Ok(value)) };
+                }
                 Ok(None) => {}
                 Err(status) => return status,
             }

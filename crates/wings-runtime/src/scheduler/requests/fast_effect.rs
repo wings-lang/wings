@@ -1,27 +1,79 @@
+use std::mem::MaybeUninit;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
+
+use wings_abi::{
+    EFFECT_CANCEL_REQUEST, EFFECT_REQUEST, EFFECT_REQUEST_ACTOR, EFFECT_SEND_ACTOR, EffectRequest,
+    STATUS_CANCELLED, STATUS_INVALID_CONTROL, STATUS_OK, STATUS_REQUEST_REJECTED,
+    STATUS_SEND_REJECTED, SUBMIT_REJECT_LOCAL_QUOTA, SUBMIT_REJECT_OTHER,
+    SUBMIT_REJECT_TARGET_DEAD, ScalarContext, ValueType,
+};
 
 use super::super::*;
 use super::FastRequestParams;
 use super::thread_request_hint;
 
+fn payload_valid(
+    module: &ScalarModule,
+    params: &[(String, ValueType)],
+    args: &[i64],
+    lists: &ListPayload,
+    bytes: &BytePayload,
+) -> bool {
+    let m = module.manifest();
+    crate::message_values::validate_message_payload_with_schemas(
+        params,
+        args,
+        false,
+        true,
+        lists,
+        bytes,
+        &m.records,
+        &m.list_schemas,
+        &m.map_schemas,
+    )
+    .is_ok()
+}
+
 impl EffectSendTarget {
+    fn reject_inline(
+        &self,
+        is_try: bool,
+        output: &mut MaybeUninit<i64>,
+        code: i64,
+        non_try_status: u32,
+    ) -> u32 {
+        if self.shared.run_queues.closed.load(Ordering::Acquire) || self.mailbox.is_retired() {
+            STATUS_CANCELLED
+        } else if is_try {
+            output.write(code);
+            STATUS_OK
+        } else {
+            non_try_status
+        }
+    }
+
+    /// # Safety
+    /// `context` must point to the running actor's live `AotHeap` and `request`
+    /// must carry valid ABI effect payload descriptors for `context`.
     pub(in crate::scheduler) unsafe fn try_actor_or_request_effect(
         &self,
-        context: &mut wings_abi::ScalarContext,
-        request: &wings_abi::EffectRequest,
-        output: *mut i64,
+        context: &mut ScalarContext,
+        request: &EffectRequest,
+        output: &mut MaybeUninit<i64>,
         budget: u64,
     ) -> Option<u32> {
         let base_op = wings_abi::effect_base_op(request.operation);
         match base_op {
-            wings_abi::EFFECT_SEND_ACTOR => {
+            EFFECT_SEND_ACTOR => {
+                // SAFETY: Caller upheld the `context`/`request` ABI validity contract.
                 Some(unsafe { self.execute_send_actor_inline(context, request, output, budget) })
             }
-            wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_REQUEST_ACTOR => {
+            EFFECT_REQUEST | EFFECT_REQUEST_ACTOR => {
+                // SAFETY: Caller upheld the `context`/`request` ABI validity contract.
                 Some(unsafe { self.execute_request_inline(context, request, output, budget) })
             }
-            wings_abi::EFFECT_CANCEL_REQUEST if !wings_abi::effect_is_try(request.operation) => {
+            EFFECT_CANCEL_REQUEST if !wings_abi::effect_is_try(request.operation) => {
                 Some(self.execute_cancel_inline(request, output))
             }
             _ => None,
@@ -30,122 +82,85 @@ impl EffectSendTarget {
 
     unsafe fn execute_send_actor_inline(
         &self,
-        context: &mut wings_abi::ScalarContext,
-        request: &wings_abi::EffectRequest,
-        output: *mut i64,
+        context: &mut ScalarContext,
+        request: &EffectRequest,
+        output: &mut MaybeUninit<i64>,
         budget: u64,
     ) -> u32 {
         let is_try = wings_abi::effect_is_try(request.operation);
-        let reject = |code: i64| {
-            if self.shared.run_queues.closed.load(Ordering::Acquire) || self.mailbox.is_retired() {
-                wings_abi::STATUS_CANCELLED
-            } else if is_try {
-                unsafe { output.write(code) };
-                wings_abi::STATUS_OK
-            } else {
-                wings_abi::STATUS_SEND_REJECTED
-            }
+        let reject = |out: &mut MaybeUninit<i64>, code: i64| {
+            self.reject_inline(is_try, out, code, STATUS_SEND_REJECTED)
         };
         if self.mailbox.is_retired()
             || self.mailbox.is_stopping()
             || self.shared.run_queues.closed.load(Ordering::Acquire)
         {
-            return reject(wings_abi::SUBMIT_REJECT_OTHER);
+            return reject(output, SUBMIT_REJECT_OTHER);
         }
         let (actor_idx, h_idx) = wings_abi::decode_actor_handler(request.handler as usize);
         let Some(reg_mod) = self.shared.registered_module(actor_idx) else {
-            return reject(wings_abi::SUBMIT_REJECT_OTHER);
+            return reject(output, SUBMIT_REJECT_OTHER);
         };
         let Some((slot, generation)) =
             wings_abi::decode_capability(self.shared.identity, request.target)
         else {
-            return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
+            return reject(output, SUBMIT_REJECT_TARGET_DEAD);
         };
         let mut to_enqueue = None;
         let outcome = self.shared.fast_slots.get(slot).and_then(|entry| {
             entry.with_mailbox(generation, self.shared.fast_slot_contention(), |target| {
-                unsafe { crate::aot_heap::AotHeap::sync_from_context_ptr(context) };
-                let payload_res =
-                    unsafe { crate::execution::copy_effect_payload(context, request) };
-                unsafe { crate::aot_heap::AotHeap::sync_to_context_ptr(context) };
-                let (arguments, lists, mut bytes, _) = match payload_res {
+                // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
+                let payload_res = unsafe {
+                    crate::aot_heap::AotHeap::sync_from_context_ptr(context);
+                    let res = crate::execution::copy_effect_payload(context, request);
+                    crate::aot_heap::AotHeap::sync_to_context_ptr(context);
+                    res
+                };
+                let (arguments, lists, bytes, _) = match payload_res {
                     Ok(p) => p,
                     Err(status) => return status,
                 };
                 let Ok(handler) = reg_mod.handler_by_index(h_idx) else {
-                    return reject(wings_abi::SUBMIT_REJECT_OTHER);
+                    return reject(output, SUBMIT_REJECT_OTHER);
                 };
                 let schema = handler.schema();
                 if target.is_stopping() || target.is_retired() {
-                    return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
+                    return reject(output, SUBMIT_REJECT_TARGET_DEAD);
                 }
                 if handler.fast_meta().is_system()
                     || schema.reply.is_some()
-                    || crate::message_values::validate_message_payload_with_schemas(
+                    || !payload_valid(
+                        &reg_mod,
                         &schema.parameters,
                         arguments.as_slice(),
-                        false,
-                        true,
                         &lists,
                         &bytes,
-                        &reg_mod.manifest().records,
-                        &reg_mod.manifest().list_schemas,
-                        &reg_mod.manifest().map_schemas,
                     )
-                    .is_err()
                     || !Arc::ptr_eq(&target.inner.module.inner, &reg_mod.inner)
                 {
-                    return reject(wings_abi::SUBMIT_REJECT_OTHER);
+                    return reject(output, SUBMIT_REJECT_OTHER);
                 }
-                let Ok(charge_bytes) = bytes.admit_into_envelope(
-                    &target.inner.account,
-                    std::mem::size_of::<Envelope>() as u64
-                        + MessageArguments::overflow_bytes(arguments.as_slice().len())
-                        + lists.overflow_bytes(),
-                ) else {
-                    return reject(wings_abi::SUBMIT_REJECT_TARGET_FULL);
-                };
-                let fast_eligible = envelope_fast_eligible(&handler, &lists, &bytes);
-                let Ok(message) = Envelope::from_parts(
-                    handler.index as u16,
-                    fast_eligible,
+                match self.shared.admit_and_push_fast(
+                    target,
+                    &handler,
                     arguments.as_slice(),
+                    lists,
+                    bytes,
                     budget,
-                    box_envelope_payload(lists, bytes),
                     Reply::NONE,
-                    charge_bytes,
-                    true,
-                    false,
-                ) else {
-                    target
-                        .inner
-                        .account
-                        .release_envelope_raw(u64::from(charge_bytes), 1, false);
-                    return reject(wings_abi::SUBMIT_REJECT_TARGET_FULL);
-                };
-                match target.try_push_fast(&self.shared.run_queues.closed, message) {
-                    Ok(already_active) => {
-                        if !already_active {
-                            to_enqueue = Some(target.clone());
-                        }
-                        unsafe { output.write(0) };
-                        wings_abi::STATUS_OK
+                ) {
+                    Ok(enqueue) => {
+                        to_enqueue = enqueue;
+                        output.write(0);
+                        STATUS_OK
                     }
-                    Err(FastPushError::ResourceExhausted) => {
-                        reject(wings_abi::SUBMIT_REJECT_TARGET_FULL)
-                    }
-                    Err(FastPushError::ClosedOrStopped) => {
-                        if self.shared.run_queues.closed.load(Ordering::Acquire) {
-                            wings_abi::STATUS_CANCELLED
-                        } else {
-                            reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD)
-                        }
-                    }
+                    Err(None) => STATUS_CANCELLED,
+                    Err(Some(code)) => reject(output, code),
                 }
             })
         });
         let Some(status) = outcome else {
-            return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
+            return reject(output, SUBMIT_REJECT_TARGET_DEAD);
         };
         if let Some(target) = to_enqueue {
             self.shared
@@ -157,37 +172,35 @@ impl EffectSendTarget {
 
     unsafe fn execute_request_inline(
         &self,
-        context: &mut wings_abi::ScalarContext,
-        request: &wings_abi::EffectRequest,
-        output: *mut i64,
+        context: &mut ScalarContext,
+        request: &EffectRequest,
+        output: &mut MaybeUninit<i64>,
         budget: u64,
     ) -> u32 {
         let is_try = wings_abi::effect_is_try(request.operation);
-        let reject = || {
-            if self.shared.run_queues.closed.load(Ordering::Acquire) || self.mailbox.is_retired() {
-                wings_abi::STATUS_CANCELLED
-            } else if is_try {
-                unsafe { output.write(wings_abi::SUBMIT_REJECT_OTHER) };
-                wings_abi::STATUS_OK
-            } else {
-                wings_abi::STATUS_REQUEST_REJECTED
-            }
-        };
         if self.mailbox.is_retired()
             || self.mailbox.is_stopping()
             || self.shared.run_queues.closed.load(Ordering::Acquire)
         {
-            return reject();
+            return self.reject_inline(
+                is_try,
+                output,
+                SUBMIT_REJECT_OTHER,
+                STATUS_REQUEST_REJECTED,
+            );
         }
-        unsafe { crate::aot_heap::AotHeap::sync_from_context_ptr(context) };
-        let payload_res = unsafe { crate::execution::copy_effect_payload(context, request) };
-        unsafe { crate::aot_heap::AotHeap::sync_to_context_ptr(context) };
+        // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
+        let payload_res = unsafe {
+            crate::aot_heap::AotHeap::sync_from_context_ptr(context);
+            let res = crate::execution::copy_effect_payload(context, request);
+            crate::aot_heap::AotHeap::sync_to_context_ptr(context);
+            res
+        };
         let (arguments, lists, bytes, completion_ctx) = match payload_res {
             Ok(p) => p,
             Err(status) => return status,
         };
-        let is_cross =
-            wings_abi::effect_base_op(request.operation) == wings_abi::EFFECT_REQUEST_ACTOR;
+        let is_cross = wings_abi::effect_base_op(request.operation) == EFFECT_REQUEST_ACTOR;
         let (status, cap) = self.shared.execute_request_fast(
             Some(self.worker_index),
             self.mailbox.inner.pid(),
@@ -206,48 +219,58 @@ impl EffectSendTarget {
                 budget,
             },
         );
-        if status == wings_abi::STATUS_OK {
-            unsafe { output.write(cap) };
+        if status == STATUS_OK {
+            output.write(cap);
         }
         status
     }
 
-    fn execute_cancel_inline(&self, request: &wings_abi::EffectRequest, output: *mut i64) -> u32 {
+    fn execute_cancel_inline(&self, request: &EffectRequest, output: &mut MaybeUninit<i64>) -> u32 {
         if request.count != 0
             || request.list_mask != 0
             || request.bytes_mask != 0
             || request.string_mask != 0
         {
-            return wings_abi::STATUS_INVALID_CONTROL;
+            return STATUS_INVALID_CONTROL;
         }
         if self.mailbox.is_retired() || self.shared.run_queues.closed.load(Ordering::Acquire) {
-            return wings_abi::STATUS_CANCELLED;
+            return STATUS_CANCELLED;
         }
         if self.mailbox.is_stopping() {
-            return wings_abi::STATUS_REQUEST_REJECTED;
+            return STATUS_REQUEST_REJECTED;
         }
-        match self
-            .shared
-            .requests
-            .cancel_for_fast_delivery(self.mailbox.inner.pid(), request.target)
-        {
+        let status = self.shared.execute_cancel_fast(
+            Some(self.worker_index),
+            self.mailbox.inner.pid(),
+            request.target,
+        );
+        if status == STATUS_OK {
+            output.write(0);
+        }
+        status
+    }
+}
+
+impl Shared {
+    fn execute_cancel_fast(
+        &self,
+        worker_index: Option<usize>,
+        pid: SchedulerPid,
+        target_cap: i64,
+    ) -> u32 {
+        match self.requests.cancel_for_fast_delivery(pid, target_cap) {
             Ok((maybe_item, deadline_changed)) => {
                 if let Some(item) = maybe_item {
-                    self.shared
-                        .deliver_ready_completion(Some(self.worker_index), item);
+                    self.deliver_ready_completion(worker_index, item);
                 }
                 if deadline_changed {
-                    self.shared.publish_next_deadline();
+                    self.publish_next_deadline();
                 }
-                unsafe { output.write(0) };
                 wings_abi::STATUS_OK
             }
             Err(_) => wings_abi::STATUS_REQUEST_REJECTED,
         }
     }
-}
-
-impl Shared {
     pub(in crate::scheduler) fn execute_request_fast(
         &self,
         worker_index: Option<usize>,
@@ -332,20 +355,15 @@ impl Shared {
         };
         if !valid_cb
             || !valid_ctx
-            || crate::message_values::validate_message_payload_with_schemas(
+            || !payload_valid(
+                &target_module,
                 &schema.parameters,
                 arguments.as_slice(),
-                false,
-                true,
                 &lists,
                 &bytes,
-                &target_module.manifest().records,
-                &target_module.manifest().list_schemas,
-                &target_module.manifest().map_schemas,
             )
-            .is_err()
         {
-            return reject(wings_abi::SUBMIT_REJECT_OTHER);
+            return reject(SUBMIT_REJECT_OTHER);
         }
         let Some(deadline) = self
             .clock
@@ -374,7 +392,7 @@ impl Shared {
             wings_abi::encode_request_capability(self.identity, req_index as u32, req_gen)
         else {
             self.requests.abort_claim(req_index);
-            return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
+            return reject(SUBMIT_REJECT_LOCAL_QUOTA);
         };
         let owner_account = &owner_mb.inner.account;
         let Ok(request_charge) = owner_account.reserve(Resources {
@@ -385,10 +403,12 @@ impl Shared {
             return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
         let list_overflow = match callback.schema().completion_reply() {
-            Some(wings_abi::ValueType::ListRef)
-            | Some(wings_abi::ValueType::TypedListRef(_))
-            | Some(wings_abi::ValueType::MapRef(_))
-            | Some(wings_abi::ValueType::RecordRef(_)) => ListPayload::max_overflow_bytes(),
+            Some(
+                ValueType::ListRef
+                | ValueType::TypedListRef(_)
+                | ValueType::MapRef(_)
+                | ValueType::RecordRef(_),
+            ) => ListPayload::max_overflow_bytes(),
             _ => 0,
         };
         let Ok(completion_charge) = owner_account.reserve(Resources {
@@ -442,55 +462,25 @@ impl Shared {
                 {
                     return Err(reject(wings_abi::SUBMIT_REJECT_OTHER));
                 }
-                let local_lists = std::mem::take(&mut lists);
-                let mut local_bytes = std::mem::take(&mut bytes);
-                let Ok(charge_bytes) = local_bytes.admit_into_envelope(
-                    &target_mb.inner.account,
-                    std::mem::size_of::<Envelope>() as u64
-                        + MessageArguments::overflow_bytes(arguments.as_slice().len())
-                        + local_lists.overflow_bytes(),
-                ) else {
-                    return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL));
-                };
-                let fast_eligible = envelope_fast_eligible(&handler, &local_lists, &local_bytes);
                 let key = RequestKey {
                     slot: req_index as u32,
                     generation: req_gen,
                 };
-                let Ok(message) = Envelope::from_parts(
-                    handler.index as u16,
-                    fast_eligible,
+                match self.admit_and_push_fast(
+                    target_mb,
+                    &handler,
                     arguments.as_slice(),
+                    std::mem::take(&mut lists),
+                    std::mem::take(&mut bytes),
                     budget,
-                    box_envelope_payload(local_lists, local_bytes),
                     Reply::language(key),
-                    charge_bytes,
-                    true,
-                    false,
-                ) else {
-                    target_mb
-                        .inner
-                        .account
-                        .release_envelope_raw(u64::from(charge_bytes), 1, false);
-                    return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL));
-                };
-                match target_mb.try_push_fast(&self.run_queues.closed, message) {
-                    Ok(already_active) => {
-                        if !already_active {
-                            to_enqueue = Some(target_mb.clone());
-                        }
+                ) {
+                    Ok(enqueue) => {
+                        to_enqueue = enqueue;
                         Ok(())
                     }
-                    Err(FastPushError::ResourceExhausted) => {
-                        Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL))
-                    }
-                    Err(FastPushError::ClosedOrStopped) => {
-                        if self.run_queues.closed.load(Ordering::Acquire) {
-                            Err((wings_abi::STATUS_CANCELLED, 0))
-                        } else {
-                            Err(reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD))
-                        }
-                    }
+                    Err(None) => Err((wings_abi::STATUS_CANCELLED, 0)),
+                    Err(Some(code)) => Err(reject(code)),
                 }
             },
         );
@@ -553,17 +543,13 @@ impl Shared {
                     .flatten()
             })?;
             let eff = effect.take().expect("process effect");
-            return Some(self.execute_request_fast(
-                None,
-                pid,
-                &owner_mb,
-                FastRequestParams::from_process_effect(
-                    eff,
-                    base_op == wings_abi::EFFECT_REQUEST_ACTOR,
-                    is_try,
-                    budget,
-                ),
-            ));
+            let params = FastRequestParams::from_process_effect(
+                eff,
+                base_op == wings_abi::EFFECT_REQUEST_ACTOR,
+                is_try,
+                budget,
+            );
+            return Some(self.execute_request_fast(None, pid, &owner_mb, params));
         }
         if op == wings_abi::EFFECT_CANCEL_REQUEST {
             let eff_ref = effect.as_ref().expect("process effect");
@@ -578,20 +564,7 @@ impl Shared {
             if live == Some(true) {
                 let target_cap = eff_ref.target;
                 let _ = effect.take();
-                return Some(
-                    match self.requests.cancel_for_fast_delivery(pid, target_cap) {
-                        Ok((maybe_item, deadline_changed)) => {
-                            if let Some(item) = maybe_item {
-                                self.deliver_ready_completion(None, item);
-                            }
-                            if deadline_changed {
-                                self.publish_next_deadline();
-                            }
-                            (wings_abi::STATUS_OK, 0)
-                        }
-                        Err(_) => (wings_abi::STATUS_REQUEST_REJECTED, 0),
-                    },
-                );
+                return Some((self.execute_cancel_fast(None, pid, target_cap), 0));
             }
         }
         None

@@ -212,9 +212,11 @@ fn tcp_listen_subscribe_exceeds_request_table_capacity_without_pinning_slots() {
     static LAST_REPLY: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
 
     unsafe fn read_bytes_arg(context: *mut wings_abi::ScalarContext, raw: i64) -> Option<Vec<u8>> {
+        // SAFETY: Caller passes the runtime's valid `ScalarContext` for this invocation.
         let call = unsafe { (*context).heap_call }?;
         let len_args = [raw, 0, 0];
         let mut len: u64 = 0;
+        // SAFETY: `context` is valid, `len_args` is a stack `[i64; 3]`, and `len` is writable.
         let status = unsafe {
             call(
                 context,
@@ -230,6 +232,7 @@ fn tcp_listen_subscribe_exceeds_request_table_capacity_without_pinning_slots() {
         for idx in 0..len {
             let args = [raw, idx as i64, 0];
             let mut byte: u64 = 0;
+            // SAFETY: `context` is valid, `args` is a stack `[i64; 3]`, and `byte` is writable.
             let status = unsafe {
                 call(
                     context,
@@ -254,6 +257,7 @@ fn tcp_listen_subscribe_exceeds_request_table_capacity_without_pinning_slots() {
         _arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: `context` is the runtime's valid `ScalarContext` and `a2` is the `BytesRef` arg.
         let bytes = unsafe { read_bytes_arg(context, a2) };
         *LAST_REPLY.lock().unwrap() = bytes;
         STATUS_OK
@@ -267,7 +271,9 @@ fn tcp_listen_subscribe_exceeds_request_table_capacity_without_pinning_slots() {
         _arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
-        if let Some(frame) = unsafe { read_bytes_arg(context, a0) } {
+        // SAFETY: `context` is the runtime's valid `ScalarContext` and `a0` is the `BytesRef` frame.
+        let frame = unsafe { read_bytes_arg(context, a0) };
+        if let Some(frame) = frame {
             if frame.first() == Some(&1) {
                 SUB_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
             } else if frame.first() == Some(&0) {
@@ -460,9 +466,11 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         // a0 = mode (0=fast ok, 1=timeout, 2=wait+cancel), a1 = conn_ctx, a2 = timeout_ms
+        // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
         let Some(heap_call) = (unsafe { (*context).heap_call }) else {
             return STATUS_INVALID_CONTROL;
         };
+        // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
         let Some(effect_call) = (unsafe { (*context).effect_call }) else {
             return STATUS_INVALID_CONTROL;
         };
@@ -473,6 +481,7 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
             0,
         ];
         let mut cap_ref = 0u64;
+        // SAFETY: `context` is valid, `cap_scratch` points to static UTF-8 bytes, and `cap_ref` is writable.
         let status = unsafe {
             heap_call(
                 context,
@@ -491,6 +500,7 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
         };
         let body_scratch = [body.as_ptr() as usize as i64, body.len() as i64, 0];
         let mut body_ref = 0u64;
+        // SAFETY: `context` is valid, `body_scratch` points to static bytes, and `body_ref` is writable.
         let status = unsafe {
             heap_call(
                 context,
@@ -517,6 +527,7 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
             string_mask: 0b01,
         };
         let mut req_id = 0i64;
+        // SAFETY: `context` is valid and unaliased; `all_args`, `req`, and `req_id` live for the call.
         let status = unsafe { effect_call(context, &req, &mut req_id) };
         if status != STATUS_OK {
             return status;
@@ -537,11 +548,13 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
                 string_mask: 0,
             };
             let mut dummy = 0i64;
+            // SAFETY: `context` is valid and unaliased; `cancel_req` and `dummy` live for the call.
             let cancel_status = unsafe { effect_call(context, &cancel_req, &mut dummy) };
             if cancel_status != STATUS_OK {
                 return cancel_status;
             }
         }
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput { state, reply: 0 };
         }
@@ -556,10 +569,12 @@ fn async_hostcall_context_delivers_on_ok_timeout_and_cancel_race_once() {
         arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: `"IoDoneCtx"` has 4 parameters `(id, status, value, conn)`, so index 3 is in bounds.
         let conn_ctx = unsafe { *arguments.add(3) };
         LAST_STATUS.store(a1, Ordering::Release);
         LAST_CONN_CTX.store(conn_ctx, Ordering::Release);
         CALLBACK_COUNT.fetch_add(1, Ordering::AcqRel);
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput { state, reply: 0 };
         }

@@ -10,12 +10,28 @@ use wings_runtime::ScalarModule;
 fn stack_pointer() -> usize {
     let address: usize;
     #[cfg(target_arch = "aarch64")]
-    unsafe {
-        std::arch::asm!("mov {}, sp", out(reg) address, options(nomem, nostack, preserves_flags));
+    {
+        // SAFETY: Reading `sp` into a register accesses no memory, leaves the
+        // stack untouched, and preserves condition flags.
+        unsafe {
+            std::arch::asm!(
+                "mov {}, sp",
+                out(reg) address,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
     }
     #[cfg(target_arch = "x86_64")]
-    unsafe {
-        std::arch::asm!("mov {}, rsp", out(reg) address, options(nomem, nostack, preserves_flags));
+    {
+        // SAFETY: Reading `rsp` into a register accesses no memory, leaves the
+        // stack untouched, and preserves condition flags.
+        unsafe {
+            std::arch::asm!(
+                "mov {}, rsp",
+                out(reg) address,
+                options(nomem, nostack, preserves_flags),
+            );
+        }
     }
     address
 }
@@ -30,6 +46,8 @@ fn main() {
         .iter()
         .position(|handler| handler.name == "work")
         .unwrap();
+    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
+    // whose manifest was read above and whose code honors the scalar ABI.
     let module = unsafe { ScalarModule::load_trusted(directory) }.unwrap();
     let handler = module.raw_handler_entry(index).unwrap();
     for available in [8 * 1024, 128 * 1024] {
@@ -62,6 +80,9 @@ fn main() {
                     },
                     fault_stack: wings_abi::FaultStack::default(),
                 };
+                // SAFETY: `handler` comes from the live `module`, `context` is
+                // exclusively borrowed with live `control` storage, and
+                // `stack_limit` lies within this 256 KiB coroutine stack.
                 let status =
                     unsafe { wings_abi::call_scalar_entry(handler, 0, &[2], &mut context) };
                 let output = context.output;

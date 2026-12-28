@@ -62,6 +62,7 @@ impl PreparedDirect {
                 budget: initial_budget,
                 args_ptr: arguments.as_ptr(),
             };
+            // SAFETY: `direct_entry` is a trusted direct handler for `module` and `arguments`/`io` are valid.
             let status = unsafe {
                 wings_abi::call_direct_scalar_entry(
                     direct_entry,
@@ -109,6 +110,7 @@ impl PreparedDirect {
             ctx.heap_data = heap
                 .as_deref_mut()
                 .map_or(std::ptr::null_mut(), |h| std::ptr::from_mut(h).cast());
+            // SAFETY: `ctx.heap_data` points to `heap` (if `Some`), which stays pinned on the heap for this batch.
             unsafe { AotHeap::sync_to_context_ptr(ctx) };
             batch_ctx.initialized = true;
         }
@@ -123,12 +125,14 @@ impl PreparedDirect {
         ctx.output = ScalarOutput::default();
         ctx.fault_stack.clear();
         let entry = module.inner.entries[handler];
+        // SAFETY: `entry` is a trusted handler for `module`, and `ctx` holds live control/heap/inline pointers.
         let status = unsafe { wings_abi::call_scalar_entry(entry, old_state, arguments, ctx) };
         let output = ctx.output;
         let inline_heap_writes = ctx.heap_inline_allocs != 0;
         #[cfg(feature = "transfer-probe")]
         let inline_heap_writes = inline_heap_writes || ctx.heap_inline_reuses != 0;
         if inline_heap_writes {
+            // SAFETY: `ctx.heap_data` still points to `heap` for this invocation.
             unsafe { AotHeap::sync_from_context_ptr(ctx) };
         }
         let status = if ctx.roots.is_null() {
@@ -143,6 +147,7 @@ impl PreparedDirect {
         if output.state != old_state && heap.is_some() {
             // Non-FBIP state replacement may have recycled a sole leaf slot;
             // re-sync `heap_free_hint` / table pointers for the next batch step.
+            // SAFETY: `ctx.heap_data` still points to `heap` (checked `is_some`).
             unsafe { AotHeap::sync_to_context_ptr(ctx) };
         }
         let fault_stack = if result.is_err() {
@@ -402,9 +407,10 @@ pub(super) fn new_reusable_coroutine(
                 return;
             };
             if start.argument_count != 0 {
-                arguments[..start.argument_count].copy_from_slice(unsafe {
-                    std::slice::from_raw_parts(start.arguments, start.argument_count)
-                });
+                // SAFETY: Caller passes a live slice of `start.argument_count <= 64` `i64`s for this resume.
+                let src =
+                    unsafe { std::slice::from_raw_parts(start.arguments, start.argument_count) };
+                arguments[..start.argument_count].copy_from_slice(src);
             }
             let mut output = ScalarOutput::default();
             let slice_remaining = match start.slice_remaining {
@@ -433,6 +439,8 @@ pub(super) fn new_reusable_coroutine(
                 },
             };
             let combined_control = std::sync::atomic::AtomicU32::new(0);
+            // SAFETY: `start.cancellation` is kept alive for the fiber's execution via `ActiveReusableFiber`
+            // (or the caller's stack frame on the synchronous first slice), and `preemption` lives on this stack.
             let mirror_guard = unsafe {
                 crate::control_flag::ControlMirrorGuard::bind_raw(
                     start.cancellation,
@@ -480,6 +488,7 @@ pub(super) fn new_reusable_coroutine(
             };
             let imported = if let Some(payload) = start.payload.take() {
                 let res = if let Some(single) = payload.single_shared() {
+                    // SAFETY: `context.heap_data` points to `start.heap` (if `Some`) for this call.
                     unsafe {
                         crate::aot_heap::import_single_shared_bytes(
                             &mut context,
@@ -488,6 +497,7 @@ pub(super) fn new_reusable_coroutine(
                         )
                     }
                 } else if let Some(shared_ints) = payload.single_shared_ints() {
+                    // SAFETY: `context.heap_data` points to `start.heap` (if `Some`) for this call.
                     unsafe {
                         crate::aot_heap::import_single_shared_int_list(
                             &mut context,
@@ -504,6 +514,7 @@ pub(super) fn new_reusable_coroutine(
                     let empty_bytes = BytePayload::default();
                     let lists_ref = payload.lists();
                     let bytes_ref = payload.bytes_ref().unwrap_or(&empty_bytes);
+                    // SAFETY: `context.heap_data` points to `start.heap` (if `Some`) and arguments match `param_types`.
                     unsafe {
                         crate::aot_heap::import_arguments_typed(
                             &mut context,
@@ -523,17 +534,18 @@ pub(super) fn new_reusable_coroutine(
             };
             let raw_status = match imported {
                 Ok(()) => {
-                    unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-                    let s = unsafe {
-                        wings_abi::call_scalar_entry(
+                    // SAFETY: `start.entry` is a trusted handler and `context` holds live control/heap pointers.
+                    unsafe {
+                        AotHeap::sync_to_context_ptr(&mut context);
+                        let s = wings_abi::call_scalar_entry(
                             start.entry,
                             start.state,
                             &arguments[..start.argument_count],
                             &mut context,
-                        )
-                    };
-                    unsafe { AotHeap::sync_from_context_ptr(&mut context) };
-                    s
+                        );
+                        AotHeap::sync_from_context_ptr(&mut context);
+                        s
+                    }
                 }
                 Err(status) => status,
             };

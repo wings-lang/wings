@@ -5,6 +5,7 @@ use wings_runtime::{
 };
 
 fn load(directory: &Path) -> ScalarProcess {
+    // SAFETY: `directory` is a trusted compiled scalar artifact passed via `--trusted`.
     unsafe { ScalarProcess::load_trusted(directory) }.expect("trusted scalar artifact")
 }
 

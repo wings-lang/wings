@@ -1,6 +1,5 @@
 use wings_abi::{
-    MAX_LIST_DEPTH, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT, ScalarContext, ShadowFrame,
-    ValueType,
+    MAX_LIST_DEPTH, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT, ScalarContext, ValueType,
 };
 
 use crate::heap::RecordValue;
@@ -8,40 +7,38 @@ use crate::message_values::{
     MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, SharedIntSlice, TypedBuffer, TypedValue,
 };
 
-use super::{AotHeap, allocate_managed, transfer};
-
-pub(super) struct RootGuard {
-    pub(super) context: *mut ScalarContext,
-    pub(super) prev: *const ShadowFrame,
-}
-
-impl Drop for RootGuard {
-    fn drop(&mut self) {
-        unsafe { (*self.context).roots = self.prev };
-    }
-}
+use super::context::HeapContext;
+use super::transfer;
 
 pub(crate) unsafe fn export_typed_list_root(
     context: &mut ScalarContext,
     encoded: i64,
     overflow_status: u32,
 ) -> Result<TypedValue, u32> {
-    let mut nodes = 0usize;
-    let mut total_bytes = 0usize;
-    unsafe {
-        export_list_value(
-            context,
-            encoded,
-            0,
-            &mut nodes,
-            &mut total_bytes,
-            overflow_status,
-        )
-    }
+    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
+    let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
+    export_typed_list_root_ctx(&mut ctx, encoded, overflow_status)
 }
 
-unsafe fn export_list_value(
-    context: &mut ScalarContext,
+pub(super) fn export_typed_list_root_ctx(
+    ctx: &mut HeapContext<'_>,
+    encoded: i64,
+    overflow_status: u32,
+) -> Result<TypedValue, u32> {
+    let mut nodes = 0usize;
+    let mut total_bytes = 0usize;
+    export_list_value(
+        ctx,
+        encoded,
+        0,
+        &mut nodes,
+        &mut total_bytes,
+        overflow_status,
+    )
+}
+
+fn export_list_value(
+    ctx: &mut HeapContext<'_>,
     encoded: i64,
     depth: usize,
     nodes: &mut usize,
@@ -55,9 +52,8 @@ unsafe fn export_list_value(
     if *nodes > MAX_TYPED_LIST_NODES {
         return Err(overflow_status);
     }
-    let pointer = context.heap_data.cast::<AotHeap>();
     let head_layout = {
-        let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+        let heap = ctx.heap();
         let reference = heap
             .list_reference(encoded as u64)
             .map_err(|_| STATUS_INVALID_ROOT)?;
@@ -84,27 +80,22 @@ unsafe fn export_list_value(
         }
     };
     if head_layout == 1 {
-        if let Some((data, slice_start, slice_len)) = {
-            let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
-            heap.list_int_slice_shared(encoded)?
-        } {
-            return unsafe {
-                super::shared_transfer::export_typed_shared_int_slice(
-                    context,
-                    data,
-                    slice_start,
-                    slice_len,
-                    nodes,
-                    total_bytes,
-                    overflow_status,
-                )
-            };
+        if let Some((data, slice_start, slice_len)) = ctx.heap().list_int_slice_shared(encoded)? {
+            return super::shared_transfer::export_typed_shared_int_slice(
+                ctx,
+                data,
+                slice_start,
+                slice_len,
+                nodes,
+                total_bytes,
+                overflow_status,
+            );
         }
         let mut values = Vec::new();
         let mut current = encoded;
         loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+            ctx.checkpoint(true)?;
+            let heap = ctx.heap();
             let cur_ref = heap
                 .heap
                 .import_reference(current as u64)
@@ -143,7 +134,7 @@ unsafe fn export_list_value(
         }
         if values.len() >= crate::heap::SHARED_INT_LIST_THRESHOLD {
             let data = crate::heap::encode_int_slice(&values);
-            let _ = unsafe { &mut *pointer }.heap.try_promote_cons_to_int_slice(
+            let _ = ctx.heap_mut().heap.try_promote_cons_to_int_slice(
                 encoded as u64,
                 std::sync::Arc::clone(&data),
                 values.len(),
@@ -159,9 +150,9 @@ unsafe fn export_list_value(
     let mut items = Vec::new();
     let mut current = encoded;
     loop {
-        crate::execution::runtime_checkpoint(context, true)?;
+        ctx.checkpoint(true)?;
         let (head_ref, tail) = {
-            let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+            let heap = ctx.heap();
             let reference = heap
                 .list_reference(current as u64)
                 .map_err(|_| STATUS_INVALID_ROOT)?;
@@ -188,16 +179,14 @@ unsafe fn export_list_value(
             };
             (head_ref, tail_ref.encoded() as i64)
         };
-        let exported = unsafe {
-            export_ref_value(
-                context,
-                head_ref.encoded() as i64,
-                depth + 1,
-                nodes,
-                total_bytes,
-                overflow_status,
-            )
-        }?;
+        let exported = export_ref_value(
+            ctx,
+            head_ref.encoded() as i64,
+            depth + 1,
+            nodes,
+            total_bytes,
+            overflow_status,
+        )?;
         items.try_reserve(1).map_err(|_| STATUS_HEAP_EXHAUSTED)?;
         items.push(exported);
         current = tail;
@@ -205,8 +194,8 @@ unsafe fn export_list_value(
     Ok(TypedValue::List(items))
 }
 
-pub(super) unsafe fn export_ref_value(
-    context: &mut ScalarContext,
+pub(super) fn export_ref_value(
+    ctx: &mut HeapContext<'_>,
     encoded: i64,
     depth: usize,
     nodes: &mut usize,
@@ -216,18 +205,20 @@ pub(super) unsafe fn export_ref_value(
     if depth > MAX_LIST_DEPTH {
         return Err(overflow_status);
     }
-    crate::execution::runtime_checkpoint(context, true)?;
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
-    let reference = heap
-        .heap
-        .import_reference(encoded as u64)
-        .map_err(|_| STATUS_INVALID_ROOT)?;
-    let buffer = heap
-        .heap
-        .string_view(reference)
-        .map(|(data, chars)| (data.len(), Some(chars as u32)))
-        .or_else(|_| heap.heap.bytes(reference).map(|data| (data.len(), None)));
+    ctx.checkpoint(true)?;
+    let (reference, buffer) = {
+        let heap = ctx.heap();
+        let reference = heap
+            .heap
+            .import_reference(encoded as u64)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let buffer = heap
+            .heap
+            .string_view(reference)
+            .map(|(data, chars)| (data.len(), Some(chars as u32)))
+            .or_else(|_| heap.heap.bytes(reference).map(|data| (data.len(), None)));
+        (reference, buffer)
+    };
     if let Ok((len, chars)) = buffer {
         *nodes = nodes.saturating_add(1);
         *total_bytes = total_bytes.saturating_add(len);
@@ -236,12 +227,13 @@ pub(super) unsafe fn export_ref_value(
         }
         let is_string = chars.is_some();
         if len >= crate::heap::SHARED_BYTES_THRESHOLD
-            && let Some(shared) =
-                unsafe { &mut *pointer }.share_bytes_for_transfer(reference, is_string)?
+            && let Some(shared) = ctx
+                .heap_mut()
+                .share_bytes_for_transfer(reference, is_string)?
         {
             let mut chunks = len.div_ceil(256);
             while chunks > 0 {
-                chunks -= crate::execution::runtime_checkpoint_batch(context, chunks)?;
+                chunks -= ctx.checkpoint_batch(chunks)?;
             }
             return Ok(TypedValue::Buffer(TypedBuffer::Shared(shared, chars)));
         }
@@ -251,10 +243,9 @@ pub(super) unsafe fn export_ref_value(
             .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
         for offset in (0..len).step_by(256) {
             if offset != 0 {
-                crate::execution::runtime_checkpoint(context, true)?;
+                ctx.checkpoint(true)?;
             }
-            let (data, _) =
-                transfer::message_buffer_meta(unsafe { &*pointer }, reference, is_string)?;
+            let (data, _) = transfer::message_buffer_meta(ctx.heap(), reference, is_string)?;
             owned.extend_from_slice(&data[offset..(offset + 256).min(len)]);
         }
         return Ok(TypedValue::Buffer(if is_string {
@@ -265,33 +256,32 @@ pub(super) unsafe fn export_ref_value(
             TypedBuffer::Bytes(owned)
         }));
     }
-    if heap.heap.is_map(reference) {
-        return unsafe {
-            super::typed_map::export_map_value(
-                context,
-                encoded,
-                depth,
-                nodes,
-                total_bytes,
-                overflow_status,
-            )
-        };
+    if ctx.heap().heap.is_map(reference) {
+        return super::typed_map::export_map_value(
+            ctx,
+            encoded,
+            depth,
+            nodes,
+            total_bytes,
+            overflow_status,
+        );
     }
-    if heap.list_reference(encoded as u64).is_ok() {
-        return unsafe {
-            export_list_value(context, encoded, depth, nodes, total_bytes, overflow_status)
-        };
+    if ctx.heap().list_reference(encoded as u64).is_ok() {
+        return export_list_value(ctx, encoded, depth, nodes, total_bytes, overflow_status);
     }
-    let named_idx = heap
-        .named_layouts()
-        .iter()
-        .position(|layout| {
-            heap.heap
-                .has_layout(reference, heap.heap.layout_for_index(layout.layout_index))
-                .unwrap_or(false)
-        })
-        .ok_or(STATUS_INVALID_ROOT)?;
-    let named = heap.named_layouts()[named_idx];
+    let named = {
+        let heap = ctx.heap();
+        let named_idx = heap
+            .named_layouts()
+            .iter()
+            .position(|layout| {
+                heap.heap
+                    .has_layout(reference, heap.heap.layout_for_index(layout.layout_index))
+                    .unwrap_or(false)
+            })
+            .ok_or(STATUS_INVALID_ROOT)?;
+        heap.named_layouts()[named_idx]
+    };
     *nodes = nodes.saturating_add(1);
     if *nodes > MAX_TYPED_LIST_NODES {
         return Err(overflow_status);
@@ -301,9 +291,9 @@ pub(super) unsafe fn export_ref_value(
         .try_reserve_exact(named.count)
         .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
     for (field_idx, &field_ty) in named.types.iter().enumerate().take(named.count) {
-        crate::execution::runtime_checkpoint(context, true)?;
-        let raw = unsafe { pointer.as_ref() }
-            .ok_or(STATUS_INVALID_ROOT)?
+        ctx.checkpoint(true)?;
+        let raw = ctx
+            .heap()
             .heap
             .get(reference, field_idx)
             .map_err(|_| STATUS_INVALID_ROOT)?;
@@ -312,16 +302,14 @@ pub(super) unsafe fn export_ref_value(
             (ValueType::Bool, RecordValue::Bool(v)) => TypedValue::Bool(v),
             (ValueType::Unit, RecordValue::Unit) => TypedValue::Unit,
             (ValueType::Pid, RecordValue::Int(v)) if v >= 0 => TypedValue::Pid(v),
-            (ty, RecordValue::Ref(r)) if ty.is_reference() => unsafe {
-                export_ref_value(
-                    context,
-                    r.encoded() as i64,
-                    depth + 1,
-                    nodes,
-                    total_bytes,
-                    overflow_status,
-                )
-            }?,
+            (ty, RecordValue::Ref(r)) if ty.is_reference() => export_ref_value(
+                ctx,
+                r.encoded() as i64,
+                depth + 1,
+                nodes,
+                total_bytes,
+                overflow_status,
+            )?,
             _ => return Err(STATUS_INVALID_ROOT),
         };
         fields.push(val);
@@ -329,8 +317,20 @@ pub(super) unsafe fn export_ref_value(
     Ok(TypedValue::Record(fields))
 }
 
+#[cfg(test)]
 pub(super) unsafe fn import_typed_value(
     context: &mut ScalarContext,
+    value: &TypedValue,
+    ty: ValueType,
+    depth: usize,
+) -> Result<i64, u32> {
+    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
+    let mut ctx = unsafe { HeapContext::new(context)? };
+    import_typed_value_ctx(&mut ctx, value, ty, depth)
+}
+
+pub(super) fn import_typed_value_ctx(
+    ctx: &mut HeapContext<'_>,
     value: &TypedValue,
     ty: ValueType,
     depth: usize,
@@ -338,7 +338,7 @@ pub(super) unsafe fn import_typed_value(
     if depth > MAX_LIST_DEPTH {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
     }
-    crate::execution::runtime_checkpoint(context, true)?;
+    ctx.checkpoint(true)?;
     match (ty, value) {
         (ValueType::Int | ValueType::Float, TypedValue::Int(v)) => Ok(*v),
         (ValueType::Bool, TypedValue::Bool(v)) => Ok(i64::from(*v)),
@@ -349,86 +349,78 @@ pub(super) unsafe fn import_typed_value(
             Ok(*v)
         }
         (ValueType::BytesRef, TypedValue::Buffer(TypedBuffer::Bytes(data))) => {
-            let encoded = unsafe { transfer::import_bytes(context, data) }?;
+            let encoded = transfer::import_bytes(ctx, data)?;
             Ok(encoded as i64)
         }
         (ValueType::StringRef, TypedValue::Buffer(TypedBuffer::String(text))) => {
-            let encoded =
-                unsafe { transfer::import_validated_string(context, text.as_bytes(), None) }?;
+            let encoded = transfer::import_validated_string(ctx, text.as_bytes(), None)?;
             Ok(encoded as i64)
         }
         (
             ValueType::BytesRef | ValueType::StringRef | ValueType::JsonRef,
             TypedValue::Buffer(TypedBuffer::Shared(data, chars)),
         ) if chars.is_some() == matches!(ty, ValueType::StringRef | ValueType::JsonRef) => {
-            let encoded = unsafe {
-                transfer::import_shared_bytes(
-                    context,
-                    data.clone(),
-                    chars.is_some(),
-                    chars.map(|count| count as usize),
-                )
-            }?;
+            let encoded = transfer::import_shared_bytes(
+                ctx,
+                data.clone(),
+                chars.is_some(),
+                chars.map(|count| count as usize),
+            )?;
             Ok(encoded as i64)
         }
-        (ValueType::ListRef, TypedValue::IntList(vals)) => unsafe {
-            import_scalar_list(context, vals)
-        },
-        (ValueType::ListRef, TypedValue::SharedIntList(slice)) => unsafe {
-            super::shared_transfer::import_shared_scalar_list(context, slice)
-        },
+        (ValueType::ListRef, TypedValue::IntList(vals)) => import_scalar_list(ctx, vals),
+        (ValueType::ListRef, TypedValue::SharedIntList(slice)) => {
+            super::shared_transfer::import_shared_scalar_list(ctx, slice)
+        }
         (ValueType::TypedListRef(idx), TypedValue::IntList(vals)) => {
-            let elem_ty = unsafe { &*context.heap_data.cast::<AotHeap>() }
+            let elem_ty = ctx
+                .heap()
                 .list_schemas()
                 .get(usize::from(idx))
                 .copied()
                 .ok_or(STATUS_INVALID_ROOT)?;
             if elem_ty.is_reference() {
                 if vals.is_empty() {
-                    let layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
-                        .heap
-                        .layout_for_index(0);
-                    let encoded =
-                        unsafe { allocate_managed(context, layout, &[RecordValue::Unit]) }?;
+                    let layout = ctx.heap().heap.layout_for_index(0);
+                    let encoded = ctx.allocate_managed(layout, &[RecordValue::Unit])?;
                     return Ok(encoded as i64);
                 }
                 return Err(wings_abi::STATUS_INVALID_CONTROL);
             }
-            unsafe { import_scalar_list(context, vals) }
+            import_scalar_list(ctx, vals)
         }
         (ValueType::TypedListRef(idx), TypedValue::SharedIntList(slice)) => {
-            let elem_ty = unsafe { &*context.heap_data.cast::<AotHeap>() }
+            let elem_ty = ctx
+                .heap()
                 .list_schemas()
                 .get(usize::from(idx))
                 .copied()
                 .ok_or(STATUS_INVALID_ROOT)?;
             if elem_ty.is_reference() {
                 if slice.is_empty() {
-                    let layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
-                        .heap
-                        .layout_for_index(0);
-                    let encoded =
-                        unsafe { allocate_managed(context, layout, &[RecordValue::Unit]) }?;
+                    let layout = ctx.heap().heap.layout_for_index(0);
+                    let encoded = ctx.allocate_managed(layout, &[RecordValue::Unit])?;
                     return Ok(encoded as i64);
                 }
                 return Err(wings_abi::STATUS_INVALID_CONTROL);
             }
-            unsafe { super::shared_transfer::import_shared_scalar_list(context, slice) }
+            super::shared_transfer::import_shared_scalar_list(ctx, slice)
         }
-        (ValueType::ListRef, TypedValue::List(items)) => unsafe {
-            import_ref_or_scalar_list(context, items, ValueType::Int, depth)
-        },
+        (ValueType::ListRef, TypedValue::List(items)) => {
+            import_ref_or_scalar_list(ctx, items, ValueType::Int, depth)
+        }
         (ValueType::TypedListRef(idx), TypedValue::List(items)) => {
-            let elem_ty = unsafe { &*context.heap_data.cast::<AotHeap>() }
+            let elem_ty = ctx
+                .heap()
                 .list_schemas()
                 .get(usize::from(idx))
                 .copied()
                 .ok_or(STATUS_INVALID_ROOT)?;
-            unsafe { import_ref_or_scalar_list(context, items, elem_ty, depth) }
+            import_ref_or_scalar_list(ctx, items, elem_ty, depth)
         }
         (ValueType::RecordRef(schema), TypedValue::Record(fields)) => {
             let (layout, field_types, count) = {
-                let heap = unsafe { &*context.heap_data.cast::<AotHeap>() };
+                let heap = ctx.heap();
                 let named = heap
                     .named_layouts()
                     .get(usize::from(schema))
@@ -439,158 +431,114 @@ pub(super) unsafe fn import_typed_value(
             if fields.len() != count {
                 return Err(wings_abi::STATUS_INVALID_CONTROL);
             }
-            let mut root_slots = [0u64; wings_abi::MAX_RECORD_FIELDS];
-            let mut root_count = 0usize;
-            let mut raw_values = [RecordValue::Unit; wings_abi::MAX_RECORD_FIELDS];
-            let prev_roots = context.roots;
-            let mut frame = ShadowFrame {
-                previous: prev_roots,
-                slots: root_slots.as_ptr(),
-                count: 0,
-            };
-            let frame_ptr = std::ptr::addr_of_mut!(frame);
-            context.roots = frame_ptr;
-            let _guard = RootGuard {
-                context: std::ptr::from_mut(context),
-                prev: prev_roots,
-            };
-            for i in 0..count {
-                let fty = field_types[i];
-                let raw = unsafe { import_typed_value(context, &fields[i], fty, depth + 1) }?;
-                if fty.is_reference() {
-                    root_slots[root_count] = raw as u64;
-                    root_count += 1;
-                    unsafe { (*frame_ptr).count = root_count };
-                    let r = unsafe { &*context.heap_data.cast::<AotHeap>() }
-                        .heap
-                        .import_reference(raw as u64)
-                        .map_err(|_| STATUS_INVALID_ROOT)?;
-                    raw_values[i] = RecordValue::Ref(r);
-                } else {
-                    raw_values[i] = match fty {
-                        ValueType::Bool => RecordValue::Bool(raw != 0),
-                        ValueType::Unit => RecordValue::Unit,
-                        _ => RecordValue::Int(raw),
-                    };
+            ctx.with_dynamic_roots([0u64; wings_abi::MAX_RECORD_FIELDS], 0, |ctx, roots| {
+                let mut root_count = 0usize;
+                let mut raw_values = [RecordValue::Unit; wings_abi::MAX_RECORD_FIELDS];
+                for i in 0..count {
+                    let fty = field_types[i];
+                    let raw = import_typed_value_ctx(ctx, &fields[i], fty, depth + 1)?;
+                    if fty.is_reference() {
+                        roots.set(root_count, raw as u64);
+                        root_count += 1;
+                        roots.set_count(root_count);
+                        let r = ctx
+                            .heap()
+                            .heap
+                            .import_reference(raw as u64)
+                            .map_err(|_| STATUS_INVALID_ROOT)?;
+                        raw_values[i] = RecordValue::Ref(r);
+                    } else {
+                        raw_values[i] = match fty {
+                            ValueType::Bool => RecordValue::Bool(raw != 0),
+                            ValueType::Unit => RecordValue::Unit,
+                            _ => RecordValue::Int(raw),
+                        };
+                    }
                 }
-            }
-            let encoded = unsafe { allocate_managed(context, layout, &raw_values[..count]) }?;
-            Ok(encoded as i64)
+                let encoded = ctx.allocate_managed(layout, &raw_values[..count])?;
+                Ok(encoded as i64)
+            })
         }
-        (ValueType::MapRef(idx), TypedValue::Map(entries)) => unsafe {
-            super::typed_map::import_map_value(context, idx, entries, depth)
-        },
+        (ValueType::MapRef(idx), TypedValue::Map(entries)) => {
+            super::typed_map::import_map_value(ctx, idx, entries, depth)
+        }
         _ => Err(wings_abi::STATUS_INVALID_CONTROL),
     }
 }
 
-unsafe fn import_scalar_list(context: &mut ScalarContext, vals: &[i64]) -> Result<i64, u32> {
+fn import_scalar_list(ctx: &mut HeapContext<'_>, vals: &[i64]) -> Result<i64, u32> {
     #[cfg(feature = "transfer-probe")]
     if !vals.is_empty() {
         crate::allocator::record_payload_copy(std::mem::size_of_val(vals));
     }
-    let empty_layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
-        .heap
-        .layout_for_index(0);
-    let mut acc = unsafe { allocate_managed(context, empty_layout, &[RecordValue::Unit]) }?;
-    let mut root_slots = [acc];
-    let prev_roots = context.roots;
-    let frame = ShadowFrame {
-        previous: prev_roots,
-        slots: root_slots.as_ptr(),
-        count: 1,
-    };
-    context.roots = &frame;
-    let _guard = RootGuard {
-        context: std::ptr::from_mut(context),
-        prev: prev_roots,
-    };
-    for &value in vals.iter().rev() {
-        crate::execution::runtime_checkpoint(context, true)?;
-        let (tail, cons_layout) = {
-            let heap = unsafe { &*context.heap_data.cast::<AotHeap>() };
-            let tail = heap
-                .heap
-                .import_reference(acc)
-                .map_err(|_| STATUS_INVALID_ROOT)?;
-            (tail, heap.heap.layout_for_index(1))
-        };
-        acc = unsafe {
-            allocate_managed(
-                context,
+    let empty_layout = ctx.heap().heap.layout_for_index(0);
+    let mut acc = ctx.allocate_managed(empty_layout, &[RecordValue::Unit])?;
+    ctx.with_dynamic_roots([acc], 1, |ctx, roots| {
+        for &value in vals.iter().rev() {
+            ctx.checkpoint(true)?;
+            let (tail, cons_layout) = {
+                let heap = ctx.heap();
+                let tail = heap
+                    .heap
+                    .import_reference(acc)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                (tail, heap.heap.layout_for_index(1))
+            };
+            acc = ctx.allocate_managed(
                 cons_layout,
                 &[RecordValue::Int(value), RecordValue::Ref(tail)],
-            )
-        }?;
-        root_slots[0] = acc;
-    }
-    Ok(acc as i64)
+            )?;
+            roots.set(0, acc);
+        }
+        Ok(acc as i64)
+    })
 }
 
-unsafe fn import_ref_or_scalar_list(
-    context: &mut ScalarContext,
+fn import_ref_or_scalar_list(
+    ctx: &mut HeapContext<'_>,
     items: &[TypedValue],
     elem_ty: ValueType,
     depth: usize,
 ) -> Result<i64, u32> {
-    let empty_layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
-        .heap
-        .layout_for_index(0);
-    let mut acc = unsafe { allocate_managed(context, empty_layout, &[RecordValue::Unit]) }?;
-    let mut root_slots = [acc, 0u64];
-    let prev_roots = context.roots;
-    let mut frame = ShadowFrame {
-        previous: prev_roots,
-        slots: root_slots.as_ptr(),
-        count: 1,
-    };
-    let frame_ptr = std::ptr::addr_of_mut!(frame);
-    context.roots = frame_ptr;
-    let _guard = RootGuard {
-        context: std::ptr::from_mut(context),
-        prev: prev_roots,
-    };
+    let empty_layout = ctx.heap().heap.layout_for_index(0);
+    let mut acc = ctx.allocate_managed(empty_layout, &[RecordValue::Unit])?;
     let is_ref = elem_ty.is_reference();
-    for item in items.iter().rev() {
-        crate::execution::runtime_checkpoint(context, true)?;
-        let head_raw = unsafe { import_typed_value(context, item, elem_ty, depth + 1) }?;
-        if is_ref {
-            root_slots[1] = head_raw as u64;
-            unsafe { (*frame_ptr).count = 2 };
-        }
-        let (head_val, tail_ref, cons_layout) = {
-            let heap = unsafe { &*context.heap_data.cast::<AotHeap>() };
-            let tail_ref = heap
-                .heap
-                .import_reference(acc)
-                .map_err(|_| STATUS_INVALID_ROOT)?;
+    ctx.with_dynamic_roots([acc, 0u64], 1, |ctx, roots| {
+        for item in items.iter().rev() {
+            ctx.checkpoint(true)?;
+            let head_raw = import_typed_value_ctx(ctx, item, elem_ty, depth + 1)?;
             if is_ref {
-                let head_ref = heap
-                    .heap
-                    .import_reference(head_raw as u64)
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                (
-                    RecordValue::Ref(head_ref),
-                    tail_ref,
-                    heap.heap.layout_for_index(2),
-                )
-            } else {
-                (
-                    RecordValue::Int(head_raw),
-                    tail_ref,
-                    heap.heap.layout_for_index(1),
-                )
+                roots.set(1, head_raw as u64);
+                roots.set_count(2);
             }
-        };
-        acc = unsafe {
-            allocate_managed(
-                context,
-                cons_layout,
-                &[head_val, RecordValue::Ref(tail_ref)],
-            )
-        }?;
-        root_slots[0] = acc;
-        unsafe { (*frame_ptr).count = 1 };
-    }
-    Ok(acc as i64)
+            let (head_val, tail_ref, cons_layout) = {
+                let heap = ctx.heap();
+                let tail_ref = heap
+                    .heap
+                    .import_reference(acc)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                if is_ref {
+                    let head_ref = heap
+                        .heap
+                        .import_reference(head_raw as u64)
+                        .map_err(|_| STATUS_INVALID_ROOT)?;
+                    (
+                        RecordValue::Ref(head_ref),
+                        tail_ref,
+                        heap.heap.layout_for_index(2),
+                    )
+                } else {
+                    (
+                        RecordValue::Int(head_raw),
+                        tail_ref,
+                        heap.heap.layout_for_index(1),
+                    )
+                }
+            };
+            acc = ctx.allocate_managed(cons_layout, &[head_val, RecordValue::Ref(tail_ref)])?;
+            roots.set(0, acc);
+            roots.set_count(1);
+        }
+        Ok(acc as i64)
+    })
 }

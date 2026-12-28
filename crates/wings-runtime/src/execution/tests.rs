@@ -62,22 +62,26 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
     };
     let mut output = 777;
     assert_eq!(
+        // SAFETY: Stack `context`, `request` (1 valid arg), and `output` are valid; rejected before yield.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_CONTROL
     );
     request.list_mask = 0;
     request.bytes_mask = 2;
     assert_eq!(
+        // SAFETY: Stack `context`, `request` (1 valid arg), and `output` are valid; rejected before yield.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_CONTROL
     );
     request.bytes_mask = 1;
     assert_eq!(
+        // SAFETY: Stack `context` (null `heap_data`), `request`, and `output` are valid; fails validation.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_ROOT
     );
     request.list_mask = 1;
     assert_eq!(
+        // SAFETY: Stack `context`, `request` (overlapping masks), and `output` are valid; rejected before yield.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_CONTROL
     );
@@ -87,17 +91,20 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
     context.slice_remaining = 8;
     request.string_mask = 2;
     assert_eq!(
+        // SAFETY: Stack `context`, `request` (out-of-range string bit), and `output` are valid.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_CONTROL
     );
     request.string_mask = 1;
     request.bytes_mask = 1;
     assert_eq!(
+        // SAFETY: Stack `context`, `request` (overlapping string/bytes masks), and `output` are valid.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_CONTROL
     );
     request.bytes_mask = 0;
     assert_eq!(
+        // SAFETY: Stack `context` (null `heap_data`), `request`, and `output` are valid.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_ROOT
     );
@@ -106,6 +113,7 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
     context.slice_remaining = 8;
     request.list_mask = 1;
     assert_eq!(
+        // SAFETY: Stack `context` (null `heap_data`), `request`, and `output` are valid.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_ROOT
     );
@@ -114,6 +122,7 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
     request.count = 64;
     request.list_mask = u64::MAX;
     assert_eq!(
+        // SAFETY: Stack `context`, `request` (`all_arguments` has 64 elements), and `output` are valid.
         unsafe { send_self(&mut context, &request, &mut output) },
         wings_abi::STATUS_INVALID_ROOT
     );
@@ -125,6 +134,7 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
         request.operation = operation;
         request.list_mask = u64::MAX;
         assert_eq!(
+            // SAFETY: Stack `context`, `request` (64-element arg buffer), and `output` are valid.
             unsafe { send_self(&mut context, &request, &mut output) },
             wings_abi::STATUS_INVALID_CONTROL
         );
@@ -133,7 +143,9 @@ fn effect_reference_masks_reject_overlap_missing_heap_and_invalid_bits_before_yi
 }
 
 unsafe extern "C" fn resume_runtime_chunk(context: *mut ScalarContext) -> u32 {
+    // SAFETY: `runtime_checkpoint` invokes `slow_path` with a valid, exclusive `ScalarContext`.
     let context = unsafe { &mut *context };
+    // SAFETY: Test binds `context.control` to a live stack-allocated `AtomicU32`.
     unsafe { &*context.control }.fetch_and(!wings_abi::CONTROL_YIELD_REQUESTED, Ordering::SeqCst);
     context.slice_remaining = 1;
     STATUS_OK

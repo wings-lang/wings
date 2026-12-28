@@ -14,8 +14,9 @@ pub(crate) struct TaggedBox2<A, B> {
     _marker: PhantomData<(Box<A>, Box<B>)>,
 }
 
-// Safety: `TaggedBox2<A, B>` exclusively owns at most one `Box<A>` or `Box<B>`.
+// SAFETY: `TaggedBox2<A, B>` exclusively owns at most one `Box<A>` or `Box<B>`.
 unsafe impl<A: Send, B: Send> Send for TaggedBox2<A, B> {}
+// SAFETY: Shared references only expose `&A` or `&B`, which are `Sync` when `A: Sync, B: Sync`.
 unsafe impl<A: Sync, B: Sync> Sync for TaggedBox2<A, B> {}
 
 impl<A, B> TaggedBox2<A, B> {
@@ -75,13 +76,18 @@ impl<A, B> TaggedBox2<A, B> {
 
     #[inline]
     pub(crate) fn as_first(&self) -> Option<&A> {
-        self.is_first().then(|| unsafe { &*self.raw.cast::<A>() })
+        self.is_first().then(|| {
+            // SAFETY: `is_first()` ensures `self.raw` is a non-null untagged `Box<A>` owned by `self`.
+            unsafe { &*self.raw.cast::<A>() }
+        })
     }
 
     #[inline]
     pub(crate) fn as_first_mut(&mut self) -> Option<&mut A> {
-        self.is_first()
-            .then(|| unsafe { &mut *self.raw.cast::<A>() })
+        self.is_first().then(|| {
+            // SAFETY: `is_first()` ensures `self.raw` is a valid `Box<A>`, and `&mut self` guarantees exclusivity.
+            unsafe { &mut *self.raw.cast::<A>() }
+        })
     }
 
     #[cfg(any(test, feature = "transfer-probe"))]
@@ -89,6 +95,7 @@ impl<A, B> TaggedBox2<A, B> {
     pub(crate) fn as_second(&self) -> Option<&B> {
         self.is_second().then(|| {
             let untagged = self.raw.map_addr(|addr| addr & !TAG_MASK);
+            // SAFETY: `is_second()` ensures `untagged` is a non-null `Box<B>` with original provenance.
             unsafe { &*untagged.cast::<B>() }
         })
     }
@@ -99,6 +106,7 @@ impl<A, B> TaggedBox2<A, B> {
             return None;
         }
         let raw = std::mem::replace(&mut self.raw, ptr::null_mut());
+        // SAFETY: `raw` was a valid `Box::into_raw` for `A` and `self.raw` is now null.
         Some(unsafe { Box::from_raw(raw.cast::<A>()) })
     }
 
@@ -109,6 +117,7 @@ impl<A, B> TaggedBox2<A, B> {
         }
         let raw = std::mem::replace(&mut self.raw, ptr::null_mut());
         let untagged = raw.map_addr(|addr| addr & !TAG_MASK);
+        // SAFETY: `untagged` restores the `Box::into_raw` pointer for `B` and `self.raw` is now null.
         Some(unsafe { Box::from_raw(untagged.cast::<B>()) })
     }
 
@@ -120,8 +129,10 @@ impl<A, B> TaggedBox2<A, B> {
         let raw = std::mem::replace(&mut self.raw, ptr::null_mut());
         if (raw.addr() & TAG_MASK) != 0 {
             let untagged = raw.map_addr(|addr| addr & !TAG_MASK);
+            // SAFETY: Tag bit 1 identifies an owned `Box<B>` and `self.raw` is already nulled.
             unsafe { drop(Box::from_raw(untagged.cast::<B>())) };
         } else {
+            // SAFETY: Tag bit 0 on non-null `raw` identifies an owned `Box<A>` and `self.raw` is already nulled.
             unsafe { drop(Box::from_raw(raw.cast::<A>())) };
         }
     }
@@ -161,8 +172,9 @@ pub(crate) struct AtomicOnceBox<T> {
     ptr: AtomicPtr<T>,
 }
 
-// Safety: `AtomicOnceBox<T>` owns at most one immutable-after-publish `Box<T>`.
+// SAFETY: `AtomicOnceBox<T>` owns at most one `Box<T>` published via atomic CAS.
 unsafe impl<T: Send> Send for AtomicOnceBox<T> {}
+// SAFETY: Any thread may publish a `Box<T>` (dropped by the owner) and share `&T`, requiring `T: Send + Sync`.
 unsafe impl<T: Send + Sync> Sync for AtomicOnceBox<T> {}
 
 impl<T> AtomicOnceBox<T> {
@@ -176,13 +188,19 @@ impl<T> AtomicOnceBox<T> {
     #[inline]
     pub(crate) fn get(&self) -> Option<&T> {
         let ptr = self.ptr.load(Ordering::Acquire);
-        (!ptr.is_null()).then(|| unsafe { &*ptr })
+        (!ptr.is_null()).then(|| {
+            // SAFETY: Non-null `ptr` was published with `AcqRel` and stays immutable until `Drop`.
+            unsafe { &*ptr }
+        })
     }
 
     #[inline]
     pub(crate) fn get_mut(&mut self) -> Option<&mut T> {
         let ptr = *self.ptr.get_mut();
-        (!ptr.is_null()).then(|| unsafe { &mut *ptr })
+        (!ptr.is_null()).then(|| {
+            // SAFETY: Non-null `ptr` owns a `Box<T>` and `&mut self` guarantees exclusive access.
+            unsafe { &mut *ptr }
+        })
     }
 
     /// Returns the initialized value, calling `init` if empty.
@@ -203,10 +221,16 @@ impl<T> AtomicOnceBox<T> {
             .ptr
             .compare_exchange(ptr::null_mut(), raw, Ordering::AcqRel, Ordering::Acquire)
         {
-            Ok(_) => Ok((unsafe { &*raw }, true)),
+            Ok(_) => {
+                // SAFETY: This call just installed `raw`, which remains valid until `Drop`.
+                Ok((unsafe { &*raw }, true))
+            }
             Err(existing) => {
-                unsafe { drop(Box::from_raw(raw)) };
-                Ok((unsafe { &*existing }, false))
+                // SAFETY: `raw` lost the CAS and is unshared; `existing` is a published non-null `Box<T>`.
+                unsafe {
+                    drop(Box::from_raw(raw));
+                    Ok((&*existing, false))
+                }
             }
         }
     }
@@ -217,6 +241,7 @@ impl<T> Drop for AtomicOnceBox<T> {
         let raw = *self.ptr.get_mut();
         if !raw.is_null() {
             *self.ptr.get_mut() = ptr::null_mut();
+            // SAFETY: `raw` was created via `Box::into_raw` and is uniquely owned in `Drop`.
             unsafe { drop(Box::from_raw(raw)) };
         }
     }

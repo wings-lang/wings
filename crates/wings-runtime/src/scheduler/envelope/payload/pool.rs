@@ -94,23 +94,21 @@ macro_rules! payload_pool {
 
             static GLOBAL: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
-            pub(super) fn alloc(value: $ty) -> *mut $ty {
+            pub(super) fn alloc_uninit() -> *mut $ty {
                 #[cfg(feature = "transfer-probe")]
                 ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
                 let ptr = if let Some(ptr) = pop_local() {
                     #[cfg(feature = "transfer-probe")]
                     LOCAL_HITS.fetch_add(1, Ordering::Relaxed);
-                    unsafe { ptr.write(value) };
                     ptr
                 } else if let Some(ptr) = pop_global() {
                     #[cfg(feature = "transfer-probe")]
                     GLOBAL_HITS.fetch_add(1, Ordering::Relaxed);
-                    unsafe { ptr.write(value) };
                     ptr
                 } else {
                     #[cfg(feature = "transfer-probe")]
                     FRESH_ALLOCS.fetch_add(1, Ordering::Relaxed);
-                    Box::into_raw(Box::new(value))
+                    Box::into_raw(Box::<std::mem::MaybeUninit<$ty>>::new_uninit()).cast::<$ty>()
                 };
                 #[cfg(feature = "transfer-probe")]
                 {
@@ -120,13 +118,23 @@ macro_rules! payload_pool {
                 ptr
             }
 
+            pub(super) fn alloc(value: $ty) -> *mut $ty {
+                let ptr = alloc_uninit();
+                // SAFETY: `ptr` is a uniquely owned, properly aligned uninitialized `$ty` slot.
+                unsafe { ptr.write(value) };
+                ptr
+            }
+
             /// Drops the value in place and retains the allocation for reuse.
             ///
             /// # Safety
             /// `ptr` must be a live allocation returned by `alloc`.
             pub(super) unsafe fn recycle_drop(ptr: *mut $ty) {
-                unsafe { std::ptr::drop_in_place(ptr) };
-                unsafe { recycle_raw(ptr) };
+                // SAFETY: Caller guarantees `ptr` is a live owned `$ty` allocation from `alloc`.
+                unsafe {
+                    std::ptr::drop_in_place(ptr);
+                    recycle_raw(ptr);
+                }
             }
 
             /// Retains an allocation whose value was moved out.
@@ -215,6 +223,7 @@ macro_rules! payload_pool {
                         })
                         .unwrap_or(0);
                     for &raw in &extra[stored..extra_len] {
+                        // SAFETY: `raw` is a dead non-zero-sized `$ty` allocation popped from `GLOBAL`.
                         unsafe {
                             std::alloc::dealloc(
                                 (raw as *mut $ty).cast(),
@@ -262,6 +271,7 @@ macro_rules! payload_pool {
                     #[cfg(feature = "transfer-probe")]
                     OVERFLOW_DEALLOCS.fetch_add(overflow as u64, Ordering::Relaxed);
                     for &raw in &batch[pushed..count] {
+                        // SAFETY: `raw` is a dead non-zero-sized `$ty` allocation excluded from `GLOBAL`.
                         unsafe {
                             std::alloc::dealloc(
                                 (raw as *mut $ty).cast(),
@@ -343,11 +353,13 @@ mod tests {
     #[test]
     fn recycles_within_a_thread_and_runs_the_destructor_once() {
         let ptr = local_pool::alloc(TrackedLocal(1));
+        // SAFETY: `ptr` was just allocated by `local_pool::alloc` and is owned here.
         unsafe { local_pool::recycle_drop(ptr) };
         assert_eq!(DROPS_LOCAL.load(Ordering::Relaxed), 1);
         let reused = local_pool::alloc(TrackedLocal(1));
         assert_eq!(reused, ptr);
         assert_eq!(DROPS_LOCAL.load(Ordering::Relaxed), 1);
+        // SAFETY: `reused` is a live allocation from `local_pool::alloc`.
         unsafe { local_pool::recycle_drop(reused) };
         assert_eq!(DROPS_LOCAL.load(Ordering::Relaxed), 2);
     }
@@ -355,14 +367,19 @@ mod tests {
     #[test]
     fn recycle_raw_skips_the_moved_out_destructor() {
         let ptr = raw_pool::alloc(TrackedRaw(1));
-        let value = unsafe { ptr.read() };
+        // SAFETY: `ptr` is a live allocation from `raw_pool::alloc`; moving out precedes `recycle_raw`.
+        let value = unsafe {
+            let value = ptr.read();
+            raw_pool::recycle_raw(ptr);
+            value
+        };
         assert_eq!(value.0, 1);
-        unsafe { raw_pool::recycle_raw(ptr) };
         assert_eq!(DROPS_RAW.load(Ordering::Relaxed), 0);
         drop(value);
         assert_eq!(DROPS_RAW.load(Ordering::Relaxed), 1);
         let reused = raw_pool::alloc(TrackedRaw(1));
         assert_eq!(reused, ptr);
+        // SAFETY: `reused` is a live allocation from `raw_pool::alloc`.
         unsafe { raw_pool::recycle_drop(reused) };
         assert_eq!(DROPS_RAW.load(Ordering::Relaxed), 2);
     }
@@ -377,6 +394,7 @@ mod tests {
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             for ptr in payloads {
+                // SAFETY: Each address came from `cross_pool::alloc` and is uniquely owned by `worker`.
                 unsafe { cross_pool::recycle_drop(ptr as *mut TrackedCross) };
             }
             ready_tx.send(()).unwrap();
@@ -392,6 +410,7 @@ mod tests {
         assert!(addresses.contains(&(second as usize)));
         let fresh = cross_pool::alloc(TrackedCross(102));
         assert!(!addresses.contains(&(fresh as usize)));
+        // SAFETY: `first`, `second`, and `fresh` are live allocations from `cross_pool::alloc`.
         unsafe {
             cross_pool::recycle_drop(first);
             cross_pool::recycle_drop(second);
@@ -425,6 +444,7 @@ mod tests {
         let (exit_tx, exit_rx) = std::sync::mpsc::channel();
         let recycler = std::thread::spawn(move || {
             for ptr in ptrs {
+                // SAFETY: Each address came from `batch_pool::alloc` and is uniquely owned by `recycler`.
                 unsafe { batch_pool::recycle_drop(ptr as *mut TrackedBatch) };
             }
             done_tx.send(()).unwrap();
@@ -446,8 +466,10 @@ mod tests {
         let fresh = batch_pool::alloc(TrackedBatch(999));
         assert!(!expected.contains(&(fresh as usize)));
         for p in reused {
+            // SAFETY: Each `p` is a live allocation returned by `batch_pool::alloc`.
             unsafe { batch_pool::recycle_drop(p) };
         }
+        // SAFETY: `fresh` is a live allocation returned by `batch_pool::alloc`.
         unsafe { batch_pool::recycle_drop(fresh) };
         exit_tx.send(()).unwrap();
         recycler.join().unwrap();

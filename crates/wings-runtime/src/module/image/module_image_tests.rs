@@ -189,6 +189,7 @@ fn load_bytes_resolves_builtin_external_symbols() {
 
     let image = LoadedCodeImage::load_bytes(&bytes, None).unwrap();
     let handler = image.symbol("handler").unwrap();
+    // SAFETY: `text` has 16 mapped bytes with `handler` at offset 0, so `[8..16]` is readable.
     let target = unsafe { handler.add(8).cast::<u64>().read_unaligned() };
     assert_eq!(target as usize, libc::memcpy as *const () as usize);
 }
@@ -384,6 +385,7 @@ mod aarch64_relocation_tests {
     fn aarch64_branch_adrp_and_pageoff_patchers_cover_bounds_and_shifts() {
         let mut buf = [0u8; 8];
         let ptr = buf.as_mut_ptr();
+        // SAFETY: `buf` holds 8 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { ptr.cast::<u32>().write_unaligned(0x9400_0000) };
         patch_aarch64_branch26(ptr, 0x1000, 0x1008, 0).unwrap();
         assert_eq!(
@@ -395,6 +397,7 @@ mod aarch64_relocation_tests {
 
         let mut buf = [0u8; 4];
         let ptr = buf.as_mut_ptr();
+        // SAFETY: `buf` holds 4 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { ptr.cast::<u32>().write_unaligned(0x9000_0000) };
         patch_aarch64_adrp(ptr, 0x1_0000, 0x1_1000, 0).unwrap();
         assert_eq!(u32::from_ne_bytes(buf), 0xB000_0000);
@@ -402,12 +405,14 @@ mod aarch64_relocation_tests {
 
         let mut buf = [0u8; 4];
         let ptr = buf.as_mut_ptr();
+        // SAFETY: `buf` holds 4 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { ptr.cast::<u32>().write_unaligned(0x1100_0000) };
         patch_aarch64_pageoff12(ptr, 0x1234, 0).unwrap();
         assert_eq!(u32::from_ne_bytes(buf), 0x1108_D000);
 
         let mut buf = [0u8; 4];
         let ptr = buf.as_mut_ptr();
+        // SAFETY: `buf` holds 4 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { ptr.cast::<u32>().write_unaligned(0xF940_0000) };
         patch_aarch64_pageoff12(ptr, 0x1230, 0).unwrap();
         assert_eq!(u32::from_ne_bytes(buf), 0xF941_1800);
@@ -415,6 +420,7 @@ mod aarch64_relocation_tests {
 
         let mut buf = [0u8; 4];
         let ptr = buf.as_mut_ptr();
+        // SAFETY: `buf` holds 4 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { ptr.cast::<u32>().write_unaligned(0x3D80_0000) };
         patch_aarch64_pageoff12(ptr, 0x1030, 0).unwrap();
         assert_eq!(u32::from_ne_bytes(buf), 0x3D80_0C00);
@@ -432,6 +438,7 @@ mod aarch64_relocation_tests {
         }
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9400_0000) };
         apply_aarch64_macho(
             buf.as_mut_ptr(),
@@ -448,6 +455,7 @@ mod aarch64_relocation_tests {
         assert_eq!(u32_at(&buf), 0x9400_0001);
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9000_0000) };
         apply_aarch64_macho(
             buf.as_mut_ptr(),
@@ -464,6 +472,7 @@ mod aarch64_relocation_tests {
         assert_eq!(u32_at(&buf), 0xB000_0000);
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x1100_0000) };
         apply_aarch64_macho(
             buf.as_mut_ptr(),
@@ -480,6 +489,7 @@ mod aarch64_relocation_tests {
         assert_eq!(u32_at(&buf), 0x1108_D000);
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9000_0000) };
         assert!(
             apply_aarch64_macho(
@@ -510,6 +520,7 @@ mod aarch64_relocation_tests {
         assert_eq!(u32_at(&buf), 0xB000_0000);
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x1100_0000) };
         assert!(
             apply_aarch64_macho(
@@ -583,6 +594,7 @@ mod aarch64_relocation_tests {
         );
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 8-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<i64>().write_unaligned(5) };
         apply_aarch64_macho(
             buf.as_mut_ptr(),
@@ -638,6 +650,7 @@ mod aarch64_relocation_tests {
 
         for r_type in [R_AARCH64_CALL26, R_AARCH64_JUMP26] {
             let mut buf = [0u8; 16];
+            // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
             unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9400_0000) };
             apply_aarch64_elf(
                 buf.as_mut_ptr(),
@@ -653,6 +666,7 @@ mod aarch64_relocation_tests {
         }
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9000_0000) };
         apply_aarch64_elf(
             buf.as_mut_ptr(),
@@ -675,12 +689,14 @@ mod aarch64_relocation_tests {
             R_AARCH64_LDST128_ABS_LO12_NC,
         ] {
             let mut buf = [0u8; 16];
+            // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
             unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x1100_0000) };
             apply_aarch64_elf(buf.as_mut_ptr(), 0x1000, 0x1234, None, None, r_type, 0).unwrap();
             assert_eq!(u32_at(&buf), 0x1108_D000);
         }
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x9000_0000) };
         assert!(
             apply_aarch64_elf(
@@ -707,6 +723,7 @@ mod aarch64_relocation_tests {
         assert_eq!(u32_at(&buf), 0xB000_0000);
 
         let mut buf = [0u8; 16];
+        // SAFETY: `buf` holds 16 writable bytes; unaligned 4-byte write is in bounds.
         unsafe { buf.as_mut_ptr().cast::<u32>().write_unaligned(0x1100_0000) };
         assert!(
             apply_aarch64_elf(
