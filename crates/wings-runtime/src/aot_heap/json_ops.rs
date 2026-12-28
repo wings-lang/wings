@@ -288,35 +288,35 @@ pub(super) unsafe fn scalar_call(
 
 pub(super) fn json_call(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: wings_abi::HeapOp,
     arguments: [i64; 3],
 ) -> Result<u64, u32> {
-    use wings_abi::*;
+    use wings_abi::HeapOp;
     match operation {
-        HEAP_JSON_NULL => write_json(ctx, b"null"),
-        HEAP_JSON_BOOL => {
+        HeapOp::JsonNull => write_json(ctx, b"null"),
+        HeapOp::JsonBool => {
             let text: &[u8] = if arguments[0] != 0 { b"true" } else { b"false" };
             write_json(ctx, text)
         }
-        HEAP_JSON_INT => write_json_int(ctx, arguments[0]),
-        HEAP_JSON_FLOAT => write_json_float(ctx, arguments[0] as u64),
-        HEAP_JSON_STR => write_json_str(ctx, arguments[0]),
-        HEAP_JSON_OBJECT => write_json(ctx, b"{}"),
-        HEAP_JSON_ARRAY => {
+        HeapOp::JsonInt => write_json_int(ctx, arguments[0]),
+        HeapOp::JsonFloat => write_json_float(ctx, arguments[0] as u64),
+        HeapOp::JsonStr => write_json_str(ctx, arguments[0]),
+        HeapOp::JsonObject => write_json(ctx, b"{}"),
+        HeapOp::JsonArray => {
             let document = collect_json_elements(ctx, arguments[0])?;
             write_json(ctx, &document)
         }
-        HEAP_JSON_RENDER => {
+        HeapOp::JsonRender => {
             // Identity conversion: the canonical document already is a
             // string-layout allocation.
             let (reference, _) = json_document(ctx, arguments[0])?;
             Ok(reference.encoded())
         }
-        HEAP_JSON_LEN => {
+        HeapOp::JsonLen => {
             let bytes = snapshot(ctx, arguments[0])?;
             ctx.with_json_work(|work| entry_count(&bytes, work) as u64)
         }
-        HEAP_JSON_KIND => {
+        HeapOp::JsonKind => {
             let (_, bytes) = json_document(ctx, arguments[0])?;
             let tag = match super::json_codec::kind(bytes) {
                 JsonKind::Null => 0,
@@ -329,20 +329,20 @@ pub(super) fn json_call(
             };
             Ok(tag)
         }
-        HEAP_JSON_PARSE => {
+        HeapOp::JsonParse => {
             let text = snapshot(ctx, arguments[1])?;
             let parsed = ctx.with_json_work(|work| canonicalize(&text, work).ok())?;
             let payload = parsed.as_deref().map(OptPayload::Text);
             write_opt(ctx, arguments[0], payload)
         }
-        HEAP_JSON_GET => {
+        HeapOp::JsonGet => {
             let key = snapshot(ctx, arguments[2])?;
             let document = snapshot(ctx, arguments[1])?;
             let found = lookup(ctx, arguments[1] as u64, &document, &key)?;
             let payload = found.map(OptPayload::Text);
             write_opt(ctx, arguments[0], payload)
         }
-        HEAP_JSON_AT | HEAP_JSON_ITEM => {
+        HeapOp::JsonAt | HeapOp::JsonItem => {
             let index = usize::try_from(arguments[2]).map_err(|_| STATUS_INVALID_ROOT)?;
             let document = snapshot(ctx, arguments[1])?;
             let found = if document.first() == Some(&b'[') && document.len() > 16 {
@@ -363,36 +363,36 @@ pub(super) fn json_call(
             } else {
                 ctx.with_json_work(|work| array_item(&document, index, work))?
             };
-            if operation == HEAP_JSON_ITEM {
+            if operation == HeapOp::JsonItem {
                 return write_json(ctx, found.ok_or(STATUS_INVALID_ROOT)?);
             }
             let payload = found.map(OptPayload::Text);
             write_opt(ctx, arguments[0], payload)
         }
-        HEAP_JSON_AS_STR => {
+        HeapOp::JsonAsStr => {
             let document = snapshot(ctx, arguments[1])?;
             let raw = ctx.with_json_work(|work| decode_string(&document, work))?;
             let payload = raw.as_deref().map(OptPayload::Text);
             write_opt(ctx, arguments[0], payload)
         }
-        HEAP_JSON_AS_INT => {
+        HeapOp::JsonAsInt => {
             let (_, document) = json_document(ctx, arguments[1])?;
             let found = as_int(document).map(OptPayload::Scalar);
             write_opt(ctx, arguments[0], found)
         }
-        HEAP_JSON_AS_FLOAT => {
+        HeapOp::JsonAsFloat => {
             let (_, document) = json_document(ctx, arguments[1])?;
             let found = as_float(document).map(|value| OptPayload::Scalar(value.to_bits() as i64));
             write_opt(ctx, arguments[0], found)
         }
-        HEAP_JSON_AS_BOOL => {
+        HeapOp::JsonAsBool => {
             let (_, document) = json_document(ctx, arguments[1])?;
             let found = as_bool(document).map(|value| OptPayload::Scalar(i64::from(value)));
             write_opt(ctx, arguments[0], found)
         }
-        HEAP_JSON_SET => write_json_set(ctx, arguments[0], arguments[1], arguments[2]),
-        HEAP_JSON_PUSH => write_json_push(ctx, arguments[0], arguments[1]),
-        HEAP_JSON_KEYS => {
+        HeapOp::JsonSet => write_json_set(ctx, arguments[0], arguments[1], arguments[2]),
+        HeapOp::JsonPush => write_json_push(ctx, arguments[0], arguments[1]),
+        HeapOp::JsonKeys => {
             let document = snapshot(ctx, arguments[0])?;
             let decoded = ctx.with_json_work(|work| keys(&document, work))?;
             let mut keys = decoded.iter().rev();

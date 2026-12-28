@@ -1,3 +1,5 @@
+use wings_abi::EffectOp;
+
 use super::ready::WakeSignal;
 use super::*;
 
@@ -19,116 +21,112 @@ impl Shared {
         effect: &mut Option<crate::execution::ProcessEffect>,
         budget: u64,
     ) -> Option<(u32, i64)> {
-        let op = effect.as_ref()?.operation;
-        let is_try = wings_abi::effect_is_try(op);
-        let base_op = wings_abi::effect_base_op(op);
-        if base_op == wings_abi::EFFECT_STOP_SELF && !is_try {
-            let eff = effect.take().expect("effect");
-            if !eff.arguments.is_empty() || eff.target != 0 {
-                return Some((wings_abi::STATUS_INVALID_CONTROL, 0));
+        let decoded = effect.as_ref()?.operation;
+        match decoded.op {
+            EffectOp::StopSelf => {
+                let eff = effect.take().expect("effect");
+                if !eff.arguments.is_empty() || eff.target != 0 {
+                    return Some((wings_abi::STATUS_INVALID_CONTROL, 0));
+                }
+                let mut state = self.lock();
+                if let Ok(actor) = state.actor_mut(self.identity, pid) {
+                    actor.mailbox.mark_stopping();
+                }
+                Some((wings_abi::STATUS_CANCELLED, 0))
             }
-            let mut state = self.lock();
-            if let Ok(actor) = state.actor_mut(self.identity, pid) {
-                actor.mailbox.mark_stopping();
+            EffectOp::CancelTimer => {
+                let eff = effect.take().expect("effect");
+                if !eff.arguments.is_empty() {
+                    return Some((wings_abi::STATUS_INVALID_CONTROL, 0));
+                }
+                if self.run_queues.closed.load(Ordering::Acquire) {
+                    return Some((wings_abi::STATUS_CANCELLED, 0));
+                }
+                let Some((shard_idx, seq)) =
+                    wings_abi::decode_timer_handle(self.identity, eff.target)
+                else {
+                    return Some((wings_abi::STATUS_OK, 0));
+                };
+                if let Some(entry) = self.timers.cancel(pid, shard_idx, seq) {
+                    drop(entry);
+                    self.publish_next_deadline();
+                    return Some((wings_abi::STATUS_OK, 1));
+                }
+                Some((wings_abi::STATUS_OK, 0))
             }
-            return Some((wings_abi::STATUS_CANCELLED, 0));
+            EffectOp::SuperviseStartDynamic => {
+                let eff = effect.take().expect("effect");
+                if self.run_queues.closed.load(Ordering::Acquire) {
+                    return Some((wings_abi::STATUS_CANCELLED, 0));
+                }
+                let Some(parent) = self.live_parent_mailbox(pid) else {
+                    return Some((wings_abi::STATUS_OK, 0));
+                };
+                Some(
+                    match self.execute_supervise_start_dynamic(
+                        pid,
+                        &parent,
+                        eff.handler,
+                        eff.arguments.as_slice(),
+                        &eff.lists,
+                        &eff.bytes,
+                    ) {
+                        Ok(cap) => (wings_abi::STATUS_OK, cap),
+                        Err(_) => (wings_abi::STATUS_INVALID_CONTROL, 0),
+                    },
+                )
+            }
+            EffectOp::SuperviseStopDynamic => {
+                let eff = effect.take().expect("effect");
+                if !eff.arguments.is_empty() {
+                    return Some((wings_abi::STATUS_INVALID_CONTROL, 0));
+                }
+                if self.run_queues.closed.load(Ordering::Acquire) {
+                    return Some((wings_abi::STATUS_CANCELLED, 0));
+                }
+                let stopped = self.execute_supervise_stop_dynamic(pid, eff.target);
+                Some((wings_abi::STATUS_OK, stopped))
+            }
+            EffectOp::SuperviseSpawn => {
+                let eff = effect.take().expect("effect");
+                if self.run_queues.closed.load(Ordering::Acquire) {
+                    return Some((wings_abi::STATUS_SPAWN_REJECTED, 0));
+                }
+                let Some(parent) = self.live_parent_mailbox(pid) else {
+                    return Some((wings_abi::STATUS_SPAWN_REJECTED, 0));
+                };
+                Some(
+                    match self.execute_supervise_spawn(
+                        pid,
+                        &parent,
+                        eff.handler,
+                        eff.arguments.as_slice(),
+                        &eff.lists,
+                        &eff.bytes,
+                    ) {
+                        Ok(()) => (wings_abi::STATUS_OK, 0),
+                        Err(_) => (wings_abi::STATUS_SPAWN_REJECTED, 0),
+                    },
+                )
+            }
+            EffectOp::SpawnSelf | EffectOp::SpawnActor => {
+                let eff = effect.take().expect("effect");
+                Some(self.effect_spawn(pid, decoded.op, decoded.is_try, &eff))
+            }
+            EffectOp::SendAfterSelf | EffectOp::SendAfter
+                if !self.run_queues.closed.load(Ordering::Acquire) =>
+            {
+                let eff = effect.take().expect("effect");
+                Some(self.execute_send_after_fast(pid, eff, budget))
+            }
+            _ => self.try_process_request_or_cancel_fast(pid, effect, budget),
         }
-        if base_op == wings_abi::EFFECT_CANCEL_TIMER && !is_try {
-            let eff = effect.take().expect("effect");
-            if !eff.arguments.is_empty() {
-                return Some((wings_abi::STATUS_INVALID_CONTROL, 0));
-            }
-            if self.run_queues.closed.load(Ordering::Acquire) {
-                return Some((wings_abi::STATUS_CANCELLED, 0));
-            }
-            let Some((shard_idx, seq)) = wings_abi::decode_timer_handle(self.identity, eff.target)
-            else {
-                return Some((wings_abi::STATUS_OK, 0));
-            };
-            if let Some(entry) = self.timers.cancel(pid, shard_idx, seq) {
-                drop(entry);
-                self.publish_next_deadline();
-                return Some((wings_abi::STATUS_OK, 1));
-            }
-            return Some((wings_abi::STATUS_OK, 0));
-        }
-        if base_op == wings_abi::EFFECT_SUPERVISE_START_DYNAMIC && !is_try {
-            let eff = effect.take().expect("effect");
-            if self.run_queues.closed.load(Ordering::Acquire) {
-                return Some((wings_abi::STATUS_CANCELLED, 0));
-            }
-            let Some(parent) = self.live_parent_mailbox(pid) else {
-                return Some((wings_abi::STATUS_OK, 0));
-            };
-            return Some(
-                match self.execute_supervise_start_dynamic(
-                    pid,
-                    &parent,
-                    eff.handler,
-                    eff.arguments.as_slice(),
-                    &eff.lists,
-                    &eff.bytes,
-                ) {
-                    Ok(cap) => (wings_abi::STATUS_OK, cap),
-                    Err(_) => (wings_abi::STATUS_INVALID_CONTROL, 0),
-                },
-            );
-        }
-        if base_op == wings_abi::EFFECT_SUPERVISE_STOP_DYNAMIC && !is_try {
-            let eff = effect.take().expect("effect");
-            if !eff.arguments.is_empty() {
-                return Some((wings_abi::STATUS_INVALID_CONTROL, 0));
-            }
-            if self.run_queues.closed.load(Ordering::Acquire) {
-                return Some((wings_abi::STATUS_CANCELLED, 0));
-            }
-            let stopped = self.execute_supervise_stop_dynamic(pid, eff.target);
-            return Some((wings_abi::STATUS_OK, stopped));
-        }
-        if base_op == wings_abi::EFFECT_SUPERVISE_SPAWN && !is_try {
-            let eff = effect.take().expect("effect");
-            if self.run_queues.closed.load(Ordering::Acquire) {
-                return Some((wings_abi::STATUS_SPAWN_REJECTED, 0));
-            }
-            let Some(parent) = self.live_parent_mailbox(pid) else {
-                return Some((wings_abi::STATUS_SPAWN_REJECTED, 0));
-            };
-            return Some(
-                match self.execute_supervise_spawn(
-                    pid,
-                    &parent,
-                    eff.handler,
-                    eff.arguments.as_slice(),
-                    &eff.lists,
-                    &eff.bytes,
-                ) {
-                    Ok(()) => (wings_abi::STATUS_OK, 0),
-                    Err(_) => (wings_abi::STATUS_SPAWN_REJECTED, 0),
-                },
-            );
-        }
-        if matches!(
-            base_op,
-            wings_abi::EFFECT_SPAWN_SELF | wings_abi::EFFECT_SPAWN_ACTOR
-        ) {
-            let eff = effect.take().expect("effect");
-            return Some(self.effect_spawn(pid, base_op, is_try, &eff));
-        }
-        if matches!(
-            base_op,
-            wings_abi::EFFECT_SEND_AFTER_SELF | wings_abi::EFFECT_SEND_AFTER
-        ) && !self.run_queues.closed.load(Ordering::Acquire)
-        {
-            let eff = effect.take().expect("effect");
-            return Some(self.execute_send_after_fast(pid, eff, budget));
-        }
-        self.try_process_request_or_cancel_fast(pid, effect, budget)
     }
 
     fn effect_spawn(
         &self,
         pid: SchedulerPid,
-        base_op: u32,
+        base_op: EffectOp,
         is_try: bool,
         effect: &crate::execution::ProcessEffect,
     ) -> (u32, i64) {
@@ -149,7 +147,7 @@ impl Shared {
         let Some(parent) = self.live_parent_mailbox(pid) else {
             return spawn_reject(wings_abi::SUBMIT_REJECT_OTHER);
         };
-        let target_mod = if base_op == wings_abi::EFFECT_SPAWN_SELF {
+        let target_mod = if base_op == EffectOp::SpawnSelf {
             parent.inner.module.clone()
         } else {
             let Some(m) = self.registered_module(effect.handler) else {
@@ -241,24 +239,16 @@ impl Shared {
         state: &mut State,
         pid: SchedulerPid,
         module: &ScalarModule,
-        base_op: u32,
+        base_op: EffectOp,
         effect: crate::execution::ProcessEffect,
         budget: u64,
     ) -> Result<(i64, WakeSignal, bool), crate::RuntimeError> {
         let is_after = matches!(
             base_op,
-            wings_abi::EFFECT_SEND_AFTER_SELF
-                | wings_abi::EFFECT_SEND_AFTER
-                | wings_abi::EFFECT_SEND_AFTER_ACTOR
+            EffectOp::SendAfterSelf | EffectOp::SendAfter | EffectOp::SendAfterActor
         );
-        let is_cross_actor = matches!(
-            base_op,
-            wings_abi::EFFECT_SEND_ACTOR | wings_abi::EFFECT_SEND_AFTER_ACTOR
-        );
-        let target = if matches!(
-            base_op,
-            wings_abi::EFFECT_SEND_SELF | wings_abi::EFFECT_SEND_AFTER_SELF
-        ) {
+        let is_cross_actor = matches!(base_op, EffectOp::SendActor | EffectOp::SendAfterActor);
+        let target = if matches!(base_op, EffectOp::SendSelf | EffectOp::SendAfterSelf) {
             pid
         } else {
             state.target(self.identity, effect.target)?
@@ -393,8 +383,8 @@ impl Shared {
             return res;
         }
         let effect = maybe_effect.expect("unconsumed slow-path effect");
-        let is_try = wings_abi::effect_is_try(effect.operation);
-        let base_op = wings_abi::effect_base_op(effect.operation);
+        let is_try = effect.operation.is_try;
+        let base_op = effect.operation.op;
         let mut drain_timers_after = false;
         let mut state = self.lock();
         if state.closed || state.actor(self.identity, pid).is_err() {
@@ -408,10 +398,8 @@ impl Shared {
             }
             let module = actor.module().clone();
             match base_op {
-                wings_abi::EFFECT_SELF_PID if !is_try && effect.arguments.is_empty() => {
-                    Ok(actor.capability())
-                }
-                wings_abi::EFFECT_SUPERVISE_CHILD_PID if !is_try && effect.arguments.is_empty() => {
+                EffectOp::SelfPid if effect.arguments.is_empty() => Ok(actor.capability()),
+                EffectOp::SuperviseChildPid if effect.arguments.is_empty() => {
                     let Some(spec) = module.manifest().supervisor.as_ref() else {
                         return Err(crate::RuntimeError::InvalidHandler);
                     };
@@ -423,20 +411,18 @@ impl Shared {
                         .child_capability(pid, effect.handler)
                         .unwrap_or(0))
                 }
-                wings_abi::EFFECT_SUPERVISE_DYNAMIC_COUNT
-                    if !is_try && effect.arguments.is_empty() =>
-                {
+                EffectOp::SuperviseDynamicCount if effect.arguments.is_empty() => {
                     let Some(count) = state.sup_tree.dynamic_count(pid) else {
                         return Err(crate::RuntimeError::InvalidHandler);
                     };
                     Ok(count as i64)
                 }
-                wings_abi::EFFECT_CANCEL_REQUEST => {
+                EffectOp::CancelRequest => {
                     state.cancel(pid, effect.target)?;
                     wake = state.wake_all_parked();
                     Ok(0)
                 }
-                wings_abi::EFFECT_DEMONITOR if !is_try && effect.arguments.is_empty() => {
+                EffectOp::Demonitor if effect.arguments.is_empty() => {
                     let Some(mon_id) =
                         wings_abi::decode_monitor_handle(self.identity, effect.target)
                     else {
@@ -448,27 +434,41 @@ impl Shared {
                     drop(cancelled);
                     Ok(i64::from(was_cancelled))
                 }
-                wings_abi::EFFECT_MONITOR => {
+                EffectOp::Monitor => {
                     self.effect_monitor_locked(&mut state, pid, &module, &effect, budget, &mut wake)
                 }
-                wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_REQUEST_ACTOR => {
+                EffectOp::Request | EffectOp::RequestActor => {
                     // Live callers always dispatch via `try_process_request_or_cancel_fast`;
                     // reaching the locked slow path means the caller became ineligible.
                     Err(crate::RuntimeError::StalePid)
                 }
-                wings_abi::EFFECT_SEND
-                | wings_abi::EFFECT_SEND_SELF
-                | wings_abi::EFFECT_SEND_ACTOR
-                | wings_abi::EFFECT_SEND_AFTER_SELF
-                | wings_abi::EFFECT_SEND_AFTER
-                | wings_abi::EFFECT_SEND_AFTER_ACTOR => {
+                EffectOp::Send
+                | EffectOp::SendSelf
+                | EffectOp::SendActor
+                | EffectOp::SendAfterSelf
+                | EffectOp::SendAfter
+                | EffectOp::SendAfterActor => {
                     let (value, send_wake, drain_after) =
                         self.effect_send_locked(&mut state, pid, &module, base_op, effect, budget)?;
                     wake = send_wake;
                     drain_timers_after = drain_after;
                     Ok(value)
                 }
-                _ => Err(crate::RuntimeError::InvalidHandler),
+                EffectOp::SelfPid
+                | EffectOp::SuperviseChildPid
+                | EffectOp::SuperviseDynamicCount
+                | EffectOp::Demonitor
+                | EffectOp::SpawnSelf
+                | EffectOp::SpawnActor
+                | EffectOp::Hostcall
+                | EffectOp::AsyncHostcall
+                | EffectOp::SuperviseSpawn
+                | EffectOp::StopSelf
+                | EffectOp::SuperviseStartDynamic
+                | EffectOp::SuperviseStopDynamic
+                | EffectOp::CancelTimer
+                | EffectOp::DeferReply
+                | EffectOp::CompleteReply => Err(crate::RuntimeError::InvalidHandler),
             }
         })();
         self.publish_signal(&mut state);
@@ -484,7 +484,7 @@ impl Shared {
     }
 }
 
-fn map_effect_error(base_op: u32, is_try: bool, err: crate::RuntimeError) -> (u32, i64) {
+fn map_effect_error(base_op: EffectOp, is_try: bool, err: crate::RuntimeError) -> (u32, i64) {
     if is_try {
         let code = match err {
             crate::RuntimeError::StalePid | crate::RuntimeError::InvalidCapability => {
@@ -493,10 +493,10 @@ fn map_effect_error(base_op: u32, is_try: bool, err: crate::RuntimeError) -> (u3
             crate::RuntimeError::ResourceExhausted(_) => {
                 if matches!(
                     base_op,
-                    wings_abi::EFFECT_SEND_AFTER_SELF
-                        | wings_abi::EFFECT_SEND_AFTER
-                        | wings_abi::EFFECT_SEND_AFTER_ACTOR
-                        | wings_abi::EFFECT_MONITOR
+                    EffectOp::SendAfterSelf
+                        | EffectOp::SendAfter
+                        | EffectOp::SendAfterActor
+                        | EffectOp::Monitor
                 ) {
                     wings_abi::SUBMIT_REJECT_LOCAL_QUOTA
                 } else {
@@ -512,17 +512,31 @@ fn map_effect_error(base_op: u32, is_try: bool, err: crate::RuntimeError) -> (u3
     }
     (
         match base_op {
-            wings_abi::EFFECT_REQUEST
-            | wings_abi::EFFECT_REQUEST_ACTOR
-            | wings_abi::EFFECT_CANCEL_REQUEST
-            | wings_abi::EFFECT_MONITOR => wings_abi::STATUS_REQUEST_REJECTED,
-            wings_abi::EFFECT_SEND
-            | wings_abi::EFFECT_SEND_ACTOR
-            | wings_abi::EFFECT_SEND_SELF
-            | wings_abi::EFFECT_SEND_AFTER_SELF
-            | wings_abi::EFFECT_SEND_AFTER
-            | wings_abi::EFFECT_SEND_AFTER_ACTOR => wings_abi::STATUS_SEND_REJECTED,
-            _ => wings_abi::STATUS_INVALID_CONTROL,
+            EffectOp::Request
+            | EffectOp::RequestActor
+            | EffectOp::CancelRequest
+            | EffectOp::Monitor => wings_abi::STATUS_REQUEST_REJECTED,
+            EffectOp::Send
+            | EffectOp::SendActor
+            | EffectOp::SendSelf
+            | EffectOp::SendAfterSelf
+            | EffectOp::SendAfter
+            | EffectOp::SendAfterActor => wings_abi::STATUS_SEND_REJECTED,
+            EffectOp::SelfPid
+            | EffectOp::SpawnSelf
+            | EffectOp::SpawnActor
+            | EffectOp::Hostcall
+            | EffectOp::AsyncHostcall
+            | EffectOp::SuperviseSpawn
+            | EffectOp::SuperviseChildPid
+            | EffectOp::StopSelf
+            | EffectOp::SuperviseStartDynamic
+            | EffectOp::SuperviseStopDynamic
+            | EffectOp::SuperviseDynamicCount
+            | EffectOp::CancelTimer
+            | EffectOp::Demonitor
+            | EffectOp::DeferReply
+            | EffectOp::CompleteReply => wings_abi::STATUS_INVALID_CONTROL,
         },
         0,
     )

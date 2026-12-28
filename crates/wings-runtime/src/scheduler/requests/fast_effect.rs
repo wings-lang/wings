@@ -3,9 +3,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use wings_abi::{
-    EFFECT_CANCEL_REQUEST, EFFECT_REQUEST, EFFECT_REQUEST_ACTOR, EFFECT_SEND_ACTOR, EffectRequest,
-    STATUS_CANCELLED, STATUS_INVALID_CONTROL, STATUS_OK, STATUS_REQUEST_REJECTED,
-    STATUS_SEND_REJECTED, SUBMIT_REJECT_LOCAL_QUOTA, SUBMIT_REJECT_OTHER,
+    DecodedEffectOp, EffectOp, EffectRequest, STATUS_CANCELLED, STATUS_INVALID_CONTROL, STATUS_OK,
+    STATUS_REQUEST_REJECTED, STATUS_SEND_REJECTED, SUBMIT_REJECT_LOCAL_QUOTA, SUBMIT_REJECT_OTHER,
     SUBMIT_REJECT_TARGET_DEAD, ScalarContext, ValueType,
 };
 
@@ -56,23 +55,25 @@ impl EffectSendTarget {
     pub(in crate::scheduler) unsafe fn try_actor_or_request_effect(
         &self,
         context: &mut ScalarContext,
+        decoded: DecodedEffectOp,
         request: &EffectRequest,
         output: &mut MaybeUninit<i64>,
         budget: u64,
     ) -> Option<u32> {
-        let base_op = wings_abi::effect_base_op(request.operation);
-        match base_op {
-            EFFECT_SEND_ACTOR => {
+        match decoded.op {
+            EffectOp::SendActor => {
                 // SAFETY: Caller upheld the `context`/`request` ABI validity contract.
-                Some(unsafe { self.execute_send_actor_inline(context, request, output, budget) })
+                Some(unsafe {
+                    self.execute_send_actor_inline(context, decoded, request, output, budget)
+                })
             }
-            EFFECT_REQUEST | EFFECT_REQUEST_ACTOR => {
+            EffectOp::Request | EffectOp::RequestActor => {
                 // SAFETY: Caller upheld the `context`/`request` ABI validity contract.
-                Some(unsafe { self.execute_request_inline(context, request, output, budget) })
+                Some(unsafe {
+                    self.execute_request_inline(context, decoded, request, output, budget)
+                })
             }
-            EFFECT_CANCEL_REQUEST if !wings_abi::effect_is_try(request.operation) => {
-                Some(self.execute_cancel_inline(request, output))
-            }
+            EffectOp::CancelRequest => Some(self.execute_cancel_inline(request, output)),
             _ => None,
         }
     }
@@ -80,11 +81,12 @@ impl EffectSendTarget {
     unsafe fn execute_send_actor_inline(
         &self,
         context: &mut ScalarContext,
+        decoded: DecodedEffectOp,
         request: &EffectRequest,
         output: &mut MaybeUninit<i64>,
         budget: u64,
     ) -> u32 {
-        let is_try = wings_abi::effect_is_try(request.operation);
+        let is_try = decoded.is_try;
         let reject = |out: &mut MaybeUninit<i64>, code: i64| {
             self.reject_inline(is_try, out, code, STATUS_SEND_REJECTED)
         };
@@ -109,7 +111,7 @@ impl EffectSendTarget {
                 // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
                 let payload_res = unsafe {
                     crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-                    let res = crate::execution::copy_effect_payload(context, request);
+                    let res = crate::execution::copy_effect_payload(context, decoded, request);
                     crate::aot_heap::AotHeap::sync_to_context_ptr(context);
                     res
                 };
@@ -170,11 +172,12 @@ impl EffectSendTarget {
     unsafe fn execute_request_inline(
         &self,
         context: &mut ScalarContext,
+        decoded: DecodedEffectOp,
         request: &EffectRequest,
         output: &mut MaybeUninit<i64>,
         budget: u64,
     ) -> u32 {
-        let is_try = wings_abi::effect_is_try(request.operation);
+        let is_try = decoded.is_try;
         if self.mailbox.is_retired()
             || self.mailbox.is_stopping()
             || self.shared.run_queues.closed.load(Ordering::Acquire)
@@ -189,7 +192,7 @@ impl EffectSendTarget {
         // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
         let payload_res = unsafe {
             crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-            let res = crate::execution::copy_effect_payload(context, request);
+            let res = crate::execution::copy_effect_payload(context, decoded, request);
             crate::aot_heap::AotHeap::sync_to_context_ptr(context);
             res
         };
@@ -197,7 +200,7 @@ impl EffectSendTarget {
             Ok(p) => p,
             Err(status) => return status,
         };
-        let is_cross = wings_abi::effect_base_op(request.operation) == EFFECT_REQUEST_ACTOR;
+        let is_cross = decoded.op == EffectOp::RequestActor;
         let (status, cap) = self.shared.execute_request_fast(
             Some(self.worker_index),
             self.mailbox.inner.pid(),
@@ -514,13 +517,10 @@ impl Shared {
         if self.run_queues.closed.load(Ordering::Acquire) || self.identity != pid.scheduler {
             return None;
         }
-        let op = effect.as_ref()?.operation;
-        let base_op = wings_abi::effect_base_op(op);
-        let is_try = wings_abi::effect_is_try(op);
-        if matches!(
-            base_op,
-            wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_REQUEST_ACTOR
-        ) {
+        let decoded = effect.as_ref()?.operation;
+        let base_op = decoded.op;
+        let is_try = decoded.is_try;
+        if matches!(base_op, EffectOp::Request | EffectOp::RequestActor) {
             let owner_mb = self.fast_slots.get(pid.slot as usize).and_then(|entry| {
                 entry
                     .with_mailbox(pid.generation, self.fast_slot_contention(), |mb| {
@@ -531,13 +531,13 @@ impl Shared {
             let eff = effect.take().expect("process effect");
             let params = FastRequestParams::from_process_effect(
                 eff,
-                base_op == wings_abi::EFFECT_REQUEST_ACTOR,
+                base_op == EffectOp::RequestActor,
                 is_try,
                 budget,
             );
             return Some(self.execute_request_fast(None, pid, &owner_mb, params));
         }
-        if op == wings_abi::EFFECT_CANCEL_REQUEST {
+        if base_op == EffectOp::CancelRequest {
             let eff_ref = effect.as_ref().expect("process effect");
             if !eff_ref.arguments.is_empty() || eff_ref.lists.mask != 0 || eff_ref.bytes.mask != 0 {
                 return None;

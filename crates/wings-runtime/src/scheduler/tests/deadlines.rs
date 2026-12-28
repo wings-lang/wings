@@ -46,7 +46,7 @@ fn running_workers_keep_delivered_timeout_ticket_while_target_cannot_start() {
                     })
                     .unwrap();
                 let effect = || crate::execution::ProcessEffect {
-                    operation: wings_abi::EFFECT_REQUEST,
+                    operation: wings_abi::DecodedEffectOp::plain(wings_abi::EffectOp::Request),
                     target: target_capability,
                     handler: 3,
                     arguments: MessageArguments::default(),

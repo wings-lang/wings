@@ -1,8 +1,7 @@
 //! Managed `bytes` slicing, concatenation, binary packing, and host-byte allocation.
 
 use wings_abi::{
-    HEAP_BYTES_SLICE, STATUS_INVALID_BYTES, STATUS_INVALID_CONTROL, STATUS_INVALID_ROOT,
-    ScalarContext,
+    HeapOp, STATUS_INVALID_BYTES, STATUS_INVALID_CONTROL, STATUS_INVALID_ROOT, ScalarContext,
 };
 
 use crate::heap::{ByteBuffer, HeapRef};
@@ -18,7 +17,7 @@ use super::context::HeapContext;
 /// entries, and `output` must be valid for writing one `u64`.
 pub(super) unsafe fn pack_call(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: HeapOp,
     argument: u64,
     output: *mut u64,
 ) -> u32 {
@@ -31,14 +30,14 @@ pub(super) unsafe fn pack_call(
     if count > wings_abi::MAX_FORMAT_PIECES {
         return STATUS_INVALID_CONTROL;
     }
-    let result = if operation == wings_abi::HEAP_JSON_EXTEND {
+    let result = if operation == HeapOp::JsonExtend {
         // SAFETY: Scratch holds `count <= MAX_FORMAT_PIECES` `u64` handles after word 0.
         let values = unsafe { std::slice::from_raw_parts(scratch.add(1), count) };
         super::json_ops::extend_array(ctx, values)
     } else {
         // SAFETY: Scratch holds `count <= MAX_FORMAT_PIECES` `[u64; 2]` pairs after word 0.
         let parts = unsafe { std::slice::from_raw_parts(scratch.add(1).cast::<[u64; 2]>(), count) };
-        if operation == wings_abi::HEAP_PACK_BYTES {
+        if operation == HeapOp::PackBytes {
             pack_bytes(ctx, parts)
         } else {
             super::json_ops::pack_object(ctx, parts)
@@ -151,10 +150,10 @@ pub(super) fn pack_bytes(ctx: &mut HeapContext<'_>, parts: &[[u64; 2]]) -> Resul
 
 pub(super) fn bytes_slice_or_concat(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: HeapOp,
     arguments: [i64; 3],
 ) -> Result<u64, u32> {
-    if operation == HEAP_BYTES_SLICE {
+    if operation == HeapOp::BytesSlice {
         let (source, start, len) = {
             let heap = ctx.heap();
             let source = heap

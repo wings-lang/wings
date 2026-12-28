@@ -343,8 +343,11 @@ unsafe extern "C" fn sup_boot_effect_call(
     }
     // SAFETY: Non-null `context.data` points exclusively to `boot_ctx` on `boot_supervisor`'s stack.
     let boot = unsafe { &mut *context.data.cast::<SupBootContext<'_>>() };
-    match request.operation {
-        wings_abi::EFFECT_SELF_PID => {
+    let Ok(decoded) = wings_abi::DecodedEffectOp::try_from(request.operation) else {
+        return STATUS_INVALID_CONTROL;
+    };
+    match decoded.op {
+        wings_abi::EffectOp::SelfPid => {
             if request.count != 0
                 || request.list_mask != 0
                 || request.bytes_mask != 0
@@ -355,11 +358,11 @@ unsafe extern "C" fn sup_boot_effect_call(
             output.write(boot.sup_capability);
             STATUS_OK
         }
-        wings_abi::EFFECT_SUPERVISE_SPAWN => {
+        wings_abi::EffectOp::SuperviseSpawn => {
             // SAFETY: `context` carries the supervisor's active `AotHeap` pointer and valid `request` payload.
             let payload_res = unsafe {
                 crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-                let res = crate::execution::copy_effect_payload(context, request);
+                let res = crate::execution::copy_effect_payload(context, decoded, request);
                 crate::aot_heap::AotHeap::sync_to_context_ptr(context);
                 res
             };

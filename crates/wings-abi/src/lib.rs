@@ -36,152 +36,6 @@ pub const HEAP_LAYOUT_INT_SLICE: u16 = u16::MAX - 3;
 pub const HEAP_LAYOUT_MAP: u16 = u16::MAX - 2;
 pub const HEAP_LAYOUT_STRING: u16 = u16::MAX - 1;
 pub const HEAP_LAYOUT_BYTES: u16 = u16::MAX;
-pub const STATUS_OK: u32 = 0;
-pub const STATUS_OVERFLOW: u32 = 1;
-pub const STATUS_DIVISION_BY_ZERO: u32 = 2;
-pub const STATUS_CANCELLED: u32 = 3;
-pub const STATUS_BUDGET_EXHAUSTED: u32 = 4;
-pub const STATUS_INVALID_CONTROL: u32 = 5;
-pub const STATUS_STACK_EXHAUSTED: u32 = 6;
-pub const STATUS_HEAP_EXHAUSTED: u32 = 7;
-pub const STATUS_INVALID_ROOT: u32 = 8;
-pub const STATUS_EMPTY_LIST: u32 = 9;
-pub const STATUS_SEND_REJECTED: u32 = 10;
-pub const STATUS_SPAWN_REJECTED: u32 = 11;
-pub const STATUS_REQUEST_REJECTED: u32 = 12;
-pub const STATUS_INVALID_BYTES: u32 = 13;
-pub const STATUS_REPLY_REJECTED: u32 = 14;
-pub const STATUS_INVALID_STRING: u32 = 15;
-pub const STATUS_INVALID_STRING_INDEX: u32 = 16;
-pub const STATUS_HOSTCALL_REJECTED: u32 = 17;
-pub const STATUS_FAILED: u32 = 18;
-pub const STATUS_TIMEOUT: u32 = 19;
-pub const EFFECT_SEND_SELF: u32 = 0;
-pub const EFFECT_SELF_PID: u32 = 1;
-pub const EFFECT_SPAWN_SELF: u32 = 2;
-pub const EFFECT_SEND: u32 = 3;
-pub const EFFECT_REQUEST: u32 = 4;
-pub const EFFECT_CANCEL_REQUEST: u32 = 5;
-pub const EFFECT_SPAWN_ACTOR: u32 = 6;
-pub const EFFECT_SEND_ACTOR: u32 = 7;
-pub const EFFECT_REQUEST_ACTOR: u32 = 8;
-pub const EFFECT_SEND_AFTER_SELF: u32 = 9;
-pub const EFFECT_SEND_AFTER: u32 = 10;
-pub const EFFECT_SEND_AFTER_ACTOR: u32 = 11;
-pub const EFFECT_MONITOR: u32 = 12;
-pub const EFFECT_HOSTCALL: u32 = 13;
-pub const EFFECT_ASYNC_HOSTCALL: u32 = 14;
-pub const EFFECT_SUPERVISE_SPAWN: u32 = 15;
-pub const EFFECT_SUPERVISE_CHILD_PID: u32 = 16;
-pub const EFFECT_STOP_SELF: u32 = 17;
-pub const EFFECT_SUPERVISE_START_DYNAMIC: u32 = 18;
-pub const EFFECT_SUPERVISE_STOP_DYNAMIC: u32 = 19;
-pub const EFFECT_SUPERVISE_DYNAMIC_COUNT: u32 = 20;
-pub const EFFECT_CANCEL_TIMER: u32 = 21;
-pub const EFFECT_DEMONITOR: u32 = 22;
-pub const EFFECT_DEFER_REPLY: u32 = 23;
-pub const EFFECT_COMPLETE_REPLY: u32 = 24;
-/// Flag bit on `EffectRequest::operation` requesting non-faulting admission
-/// rejection: on admission failure the runtime returns `STATUS_OK` and writes
-/// one of the negative `SUBMIT_REJECT_*` codes into `*output`.
-pub const EFFECT_TRY_FLAG: u32 = 1 << 31;
-pub const SUBMIT_REJECT_TARGET_FULL: i64 = -1;
-pub const SUBMIT_REJECT_TARGET_DEAD: i64 = -2;
-pub const SUBMIT_REJECT_LOCAL_QUOTA: i64 = -3;
-pub const SUBMIT_REJECT_OTHER: i64 = -4;
-
-#[inline]
-pub const fn effect_base_op(operation: u32) -> u32 {
-    operation & !EFFECT_TRY_FLAG
-}
-
-#[inline]
-pub const fn effect_is_try(operation: u32) -> bool {
-    (operation & EFFECT_TRY_FLAG) != 0
-}
-pub const HEAP_COLLECT: u32 = 2;
-pub const HEAP_EMPTY_INTS: u32 = 3;
-pub const HEAP_PREPEND_INT: u32 = 4;
-pub const HEAP_HEAD_INT: u32 = 5;
-pub const HEAP_TAIL_INTS: u32 = 6;
-pub const HEAP_IS_EMPTY_INTS: u32 = 7;
-pub const HEAP_FILL_BYTES: u32 = 8;
-pub const HEAP_BYTES_LEN: u32 = 9;
-pub const HEAP_BYTE_AT: u32 = 10;
-pub const HEAP_REPLACE_BYTE: u32 = 11;
-pub const HEAP_READ_I64_BE: u32 = 12;
-pub const HEAP_REPLACE_I64_BE: u32 = 13;
-pub const HEAP_STRING_FROM_BYTES: u32 = 14;
-pub const HEAP_STRING_BYTES: u32 = 15;
-pub const HEAP_STRING_LEN: u32 = 16;
-pub const HEAP_CONCAT_STRINGS: u32 = 17;
-pub const HEAP_STRING_LITERAL: u32 = 18;
-pub const HEAP_RECORD_NEW: u32 = 19;
-pub const HEAP_RECORD_FIELD: u32 = 20;
-pub const HEAP_EQUAL_STRINGS: u32 = 21;
-pub const HEAP_STRING_AT: u32 = 22;
-pub const HEAP_STRING_SLICE: u32 = 23;
-pub const HEAP_INT_TO_STRING: u32 = 24;
-pub const HEAP_BOOL_TO_STRING: u32 = 25;
-pub const HEAP_BYTES_LITERAL: u32 = 26;
-pub const HEAP_FORMAT_STRING: u32 = 27;
-pub const HEAP_FLOAT_TO_STRING: u32 = 42;
-pub const HEAP_FAIL_MESSAGE: u32 = 28;
-pub const HEAP_PREPEND_REF: u32 = 29;
-pub const HEAP_HEAD_REF: u32 = 30;
-pub const HEAP_TAIL_REFS: u32 = 31;
-pub const HEAP_BYTES_SLICE: u32 = 32;
-pub const HEAP_CONCAT_BYTES: u32 = 33;
-pub const HEAP_MAP_EMPTY: u32 = 34;
-pub const HEAP_MAP_LEN: u32 = 35;
-pub const HEAP_MAP_CONTAINS: u32 = 36;
-pub const HEAP_MAP_GET: u32 = 37;
-pub const HEAP_MAP_SET: u32 = 38;
-pub const HEAP_MAP_REMOVE: u32 = 39;
-pub const HEAP_MAP_KEY_AT: u32 = 40;
-pub const HEAP_MAP_VAL_AT: u32 = 41;
-/// Parses and canonicalizes a JSON document from a string argument, writing a
-/// `$Opt$json` record: the first packed argument is the opt schema index, the
-/// second is the source string. Parse failure yields the absent record.
-pub const HEAP_JSON_PARSE: u32 = 43;
-/// Canonical object/array/scalar constructors. `HEAP_JSON_INT` / `HEAP_JSON_FLOAT`
-/// take the raw scalar; non-finite floats fault with `STATUS_INVALID_ROOT`.
-pub const HEAP_JSON_NULL: u32 = 44;
-pub const HEAP_JSON_BOOL: u32 = 45;
-pub const HEAP_JSON_INT: u32 = 46;
-pub const HEAP_JSON_FLOAT: u32 = 47;
-/// Wraps string content into a canonical JSON string literal.
-pub const HEAP_JSON_STR: u32 = 48;
-/// Identity conversion exposing the canonical document as a plain string.
-pub const HEAP_JSON_RENDER: u32 = 49;
-/// Object/array construction from a typed json element list.
-pub const HEAP_JSON_ARRAY: u32 = 50;
-pub const HEAP_JSON_OBJECT: u32 = 51;
-/// Nullable container access, writing the `$Opt$` record whose schema index is
-/// packed ahead of the receiver/key/index arguments.
-pub const HEAP_JSON_GET: u32 = 52;
-pub const HEAP_JSON_AT: u32 = 53;
-/// Nullable scalar probes, same `$Opt$` result shape.
-pub const HEAP_JSON_AS_STR: u32 = 54;
-pub const HEAP_JSON_AS_INT: u32 = 55;
-pub const HEAP_JSON_AS_FLOAT: u32 = 56;
-pub const HEAP_JSON_AS_BOOL: u32 = 57;
-/// Total observers: entry count of containers (0 otherwise) and the kind tag
-/// (0 null, 1 bool, 2 int, 3 float, 4 string, 5 array, 6 object).
-pub const HEAP_JSON_LEN: u32 = 58;
-pub const HEAP_JSON_KIND: u32 = 59;
-/// Total combinators returning a new canonical document.
-pub const HEAP_JSON_SET: u32 = 60;
-pub const HEAP_JSON_PUSH: u32 = 61;
-/// Object keys as a typed string list (empty for non-objects).
-pub const HEAP_JSON_KEYS: u32 = 62;
-pub const HEAP_INT_SLICE_AT: u32 = 63;
-pub const HEAP_PACK_BYTES: u32 = 64;
-pub const HEAP_PACK_OBJECT: u32 = 65;
-pub const HEAP_JSON_ITEM: u32 = 66;
-pub const HEAP_JSON_EXTEND: u32 = 67;
-pub const HEAP_JSON_SCALAR: u32 = 68;
-pub const HEAP_STDLIB_BASE: u32 = 0x100;
 pub const PACK_U8: u64 = 1;
 pub const PACK_I64_BE: u64 = 2;
 pub const PACK_BYTES: u64 = 3;
@@ -196,10 +50,6 @@ pub const FORMAT_PIECE_STRING: u64 = 1;
 pub const FORMAT_PIECE_INT: u64 = 2;
 pub const FORMAT_PIECE_BOOL: u64 = 3;
 pub const FORMAT_PIECE_FLOAT: u64 = 4;
-/// Bit flag on `HEAP_REPLACE_BYTE` / `HEAP_REPLACE_I64_BE` indicating the
-/// compiler proved the source reference is linearly consumed (dead after the
-/// operation), permitting FBIP in-place mutation when uniquely owned.
-pub const HEAP_OP_INPLACE_FLAG: u32 = 1 << 31;
 pub const MAX_SHADOW_ROOTS: usize = 64;
 pub const MAX_RECORD_REPLY_NODES: usize = 64;
 pub const DEFAULT_MAX_STEPS: u64 = 1_000_000;
@@ -493,3 +343,7 @@ pub const fn decode_actor_handler(encoded: usize) -> (usize, usize) {
 
 mod capability;
 pub use capability::*;
+mod codes;
+pub use codes::*;
+mod heap_codes;
+pub use heap_codes::*;

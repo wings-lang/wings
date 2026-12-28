@@ -168,37 +168,46 @@ impl From<RuntimeError> for String {
 }
 
 pub(crate) fn check_status(status: u32) -> Result<(), String> {
-    use wings_abi::*;
-    match status {
-        STATUS_OK => Ok(()),
-        STATUS_OVERFLOW => Err("managed integer overflow".into()),
-        STATUS_DIVISION_BY_ZERO => Err("managed division by zero".into()),
-        STATUS_CANCELLED => Err("managed execution cancelled".into()),
-        STATUS_BUDGET_EXHAUSTED => Err("managed execution step budget exhausted".into()),
-        STATUS_INVALID_CONTROL => Err("managed execution requires a valid yield callback".into()),
-        STATUS_STACK_EXHAUSTED => Err("managed execution stack exhausted".into()),
-        STATUS_HEAP_EXHAUSTED => Err("managed record heap exhausted".into()),
-        STATUS_INVALID_ROOT => Err("managed invalid record reference or shadow roots".into()),
-        STATUS_REPLY_REJECTED => Err(
+    use wings_abi::StatusCode;
+    let Ok(code) = StatusCode::try_from(status) else {
+        return Err(format!("unknown scalar ABI status {status}"));
+    };
+    match code {
+        StatusCode::Ok => Ok(()),
+        StatusCode::Overflow => Err("managed integer overflow".into()),
+        StatusCode::DivisionByZero => Err("managed division by zero".into()),
+        StatusCode::Cancelled => Err("managed execution cancelled".into()),
+        StatusCode::BudgetExhausted => Err("managed execution step budget exhausted".into()),
+        StatusCode::InvalidControl => {
+            Err("managed execution requires a valid yield callback".into())
+        }
+        StatusCode::StackExhausted => Err("managed execution stack exhausted".into()),
+        StatusCode::HeapExhausted => Err("managed record heap exhausted".into()),
+        StatusCode::InvalidRoot => Err("managed invalid record reference or shadow roots".into()),
+        StatusCode::ReplyRejected => Err(
             "managed reply exceeds 64 nodes/integers or 65536 bytes, or its schema is invalid"
                 .into(),
         ),
-        STATUS_EMPTY_LIST => Err("managed empty IntList access".into()),
-        STATUS_INVALID_BYTES => Err("managed invalid byte buffer length, value or index".into()),
-        STATUS_INVALID_STRING => Err("managed invalid UTF-8 string or string length".into()),
-        STATUS_INVALID_STRING_INDEX => Err("managed string index or slice is out of bounds".into()),
-        STATUS_SEND_REJECTED => Err("managed send rejected by identity or quota".into()),
-        STATUS_SPAWN_REJECTED => {
+        StatusCode::EmptyList => Err("managed empty IntList access".into()),
+        StatusCode::InvalidBytes => {
+            Err("managed invalid byte buffer length, value or index".into())
+        }
+        StatusCode::InvalidString => Err("managed invalid UTF-8 string or string length".into()),
+        StatusCode::InvalidStringIndex => {
+            Err("managed string index or slice is out of bounds".into())
+        }
+        StatusCode::SendRejected => Err("managed send rejected by identity or quota".into()),
+        StatusCode::SpawnRejected => {
             Err("managed spawn rejected by capacity, initialization or quota".into())
         }
-        STATUS_REQUEST_REJECTED => {
+        StatusCode::RequestRejected => {
             Err("managed request rejected by protocol, capacity, identity or quota".into())
         }
-        STATUS_HOSTCALL_REJECTED => {
+        StatusCode::HostcallRejected => {
             Err("managed hostcall rejected by capability, timeout, payload or quota".into())
         }
-        STATUS_FAILED => Err("managed failure".into()),
-        _ => Err(format!("unknown scalar ABI status {status}")),
+        StatusCode::Failed => Err("managed failure".into()),
+        StatusCode::Timeout => Err("managed execution timed out".into()),
     }
 }
 

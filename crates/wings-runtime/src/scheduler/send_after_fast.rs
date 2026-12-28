@@ -8,8 +8,8 @@ impl Shared {
         mut effect: crate::execution::ProcessEffect,
         budget: u64,
     ) -> (u32, i64) {
-        let is_try = wings_abi::effect_is_try(effect.operation);
-        let base_op = wings_abi::effect_base_op(effect.operation);
+        let is_try = effect.operation.is_try;
+        let base_op = effect.operation.op;
         let reject = |code: i64| {
             if is_try {
                 (wings_abi::STATUS_OK, code)
@@ -20,7 +20,7 @@ impl Shared {
         if !(0..=86_400_000).contains(&effect.timeout_ms) {
             return reject(wings_abi::SUBMIT_REJECT_OTHER);
         }
-        let target = if base_op == wings_abi::EFFECT_SEND_AFTER_SELF {
+        let target = if base_op == wings_abi::EffectOp::SendAfterSelf {
             pid
         } else {
             let Some((slot, generation)) =

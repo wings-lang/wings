@@ -263,7 +263,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                         .capability();
                     let baseline = root.used();
                     let effect = crate::execution::ProcessEffect {
-                        operation: wings_abi::EFFECT_REQUEST,
+                        operation: wings_abi::DecodedEffectOp::plain(wings_abi::EffectOp::Request),
                         target: target_capability,
                         handler: 3,
                         arguments: MessageArguments::default(),

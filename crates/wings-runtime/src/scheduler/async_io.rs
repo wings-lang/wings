@@ -319,8 +319,8 @@ impl Shared {
         let completion_account = account.clone();
         let callback: crate::host::async_driver::AsyncCompletion =
             Box::new(move |_job_id, status, response| {
-                let outcome = match status {
-                    wings_abi::STATUS_OK => match response {
+                let outcome = match wings_abi::StatusCode::try_from(status) {
+                    Ok(wings_abi::StatusCode::Ok) => match response {
                         Some(response) => {
                             let (data, charge) = response.into_parts();
                             match crate::BytesReply::from_owned(&completion_account, data, charge) {
@@ -330,8 +330,8 @@ impl Shared {
                         }
                         None => crate::RequestOutcome::Failed,
                     },
-                    wings_abi::STATUS_TIMEOUT => crate::RequestOutcome::TimedOut,
-                    wings_abi::STATUS_CANCELLED => crate::RequestOutcome::Cancelled,
+                    Ok(wings_abi::StatusCode::Timeout) => crate::RequestOutcome::TimedOut,
+                    Ok(wings_abi::StatusCode::Cancelled) => crate::RequestOutcome::Cancelled,
                     _ => crate::RequestOutcome::Failed,
                 };
                 shared.complete_async_io(req_index, req_gen, outcome);
@@ -426,7 +426,7 @@ impl Shared {
         let Ok(capability) = std::str::from_utf8(cap_raw) else {
             return (wings_abi::STATUS_INVALID_STRING, 0);
         };
-        let is_try = wings_abi::effect_is_try(effect.operation);
+        let is_try = effect.operation.is_try;
         let timeout = Duration::from_millis(effect.timeout_ms as u64);
         match self.submit_async_io(
             pid,

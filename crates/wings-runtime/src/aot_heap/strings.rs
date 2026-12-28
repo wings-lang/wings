@@ -1,6 +1,8 @@
 //! Managed `str` and literal-loading heap operations with chunked UTF-8
 //! validation and budgeted equality checks.
 
+use wings_abi::HeapOp;
+
 use super::context::HeapContext;
 use super::format::format_f64;
 use super::*;
@@ -181,119 +183,66 @@ fn string_at(ctx: &mut HeapContext<'_>, reference: HeapRef, index: usize) -> Res
     Ok(text.chars().next().ok_or(wings_abi::STATUS_INVALID_ROOT)? as u32 as u64)
 }
 
-pub(super) fn string_call(
+pub(super) fn trim_string(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    mode: wings_stdlib::Runtime,
     arguments: [i64; 3],
 ) -> Result<u64, u32> {
-    use wings_abi::{
-        HEAP_CONCAT_STRINGS, HEAP_STRING_AT, HEAP_STRING_FROM_BYTES, HEAP_STRING_LEN,
-        HEAP_STRING_SLICE, STATUS_INVALID_STRING, STATUS_INVALID_STRING_INDEX,
-    };
-    let from_bytes = operation == HEAP_STRING_FROM_BYTES;
+    use wings_stdlib::Runtime::{TrimEnd, TrimStart};
     let source = ctx
         .heap()
         .heap
         .import_reference(arguments[0] as u64)
         .map_err(|_| STATUS_INVALID_ROOT)?;
-    if operation == HEAP_STRING_LEN {
-        let heap = ctx.heap();
-        // Same contract as the byte reads: codegen serves `StringLen` inline
-        // without published roots, so this path must never allocate (the only
-        // GC trigger) or checkpoint.
-        let allocated_before = heap.heap.stats().allocated;
-        let char_len = heap
+    let length = ctx
+        .heap()
+        .heap
+        .string_view(source)
+        .map_err(|_| STATUS_INVALID_ROOT)?
+        .0
+        .len();
+    let mut scan = wings_stdlib::text::Trim::default();
+    let mut offset = 0;
+    while offset < length {
+        ctx.checkpoint(true)?;
+        let data = ctx
+            .heap()
             .heap
-            .string_char_len(source)
+            .string_bytes(source)
             .map_err(|_| STATUS_INVALID_ROOT)?;
-        debug_assert_eq!(heap.heap.stats().allocated, allocated_before);
-        return Ok(char_len as u64);
+        let end = (offset + 256).min(data.len());
+        let (chunk, _) = utf8_chunk_chars(&data[offset..end], end < data.len())?;
+        scan.push(chunk);
+        offset += chunk.len();
     }
-    if operation == HEAP_STRING_AT {
-        let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_STRING_INDEX)?;
-        return string_at(ctx, source, index);
-    }
-    let mut sources = [Some(source), None];
-    let mut ranges = [(0, 0); 2];
-    let mut char_counts = [0usize; 2];
-    if from_bytes {
-        char_counts[0] = validate_utf8_bytes_count(ctx, source)?;
-    }
-    if operation == HEAP_CONCAT_STRINGS {
-        sources[1] = Some(
-            ctx.heap()
-                .heap
-                .import_reference(arguments[1] as u64)
-                .map_err(|_| STATUS_INVALID_ROOT)?,
-        );
-    }
-    let mut lengths = [0usize; 2];
-    {
-        let heap = ctx.heap();
-        for (index, reference) in sources.iter().enumerate() {
-            if let Some(reference) = reference {
-                if from_bytes {
-                    lengths[index] = heap
-                        .heap
-                        .bytes(*reference)
-                        .map_err(|_| STATUS_INVALID_ROOT)?
-                        .len();
-                } else {
-                    let (bytes, chars) = heap
-                        .heap
-                        .string_view(*reference)
-                        .map_err(|_| STATUS_INVALID_ROOT)?;
-                    lengths[index] = bytes.len();
-                    char_counts[index] = chars;
-                }
-                ranges[index] = (0, lengths[index]);
-            }
-        }
-    }
-    let mut result_chars = char_counts[0].saturating_add(char_counts[1]);
-    use wings_stdlib::Runtime::{Trim, TrimEnd, TrimStart};
-    if let Some(mode @ (Trim | TrimStart | TrimEnd)) = operation
-        .checked_sub(wings_abi::HEAP_STDLIB_BASE)
-        .and_then(wings_stdlib::Runtime::from_id)
-    {
-        let mut scan = wings_stdlib::text::Trim::default();
-        let mut offset = 0;
-        while offset < lengths[0] {
-            ctx.checkpoint(true)?;
-            let data = ctx
-                .heap()
-                .heap
-                .string_bytes(source)
-                .map_err(|_| STATUS_INVALID_ROOT)?;
-            let end = (offset + 256).min(data.len());
-            let (chunk, _) = utf8_chunk_chars(&data[offset..end], end < data.len())?;
-            scan.push(chunk);
-            offset += chunk.len();
-        }
-        let (range, scalars) = match mode {
-            TrimStart => scan.finish_start(),
-            TrimEnd => scan.finish_end(),
-            _ => scan.finish(),
-        };
-        ranges[0] = (range.start, range.len());
-        lengths[0] = range.len();
-        result_chars = scalars;
-    }
-    if operation == HEAP_STRING_SLICE {
-        let start = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_STRING_INDEX)?;
-        let slice_chars = usize::try_from(arguments[2]).map_err(|_| STATUS_INVALID_STRING_INDEX)?;
-        let end = start
-            .checked_add(slice_chars)
-            .ok_or(STATUS_INVALID_STRING_INDEX)?;
-        let (byte_start, byte_end) = string_byte_range(ctx, source, start, end)?;
-        ranges[0] = (byte_start, byte_end - byte_start);
-        lengths[0] = ranges[0].1;
-        result_chars = slice_chars;
-    }
-    let length = lengths[0]
-        .checked_add(lengths[1])
+    let (range, scalars) = match mode {
+        TrimStart => scan.finish_start(),
+        TrimEnd => scan.finish_end(),
+        _ => scan.finish(),
+    };
+    copy_string_ranges(
+        ctx,
+        [Some(source), None],
+        [(range.start, range.len()), (0, 0)],
+        false,
+        false,
+        scalars,
+    )
+}
+
+fn copy_string_ranges(
+    ctx: &mut HeapContext<'_>,
+    sources: [Option<HeapRef>; 2],
+    ranges: [(usize, usize); 2],
+    from_bytes: bool,
+    as_bytes: bool,
+    result_chars: usize,
+) -> Result<u64, u32> {
+    let length = ranges[0]
+        .1
+        .checked_add(ranges[1].1)
         .filter(|length| *length <= crate::heap::MAX_BYTES)
-        .ok_or(STATUS_INVALID_STRING)?;
+        .ok_or(wings_abi::STATUS_INVALID_STRING)?;
     let mut buffer = ctx.acquire_buffer(length)?;
     for (reference, (source_offset, length)) in sources.into_iter().zip(ranges) {
         if let Some(reference) = reference {
@@ -317,11 +266,96 @@ pub(super) fn string_call(
             }
         }
     }
-    if operation == wings_abi::HEAP_STRING_BYTES {
+    if as_bytes {
         ctx.commit_buffer(buffer)
     } else {
         ctx.commit_string(buffer, result_chars)
     }
+}
+
+pub(super) fn string_call(
+    ctx: &mut HeapContext<'_>,
+    operation: HeapOp,
+    arguments: [i64; 3],
+) -> Result<u64, u32> {
+    use wings_abi::STATUS_INVALID_STRING_INDEX;
+    let from_bytes = operation == HeapOp::StringFromBytes;
+    let source = ctx
+        .heap()
+        .heap
+        .import_reference(arguments[0] as u64)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    if operation == HeapOp::StringLen {
+        let heap = ctx.heap();
+        // Same contract as the byte reads: codegen serves `StringLen` inline
+        // without published roots, so this path must never allocate (the only
+        // GC trigger) or checkpoint.
+        let allocated_before = heap.heap.stats().allocated;
+        let char_len = heap
+            .heap
+            .string_char_len(source)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        debug_assert_eq!(heap.heap.stats().allocated, allocated_before);
+        return Ok(char_len as u64);
+    }
+    if operation == HeapOp::StringAt {
+        let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_STRING_INDEX)?;
+        return string_at(ctx, source, index);
+    }
+    let mut sources = [Some(source), None];
+    let mut ranges = [(0, 0); 2];
+    let mut char_counts = [0usize; 2];
+    if from_bytes {
+        char_counts[0] = validate_utf8_bytes_count(ctx, source)?;
+    }
+    if operation == HeapOp::ConcatStrings {
+        sources[1] = Some(
+            ctx.heap()
+                .heap
+                .import_reference(arguments[1] as u64)
+                .map_err(|_| STATUS_INVALID_ROOT)?,
+        );
+    }
+    {
+        let heap = ctx.heap();
+        for (index, reference) in sources.iter().enumerate() {
+            if let Some(reference) = reference {
+                let len = if from_bytes {
+                    heap.heap
+                        .bytes(*reference)
+                        .map_err(|_| STATUS_INVALID_ROOT)?
+                        .len()
+                } else {
+                    let (bytes, chars) = heap
+                        .heap
+                        .string_view(*reference)
+                        .map_err(|_| STATUS_INVALID_ROOT)?;
+                    char_counts[index] = chars;
+                    bytes.len()
+                };
+                ranges[index] = (0, len);
+            }
+        }
+    }
+    let mut result_chars = char_counts[0].saturating_add(char_counts[1]);
+    if operation == HeapOp::StringSlice {
+        let start = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_STRING_INDEX)?;
+        let slice_chars = usize::try_from(arguments[2]).map_err(|_| STATUS_INVALID_STRING_INDEX)?;
+        let end = start
+            .checked_add(slice_chars)
+            .ok_or(STATUS_INVALID_STRING_INDEX)?;
+        let (byte_start, byte_end) = string_byte_range(ctx, source, start, end)?;
+        ranges[0] = (byte_start, byte_end - byte_start);
+        result_chars = slice_chars;
+    }
+    copy_string_ranges(
+        ctx,
+        sources,
+        ranges,
+        from_bytes,
+        operation == HeapOp::StringBytes,
+        result_chars,
+    )
 }
 
 /// Allocates a managed `str` from a compiled read-only literal `(ptr, len)`.
@@ -457,15 +491,12 @@ pub(super) fn equal_strings(ctx: &mut HeapContext<'_>, arguments: [i64; 3]) -> R
 /// `true`/`false`, or the canonical float rendering.
 pub(super) fn scalar_to_string(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: HeapOp,
     argument: u64,
 ) -> Result<u64, u32> {
-    if matches!(
-        operation,
-        wings_abi::HEAP_INT_TO_STRING | wings_abi::HEAP_BOOL_TO_STRING
-    ) {
+    if matches!(operation, HeapOp::IntToString | HeapOp::BoolToString) {
         let mut decimal = [0u8; 24];
-        let text: &[u8] = if operation == wings_abi::HEAP_INT_TO_STRING {
+        let text: &[u8] = if operation == HeapOp::IntToString {
             format_i64_decimal(argument as i64, &mut decimal)
         } else {
             match argument {

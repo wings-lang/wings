@@ -386,7 +386,10 @@ fn try_ask_rejection_leaves_no_request_slot_or_quota_reservation() {
     wait_for_actor_retirement(&handle, dead_target);
 
     let make_try_ask = |cap: i64, timeout_ms: i64| crate::execution::ProcessEffect {
-        operation: wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_TRY_FLAG,
+        operation: wings_abi::DecodedEffectOp::decode(
+            wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_TRY_FLAG,
+        )
+        .unwrap(),
         target: cap,
         handler: 3,
         arguments: MessageArguments::default(),

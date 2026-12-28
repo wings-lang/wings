@@ -343,8 +343,11 @@ impl EffectSendTarget {
         // SAFETY: Caller guarantees `output` is non-null, aligned, and uniquely writable;
         // `MaybeUninit<i64>` permits an uninitialized caller stack slot.
         let output = unsafe { &mut *output.cast::<std::mem::MaybeUninit<i64>>() };
-        let is_try = wings_abi::effect_is_try(request.operation);
-        let base_op = wings_abi::effect_base_op(request.operation);
+        let Ok(decoded) = wings_abi::DecodedEffectOp::try_from(request.operation) else {
+            return Some(wings_abi::STATUS_INVALID_CONTROL);
+        };
+        let is_try = decoded.is_try;
+        let base_op = decoded.op;
         let reject = |output: &mut std::mem::MaybeUninit<i64>, code: i64| {
             if self.shared.run_queues.closed.load(Ordering::Acquire) || self.mailbox.is_retired() {
                 wings_abi::STATUS_CANCELLED
@@ -356,7 +359,7 @@ impl EffectSendTarget {
             }
         };
         match base_op {
-            wings_abi::EFFECT_SELF_PID if !is_try => {
+            wings_abi::EffectOp::SelfPid => {
                 if request.count != 0
                     || request.list_mask != 0
                     || request.bytes_mask != 0
@@ -377,7 +380,7 @@ impl EffectSendTarget {
                 output.write(self.capability);
                 Some(wings_abi::STATUS_OK)
             }
-            wings_abi::EFFECT_SPAWN_SELF | wings_abi::EFFECT_SPAWN_ACTOR => {
+            wings_abi::EffectOp::SpawnSelf | wings_abi::EffectOp::SpawnActor => {
                 if !on_host_stack
                     || request.count != 0
                     || request.list_mask != 0
@@ -403,7 +406,7 @@ impl EffectSendTarget {
                         wings_abi::STATUS_SPAWN_REJECTED
                     });
                 }
-                let spawned = if base_op == wings_abi::EFFECT_SPAWN_SELF {
+                let spawned = if base_op == wings_abi::EffectOp::SpawnSelf {
                     self.shared
                         .spawn_child(&self.mailbox.inner.module, &self.mailbox)
                 } else {
@@ -431,7 +434,7 @@ impl EffectSendTarget {
                     }),
                 }
             }
-            wings_abi::EFFECT_SEND_SELF | wings_abi::EFFECT_SEND => {
+            wings_abi::EffectOp::SendSelf | wings_abi::EffectOp::Send => {
                 if self.mailbox.is_retired()
                     || self.mailbox.is_stopping()
                     || self.shared.run_queues.closed.load(Ordering::Acquire)
@@ -444,7 +447,7 @@ impl EffectSendTarget {
                     // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
                     let payload_res = unsafe {
                         crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-                        let res = crate::execution::copy_effect_payload(context, request);
+                        let res = crate::execution::copy_effect_payload(context, decoded, request);
                         crate::aot_heap::AotHeap::sync_to_context_ptr(context);
                         res
                     };
@@ -500,7 +503,7 @@ impl EffectSendTarget {
                         Err(Some(code)) => (reject(output, code), None),
                     }
                 };
-                let (status, to_enqueue) = if base_op == wings_abi::EFFECT_SEND_SELF {
+                let (status, to_enqueue) = if base_op == wings_abi::EffectOp::SendSelf {
                     deliver(&self.mailbox, output)
                 } else {
                     let Some((slot, generation)) =
@@ -525,7 +528,9 @@ impl EffectSendTarget {
                 Some(status)
             }
             // SAFETY: Caller upheld the `try_effect` contract for `context` and `request`.
-            _ => unsafe { self.try_actor_or_request_effect(context, request, output, budget) },
+            _ => unsafe {
+                self.try_actor_or_request_effect(context, decoded, request, output, budget)
+            },
         }
     }
 }

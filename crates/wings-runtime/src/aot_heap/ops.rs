@@ -1,6 +1,8 @@
 //! C ABI entry point (`heap_call`) and safe `HeapContext` dispatch for managed
 //! record, bytes, string, map, JSON, list, and GC operations.
 
+use wings_abi::{DecodedHeapOp, HeapOp};
+
 use super::context::HeapContext;
 use super::strings::{bytes_literal, equal_strings, scalar_to_string, string_call, string_literal};
 use super::*;
@@ -28,20 +30,17 @@ unsafe fn write_result(output: *mut u64, result: Result<u64, u32>) -> u32 {
 
 fn byte_call(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: HeapOp,
     inplace: bool,
     arguments: [i64; 3],
 ) -> Result<u64, u32> {
-    use wings_abi::{
-        HEAP_BYTE_AT, HEAP_BYTES_LEN, HEAP_FILL_BYTES, HEAP_READ_I64_BE, HEAP_REPLACE_I64_BE,
-        STATUS_INVALID_BYTES,
-    };
-    let width = if operation == HEAP_READ_I64_BE || operation == HEAP_REPLACE_I64_BE {
+    use wings_abi::STATUS_INVALID_BYTES;
+    let width = if matches!(operation, HeapOp::ReadI64Be | HeapOp::ReplaceI64Be) {
         8
     } else {
         1
     };
-    let (length, source, index, value) = if operation == HEAP_FILL_BYTES {
+    let (length, source, index, value) = if operation == HeapOp::FillBytes {
         let length = usize::try_from(arguments[0])
             .ok()
             .filter(|length| *length <= crate::heap::MAX_BYTES)
@@ -64,7 +63,7 @@ fn byte_call(
             .heap
             .bytes(reference)
             .map_err(|_| STATUS_INVALID_ROOT)?;
-        if operation == HEAP_BYTES_LEN {
+        if operation == HeapOp::BytesLen {
             debug_assert_eq!(heap.heap.stats().allocated, allocated_before);
             return Ok(bytes.len() as u64);
         }
@@ -76,18 +75,18 @@ fn byte_call(
                     .is_some_and(|end| end <= bytes.len())
             })
             .ok_or(STATUS_INVALID_BYTES)?;
-        if operation == HEAP_BYTE_AT {
+        if operation == HeapOp::ByteAt {
             debug_assert_eq!(heap.heap.stats().allocated, allocated_before);
             return Ok(u64::from(bytes[index]));
         }
-        if operation == HEAP_READ_I64_BE {
+        if operation == HeapOp::ReadI64Be {
             let value: [u8; 8] = bytes[index..index + 8]
                 .try_into()
                 .map_err(|_| STATUS_INVALID_BYTES)?;
             debug_assert_eq!(heap.heap.stats().allocated, allocated_before);
             return Ok(i64::from_be_bytes(value) as u64);
         }
-        let value = if operation == HEAP_REPLACE_I64_BE {
+        let value = if operation == HeapOp::ReplaceI64Be {
             arguments[2] as u64
         } else {
             u64::from(u8::try_from(arguments[2]).map_err(|_| STATUS_INVALID_BYTES)?)
@@ -168,7 +167,7 @@ fn byte_call(
 
 unsafe fn handle_record_op(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: HeapOp,
     argument: u64,
 ) -> Result<u64, u32> {
     if argument == 0 {
@@ -182,7 +181,7 @@ unsafe fn handle_record_op(
         .and_then(|index| ctx.heap().named_layouts().get(index))
         .copied()
         .ok_or(STATUS_INVALID_ROOT)?;
-    if operation == wings_abi::HEAP_RECORD_NEW {
+    if operation == HeapOp::RecordNew {
         let mut values = [RecordValue::Unit; wings_abi::MAX_RECORD_FIELDS];
         let heap = ctx.heap();
         for (index, value) in values[..named.count].iter_mut().enumerate() {
@@ -257,12 +256,12 @@ fn handle_fail_message(ctx: &mut HeapContext<'_>, argument: u64) -> Result<(), u
 
 unsafe fn handle_list_op(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: HeapOp,
     argument: u64,
     output: *mut u64,
 ) -> Result<u64, u32> {
     match operation {
-        HEAP_EMPTY_INTS => {
+        HeapOp::EmptyInts => {
             if let Some(reference) = ctx.heap().valid_cached_empty_list() {
                 return Ok(reference.encoded());
             }
@@ -273,7 +272,7 @@ unsafe fn handle_list_op(
             heap.set_cached_empty_list_ref(valid);
             Ok(value)
         }
-        HEAP_PREPEND_INT | HEAP_PREPEND_REF => {
+        HeapOp::PrependInt | HeapOp::PrependRef => {
             // SAFETY: Prepend callers pass the tail handle in `*output`.
             let tail_encoded = unsafe { *output };
             let (layout, values) = {
@@ -281,7 +280,7 @@ unsafe fn handle_list_op(
                 let tail = heap
                     .list_reference(tail_encoded)
                     .map_err(|_| STATUS_INVALID_ROOT)?;
-                if operation == HEAP_PREPEND_INT {
+                if operation == HeapOp::PrependInt {
                     (
                         heap.heap.layout_for_index(1),
                         [RecordValue::Int(argument as i64), RecordValue::Ref(tail)],
@@ -299,7 +298,7 @@ unsafe fn handle_list_op(
             };
             ctx.allocate_managed(layout, &values)
         }
-        wings_abi::HEAP_INT_SLICE_AT => {
+        HeapOp::IntSliceAt => {
             let heap = ctx.heap();
             let reference = heap
                 .heap
@@ -319,7 +318,11 @@ unsafe fn handle_list_op(
             }
             Ok(crate::heap::decode_int_slice_at(bytes, start + offset as usize) as u64)
         }
-        HEAP_HEAD_INT | HEAP_TAIL_INTS | HEAP_HEAD_REF | HEAP_TAIL_REFS | HEAP_IS_EMPTY_INTS => {
+        HeapOp::HeadInt
+        | HeapOp::TailInts
+        | HeapOp::HeadRef
+        | HeapOp::TailRefs
+        | HeapOp::IsEmptyInts => {
             super::shared_transfer::handle_list_query(ctx, operation, argument)
         }
         _ => Err(STATUS_INVALID_CONTROL),
@@ -365,173 +368,205 @@ unsafe fn heap_call_inner(
     argument: u64,
     output: *mut u64,
 ) -> u32 {
-    if matches!(
-        operation,
-        wings_abi::HEAP_PACK_BYTES | wings_abi::HEAP_PACK_OBJECT | wings_abi::HEAP_JSON_EXTEND
-    ) {
-        // SAFETY: Forwarded ABI scratch/output preconditions from `heap_call`.
-        return unsafe { super::bytes_ops::pack_call(ctx, operation, argument, output) };
-    }
-    if operation == wings_abi::HEAP_EQUAL_STRINGS {
-        // SAFETY: `read_triple_args` validates non-null scratch; `write_result` writes `*output`.
-        return unsafe {
-            write_result(
-                output,
-                read_triple_args(argument).and_then(|args| equal_strings(ctx, args)),
-            )
-        };
-    }
-    if matches!(
-        operation,
-        wings_abi::HEAP_RECORD_NEW | wings_abi::HEAP_RECORD_FIELD
-    ) {
-        // SAFETY: Forwarded record-op scratch/output preconditions from `heap_call`.
-        return unsafe { write_result(output, handle_record_op(ctx, operation, argument)) };
-    }
-    let inplace = (operation & wings_abi::HEAP_OP_INPLACE_FLAG) != 0;
-    let base_op = operation & !wings_abi::HEAP_OP_INPLACE_FLAG;
-    if base_op == wings_abi::HEAP_FORMAT_STRING {
-        // SAFETY: Forwarded format-string scratch/output preconditions from `heap_call`.
-        return unsafe {
-            write_result(
-                output,
-                super::format::format_string(ctx, inplace, argument as usize),
-            )
-        };
-    }
-    let stdlib = operation
-        .checked_sub(wings_abi::HEAP_STDLIB_BASE)
-        .and_then(wings_stdlib::Runtime::from_id);
-    if (wings_abi::HEAP_STRING_FROM_BYTES..=wings_abi::HEAP_STRING_LITERAL).contains(&base_op)
-        || stdlib.is_some()
-        || matches!(
-            base_op,
-            wings_abi::HEAP_STRING_AT | wings_abi::HEAP_STRING_SLICE
-        )
-    {
-        // SAFETY: Forwarded triple-argument scratch/output preconditions from `heap_call`.
-        let arguments = match unsafe { read_triple_args(argument) } {
-            Ok(args) => args,
-            Err(status) => return status,
-        };
-        if inplace && base_op == wings_abi::HEAP_CONCAT_STRINGS {
-            match super::format::try_concat_in_place(ctx, arguments) {
-                Ok(Some(value)) => {
-                    // SAFETY: `output` is non-null and writable.
-                    return unsafe { write_result(output, Ok(value)) };
-                }
-                Ok(None) => {}
+    let Ok(decoded) = DecodedHeapOp::try_from(operation) else {
+        return STATUS_INVALID_CONTROL;
+    };
+    let (op, inplace) = match decoded {
+        DecodedHeapOp::Stdlib(id) => {
+            let Some(function) = wings_stdlib::Runtime::from_id(id) else {
+                return STATUS_INVALID_CONTROL;
+            };
+            // SAFETY: Forwarded triple-argument scratch/output preconditions from `heap_call`.
+            let arguments = match unsafe { read_triple_args(argument) } {
+                Ok(args) => args,
                 Err(status) => return status,
+            };
+            // SAFETY: `output` is non-null and writable.
+            return unsafe {
+                write_result(output, super::text_ops::call(ctx, function, arguments))
+            };
+        }
+        DecodedHeapOp::BuiltIn { op, inplace } => (op, inplace),
+    };
+    match op {
+        HeapOp::PackBytes | HeapOp::PackObject | HeapOp::JsonExtend => {
+            // SAFETY: Forwarded ABI scratch/output preconditions from `heap_call`.
+            unsafe { super::bytes_ops::pack_call(ctx, op, argument, output) }
+        }
+        HeapOp::EqualStrings => {
+            // SAFETY: `read_triple_args` validates non-null scratch; `write_result` writes `*output`.
+            unsafe {
+                write_result(
+                    output,
+                    read_triple_args(argument).and_then(|args| equal_strings(ctx, args)),
+                )
             }
         }
-        let result = if let Some(function) = stdlib {
-            super::text_ops::call(ctx, function, arguments)
-        } else if base_op == wings_abi::HEAP_STRING_LITERAL {
-            // SAFETY: Compiled string literal passes a static `(ptr, len)` pair.
-            unsafe { string_literal(ctx, arguments) }
-        } else {
-            string_call(ctx, base_op, arguments)
-        };
-        // SAFETY: `output` is non-null and writable.
-        return unsafe { write_result(output, result) };
-    }
-    if operation == wings_abi::HEAP_BYTES_LITERAL {
-        // SAFETY: Compiled bytes literal passes a static `(ptr, len)` pair in scratch.
-        return unsafe {
-            write_result(
-                output,
-                read_triple_args(argument).and_then(|args| bytes_literal(ctx, args)),
-            )
-        };
-    }
-    if matches!(
-        operation,
-        wings_abi::HEAP_INT_TO_STRING
-            | wings_abi::HEAP_BOOL_TO_STRING
-            | wings_abi::HEAP_FLOAT_TO_STRING
-    ) {
-        // SAFETY: `output` is non-null and writable.
-        return unsafe { write_result(output, scalar_to_string(ctx, operation, argument)) };
-    }
-    if (wings_abi::HEAP_FILL_BYTES..=wings_abi::HEAP_REPLACE_I64_BE).contains(&base_op) {
-        // SAFETY: Forwarded triple-argument scratch/output preconditions.
-        return unsafe {
-            write_result(
-                output,
-                read_triple_args(argument).and_then(|args| byte_call(ctx, base_op, inplace, args)),
-            )
-        };
-    }
-    if matches!(
-        base_op,
-        wings_abi::HEAP_BYTES_SLICE | wings_abi::HEAP_CONCAT_BYTES
-    ) {
-        // SAFETY: Forwarded triple-argument scratch/output preconditions.
-        return unsafe {
-            write_result(
-                output,
-                read_triple_args(argument)
-                    .and_then(|args| super::bytes_ops::bytes_slice_or_concat(ctx, base_op, args)),
-            )
-        };
-    }
-    if operation == wings_abi::HEAP_MAP_EMPTY {
-        // SAFETY: `output` is non-null and writable.
-        return unsafe { write_result(output, super::map_ops::map_empty(ctx, argument)) };
-    }
-    if operation == wings_abi::HEAP_MAP_LEN {
-        // SAFETY: `output` is non-null and writable.
-        return unsafe { write_result(output, super::map_ops::map_len(ctx, argument)) };
-    }
-    if (wings_abi::HEAP_MAP_CONTAINS..=wings_abi::HEAP_MAP_VAL_AT).contains(&operation)
-        || base_op == wings_abi::HEAP_MAP_SET
-    {
-        // SAFETY: Forwarded triple-argument scratch/output preconditions.
-        return unsafe {
-            write_result(
-                output,
-                read_triple_args(argument)
-                    .and_then(|args| super::map_ops::map_call(ctx, base_op, args, inplace)),
-            )
-        };
-    }
-    if operation == wings_abi::HEAP_JSON_SCALAR {
-        // SAFETY: Forwarded JSON scalar scratch/output preconditions.
-        return unsafe { super::json_ops::scalar_call(ctx, argument, output) };
-    }
-    if operation == wings_abi::HEAP_JSON_ITEM
-        || (wings_abi::HEAP_JSON_PARSE..=wings_abi::HEAP_JSON_KEYS).contains(&operation)
-    {
-        let arguments = if argument == 0 {
-            [0, 0, 0]
-        } else {
-            // SAFETY: Non-zero `argument` points to a compiled `[i64; 3]` scratch slot.
-            unsafe { *(argument as usize as *const [i64; 3]) }
-        };
-        // SAFETY: `output` is non-null and writable.
-        return unsafe {
-            write_result(
-                output,
-                super::json_ops::json_call(ctx, operation, arguments),
-            )
-        };
-    }
-    if operation == wings_abi::HEAP_FAIL_MESSAGE {
-        if let Err(status) = handle_fail_message(ctx, argument) {
-            return status;
+        HeapOp::RecordNew | HeapOp::RecordField => {
+            // SAFETY: Forwarded record-op scratch/output preconditions from `heap_call`.
+            unsafe { write_result(output, handle_record_op(ctx, op, argument)) }
         }
-        // SAFETY: `output` is non-null and writable.
-        unsafe { *output = 0 };
-        return wings_abi::STATUS_FAILED;
-    }
-    if operation == HEAP_COLLECT {
-        if let Err(status) = ctx.collect_managed() {
-            return status;
+        HeapOp::FormatString => {
+            // SAFETY: Forwarded format-string scratch/output preconditions from `heap_call`.
+            unsafe {
+                write_result(
+                    output,
+                    super::format::format_string(ctx, inplace, argument as usize),
+                )
+            }
         }
-        // SAFETY: `output` is non-null and writable.
-        unsafe { *output = 0 };
-        return STATUS_OK;
+        HeapOp::StringFromBytes
+        | HeapOp::StringBytes
+        | HeapOp::StringLen
+        | HeapOp::ConcatStrings
+        | HeapOp::StringLiteral
+        | HeapOp::StringAt
+        | HeapOp::StringSlice => {
+            // SAFETY: Forwarded triple-argument scratch/output preconditions from `heap_call`.
+            let arguments = match unsafe { read_triple_args(argument) } {
+                Ok(args) => args,
+                Err(status) => return status,
+            };
+            if inplace && op == HeapOp::ConcatStrings {
+                match super::format::try_concat_in_place(ctx, arguments) {
+                    Ok(Some(value)) => {
+                        // SAFETY: `output` is non-null and writable.
+                        return unsafe { write_result(output, Ok(value)) };
+                    }
+                    Ok(None) => {}
+                    Err(status) => return status,
+                }
+            }
+            let result = if op == HeapOp::StringLiteral {
+                // SAFETY: Compiled string literal passes a static `(ptr, len)` pair.
+                unsafe { string_literal(ctx, arguments) }
+            } else {
+                string_call(ctx, op, arguments)
+            };
+            // SAFETY: `output` is non-null and writable.
+            unsafe { write_result(output, result) }
+        }
+        HeapOp::BytesLiteral => {
+            // SAFETY: Compiled bytes literal passes a static `(ptr, len)` pair in scratch.
+            unsafe {
+                write_result(
+                    output,
+                    read_triple_args(argument).and_then(|args| bytes_literal(ctx, args)),
+                )
+            }
+        }
+        HeapOp::IntToString | HeapOp::BoolToString | HeapOp::FloatToString => {
+            // SAFETY: `output` is non-null and writable.
+            unsafe { write_result(output, scalar_to_string(ctx, op, argument)) }
+        }
+        HeapOp::FillBytes
+        | HeapOp::BytesLen
+        | HeapOp::ByteAt
+        | HeapOp::ReplaceByte
+        | HeapOp::ReadI64Be
+        | HeapOp::ReplaceI64Be => {
+            // SAFETY: Forwarded triple-argument scratch/output preconditions.
+            unsafe {
+                write_result(
+                    output,
+                    read_triple_args(argument).and_then(|args| byte_call(ctx, op, inplace, args)),
+                )
+            }
+        }
+        HeapOp::BytesSlice | HeapOp::ConcatBytes => {
+            // SAFETY: Forwarded triple-argument scratch/output preconditions.
+            unsafe {
+                write_result(
+                    output,
+                    read_triple_args(argument)
+                        .and_then(|args| super::bytes_ops::bytes_slice_or_concat(ctx, op, args)),
+                )
+            }
+        }
+        HeapOp::MapEmpty => {
+            // SAFETY: `output` is non-null and writable.
+            unsafe { write_result(output, super::map_ops::map_empty(ctx, argument)) }
+        }
+        HeapOp::MapLen => {
+            // SAFETY: `output` is non-null and writable.
+            unsafe { write_result(output, super::map_ops::map_len(ctx, argument)) }
+        }
+        HeapOp::MapContains
+        | HeapOp::MapGet
+        | HeapOp::MapSet
+        | HeapOp::MapRemove
+        | HeapOp::MapKeyAt
+        | HeapOp::MapValAt => {
+            // SAFETY: Forwarded triple-argument scratch/output preconditions.
+            unsafe {
+                write_result(
+                    output,
+                    read_triple_args(argument)
+                        .and_then(|args| super::map_ops::map_call(ctx, op, args, inplace)),
+                )
+            }
+        }
+        HeapOp::JsonScalar => {
+            // SAFETY: Forwarded JSON scalar scratch/output preconditions.
+            unsafe { super::json_ops::scalar_call(ctx, argument, output) }
+        }
+        HeapOp::JsonParse
+        | HeapOp::JsonNull
+        | HeapOp::JsonBool
+        | HeapOp::JsonInt
+        | HeapOp::JsonFloat
+        | HeapOp::JsonStr
+        | HeapOp::JsonRender
+        | HeapOp::JsonArray
+        | HeapOp::JsonObject
+        | HeapOp::JsonGet
+        | HeapOp::JsonAt
+        | HeapOp::JsonAsStr
+        | HeapOp::JsonAsInt
+        | HeapOp::JsonAsFloat
+        | HeapOp::JsonAsBool
+        | HeapOp::JsonLen
+        | HeapOp::JsonKind
+        | HeapOp::JsonSet
+        | HeapOp::JsonPush
+        | HeapOp::JsonKeys
+        | HeapOp::JsonItem => {
+            let arguments = if argument == 0 {
+                [0, 0, 0]
+            } else {
+                // SAFETY: Non-zero `argument` points to a compiled `[i64; 3]` scratch slot.
+                unsafe { *(argument as usize as *const [i64; 3]) }
+            };
+            // SAFETY: `output` is non-null and writable.
+            unsafe { write_result(output, super::json_ops::json_call(ctx, op, arguments)) }
+        }
+        HeapOp::FailMessage => {
+            if let Err(status) = handle_fail_message(ctx, argument) {
+                return status;
+            }
+            // SAFETY: `output` is non-null and writable.
+            unsafe { *output = 0 };
+            wings_abi::STATUS_FAILED
+        }
+        HeapOp::Collect => {
+            if let Err(status) = ctx.collect_managed() {
+                return status;
+            }
+            // SAFETY: `output` is non-null and writable.
+            unsafe { *output = 0 };
+            STATUS_OK
+        }
+        HeapOp::EmptyInts
+        | HeapOp::PrependInt
+        | HeapOp::PrependRef
+        | HeapOp::IntSliceAt
+        | HeapOp::HeadInt
+        | HeapOp::TailInts
+        | HeapOp::HeadRef
+        | HeapOp::TailRefs
+        | HeapOp::IsEmptyInts => {
+            // SAFETY: Forwarded list-op preconditions on `output` and `ctx`.
+            unsafe { write_result(output, handle_list_op(ctx, op, argument, output)) }
+        }
     }
-    // SAFETY: Forwarded list-op preconditions on `output` and `ctx`.
-    unsafe { write_result(output, handle_list_op(ctx, operation, argument, output)) }
 }

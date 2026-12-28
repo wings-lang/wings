@@ -1,10 +1,7 @@
 //! Persistent HAMT `map<K, V>` heap operations with budgeted string-key
 //! hashing/comparison and optional unique-slot in-place mutation.
 
-use wings_abi::{
-    HEAP_MAP_CONTAINS, HEAP_MAP_GET, HEAP_MAP_KEY_AT, HEAP_MAP_REMOVE, HEAP_MAP_SET,
-    HEAP_MAP_VAL_AT, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT,
-};
+use wings_abi::{HeapOp, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT};
 
 #[cfg(feature = "transfer-probe")]
 use crate::heap::InplaceOutcome;
@@ -113,12 +110,12 @@ impl AotHeap {
 
     fn lookup_result(
         &mut self,
-        operation: u32,
+        operation: HeapOp,
         map: u64,
         key: u64,
         found: Option<u64>,
     ) -> Result<u64, u32> {
-        if operation == HEAP_MAP_CONTAINS {
+        if operation == HeapOp::MapContains {
             if let Some(value) = found {
                 self.ensure_cold().lookup = Some((map, key, value));
             }
@@ -253,20 +250,20 @@ pub(super) fn map_len(ctx: &HeapContext<'_>, encoded: u64) -> Result<u64, u32> {
 
 pub(super) fn map_call(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: HeapOp,
     arguments: [i64; 3],
     inplace: bool,
 ) -> Result<u64, u32> {
     let map_encoded = arguments[0] as u64;
     #[cfg(feature = "transfer-probe")]
-    if operation == HEAP_MAP_SET {
+    if operation == HeapOp::MapSet {
         crate::heap::map_probe::record_map_set();
         if !inplace {
             crate::heap::map_probe::record_inplace_not_requested();
         }
     }
     let mut precomputed_hash: Option<u64> = None;
-    if inplace && operation == HEAP_MAP_SET {
+    if inplace && operation == HeapOp::MapSet {
         let key = arguments[1] as u64;
         let value = arguments[2] as u64;
         let (committed_hit, key_is_str, str_key_ok) = {
@@ -346,11 +343,11 @@ pub(super) fn map_call(
             }
         }
     }
-    if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
+    if matches!(operation, HeapOp::MapKeyAt | HeapOp::MapValAt) {
         ctx.checkpoint(true)?;
         let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_ROOT)?;
         let (key, value) = ctx.heap_mut().map_pair(map_encoded, index)?;
-        return Ok(if operation == HEAP_MAP_KEY_AT {
+        return Ok(if operation == HeapOp::MapKeyAt {
             key
         } else {
             value
@@ -363,14 +360,14 @@ pub(super) fn map_call(
             .import_reference(map_encoded)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         let stored = heap.heap.map(reference).map_err(|_| STATUS_INVALID_ROOT)?;
-        if operation == HEAP_MAP_GET
+        if operation == HeapOp::MapGet
             && let Some((map, key, value)) = heap.cold.as_ref().and_then(|cold| cold.lookup)
             && map == map_encoded
             && key == arguments[1] as u64
         {
             return Ok(value);
         }
-        if matches!(operation, HEAP_MAP_CONTAINS | HEAP_MAP_GET) && !stored.key_is_str() {
+        if matches!(operation, HeapOp::MapContains | HeapOp::MapGet) && !stored.key_is_str() {
             let key = arguments[1] as u64;
             let found = stored.lookup(hash_scalar_key(key), key, &mut |left, right| {
                 Ok(left == right)
@@ -382,14 +379,14 @@ pub(super) fn map_call(
         stored.snapshot()
     };
     match operation {
-        HEAP_MAP_CONTAINS | HEAP_MAP_GET => {
+        HeapOp::MapContains | HeapOp::MapGet => {
             let key = arguments[1] as u64;
             let key_is_str = snapshot.key_is_str();
             let hash = hash_key(ctx, key, key_is_str)?;
             let mut eq = |left: u64, right: u64| keys_equal(ctx, left, right, key_is_str);
             let found = snapshot.lookup(hash, key, &mut eq)?;
             let heap = ctx.heap_mut();
-            if operation == HEAP_MAP_CONTAINS && found.is_some() {
+            if operation == HeapOp::MapContains && found.is_some() {
                 let reference = heap
                     .heap
                     .import_reference(key)
@@ -398,7 +395,7 @@ pub(super) fn map_call(
             }
             heap.lookup_result(operation, map_encoded, key, found)
         }
-        HEAP_MAP_SET => {
+        HeapOp::MapSet => {
             let key = arguments[1] as u64;
             let value = arguments[2] as u64;
             let key_is_str = snapshot.key_is_str();
@@ -432,7 +429,7 @@ pub(super) fn map_call(
             })?;
             commit_prepared_map(ctx, prepared)
         }
-        HEAP_MAP_REMOVE => {
+        HeapOp::MapRemove => {
             let key = arguments[1] as u64;
             let key_is_str = snapshot.key_is_str();
             let hash = hash_key(ctx, key, key_is_str)?;

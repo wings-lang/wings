@@ -421,33 +421,57 @@ pub(super) fn dispatch_suspended_effect(
     if let Some(effect) = task.take_effect() {
         #[cfg(feature = "transfer-probe")]
         crate::stack_pool::probe::record_effect_suspend();
-        if effect.operation == wings_abi::EFFECT_HOSTCALL {
-            match shared.execute_hostcall(pid, effect) {
+        match effect.operation.op {
+            wings_abi::EffectOp::Hostcall => match shared.execute_hostcall(pid, effect) {
                 Ok(bytes) => {
                     task.acknowledge_effect_bytes(wings_abi::STATUS_OK, bytes);
                 }
                 Err(status) => task.acknowledge_effect(status, 0),
+            },
+            wings_abi::EffectOp::AsyncHostcall => {
+                let (status, req_id) = shared.execute_async_hostcall(pid, effect, max_steps);
+                task.acknowledge_effect(status, req_id);
             }
-        } else if wings_abi::effect_base_op(effect.operation) == wings_abi::EFFECT_ASYNC_HOSTCALL {
-            let (status, req_id) = shared.execute_async_hostcall(pid, effect, max_steps);
-            task.acknowledge_effect(status, req_id);
-        } else if effect.operation == wings_abi::EFFECT_DEFER_REPLY {
-            let (status, cap) = shared.defer_active_reply(pid, mailbox, handler, reply);
-            task.acknowledge_effect(status, cap);
-        } else if effect.operation == wings_abi::EFFECT_COMPLETE_REPLY {
-            let (status, ok) = shared.complete_deferred_reply(
-                pid,
-                mailbox,
-                Some(ctx.index),
-                effect.target,
-                effect.arguments.as_slice(),
-                effect.lists,
-                effect.bytes,
-            );
-            task.acknowledge_effect(status, ok);
-        } else {
-            let (status, value) = shared.effect(pid, effect, max_steps, ctx.pool);
-            task.acknowledge_effect(status, value);
+            wings_abi::EffectOp::DeferReply => {
+                let (status, cap) = shared.defer_active_reply(pid, mailbox, handler, reply);
+                task.acknowledge_effect(status, cap);
+            }
+            wings_abi::EffectOp::CompleteReply => {
+                let (status, ok) = shared.complete_deferred_reply(
+                    pid,
+                    mailbox,
+                    Some(ctx.index),
+                    effect.target,
+                    effect.arguments.as_slice(),
+                    effect.lists,
+                    effect.bytes,
+                );
+                task.acknowledge_effect(status, ok);
+            }
+            wings_abi::EffectOp::SendSelf
+            | wings_abi::EffectOp::SelfPid
+            | wings_abi::EffectOp::SpawnSelf
+            | wings_abi::EffectOp::Send
+            | wings_abi::EffectOp::Request
+            | wings_abi::EffectOp::CancelRequest
+            | wings_abi::EffectOp::SpawnActor
+            | wings_abi::EffectOp::SendActor
+            | wings_abi::EffectOp::RequestActor
+            | wings_abi::EffectOp::SendAfterSelf
+            | wings_abi::EffectOp::SendAfter
+            | wings_abi::EffectOp::SendAfterActor
+            | wings_abi::EffectOp::Monitor
+            | wings_abi::EffectOp::SuperviseSpawn
+            | wings_abi::EffectOp::SuperviseChildPid
+            | wings_abi::EffectOp::StopSelf
+            | wings_abi::EffectOp::SuperviseStartDynamic
+            | wings_abi::EffectOp::SuperviseStopDynamic
+            | wings_abi::EffectOp::SuperviseDynamicCount
+            | wings_abi::EffectOp::CancelTimer
+            | wings_abi::EffectOp::Demonitor => {
+                let (status, value) = shared.effect(pid, effect, max_steps, ctx.pool);
+                task.acknowledge_effect(status, value);
+            }
         }
     } else {
         #[cfg(feature = "transfer-probe")]

@@ -333,9 +333,10 @@ pub(super) fn import_shared_bytes(
 
 pub(super) fn handle_list_query(
     ctx: &mut HeapContext<'_>,
-    operation: u32,
+    operation: wings_abi::HeapOp,
     argument: u64,
 ) -> Result<u64, u32> {
+    use wings_abi::HeapOp;
     let (reference, empty, slice_head_or_tail) = {
         let heap = ctx.heap();
         let reference = heap
@@ -345,7 +346,7 @@ pub(super) fn handle_list_query(
             .heap
             .has_layout(reference, heap.heap.layout_for_index(0))
             .unwrap_or(false);
-        if operation == HEAP_IS_EMPTY_INTS {
+        if operation == HeapOp::IsEmptyInts {
             return Ok(u64::from(empty));
         }
         if empty {
@@ -356,10 +357,10 @@ pub(super) fn handle_list_query(
             .int_slice_view(reference)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         if let Some((bytes, start, len)) = slice {
-            if operation == HEAP_HEAD_INT {
+            if operation == HeapOp::HeadInt {
                 return Ok(crate::heap::decode_int_slice_at(bytes, start) as u64);
             }
-            if operation != HEAP_TAIL_INTS {
+            if operation != HeapOp::TailInts {
                 return Err(STATUS_INVALID_ROOT);
             }
             (reference, false, Some((start, len)))
@@ -383,7 +384,7 @@ pub(super) fn handle_list_query(
         return allocate_int_slice_tail(ctx, reference, start + 1, len - 1);
     }
     let heap = ctx.heap();
-    let expected = if matches!(operation, HEAP_HEAD_INT | HEAP_TAIL_INTS) {
+    let expected = if matches!(operation, HeapOp::HeadInt | HeapOp::TailInts) {
         heap.heap.layout_for_index(1)
     } else {
         heap.heap.layout_for_index(2)
@@ -391,10 +392,10 @@ pub(super) fn handle_list_query(
     if !heap.heap.has_layout(reference, expected).unwrap_or(false) {
         return Err(STATUS_INVALID_ROOT);
     }
-    let field = usize::from(matches!(operation, HEAP_TAIL_INTS | HEAP_TAIL_REFS));
+    let field = usize::from(matches!(operation, HeapOp::TailInts | HeapOp::TailRefs));
     match heap.heap.get(reference, field) {
-        Ok(RecordValue::Int(value)) if operation == HEAP_HEAD_INT => Ok(value as u64),
-        Ok(RecordValue::Ref(r)) if operation != HEAP_HEAD_INT => Ok(r.encoded()),
+        Ok(RecordValue::Int(value)) if operation == HeapOp::HeadInt => Ok(value as u64),
+        Ok(RecordValue::Ref(r)) if operation != HeapOp::HeadInt => Ok(r.encoded()),
         _ => Err(STATUS_INVALID_ROOT),
     }
 }

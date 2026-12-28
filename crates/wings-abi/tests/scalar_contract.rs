@@ -500,3 +500,107 @@ fn host_target_only_accepts_the_two_supported_platforms() {
         _ => assert!(host_target().unwrap_err().contains("requires")),
     }
 }
+
+#[test]
+fn typed_abi_codes_preserve_discriminants_and_reject_unknown_or_illegal_flags() {
+    use wings_abi::{
+        DecodedEffectOp, DecodedHeapOp, EFFECT_TRY_FLAG, EffectOp, HEAP_FLOAT_TO_STRING,
+        HEAP_OP_INPLACE_FLAG, HEAP_STDLIB_BASE, HeapOp, InvalidEffectOp, InvalidHeapOp,
+        InvalidStatusCode, STATUS_TIMEOUT, StatusCode,
+    };
+
+    // StatusCode: 0..=19 round-trip and unknown values fail closed.
+    for raw in 0..=19u32 {
+        let code = StatusCode::try_from(raw).expect("valid status code");
+        assert_eq!(code.as_u32(), raw);
+        assert_eq!(u32::from(code), raw);
+    }
+    assert_eq!(StatusCode::Timeout.as_u32(), STATUS_TIMEOUT);
+    for invalid in [20, 21, 255, u32::MAX] {
+        assert_eq!(
+            StatusCode::try_from(invalid),
+            Err(InvalidStatusCode(invalid))
+        );
+    }
+
+    // EffectOp & DecodedEffectOp: 0..=24 round-trip, flag validation, and unknowns.
+    for raw in 0..=24u32 {
+        let op = EffectOp::try_from(raw).expect("valid effect op");
+        assert_eq!(op.as_u32(), raw);
+        let plain = DecodedEffectOp::try_from(raw).expect("plain effect");
+        assert_eq!(plain, DecodedEffectOp::plain(op));
+        assert_eq!(plain.encode(), raw);
+
+        let flagged = raw | EFFECT_TRY_FLAG;
+        if op.supports_try() {
+            let decoded = DecodedEffectOp::try_from(flagged).expect("try effect");
+            assert_eq!(decoded, DecodedEffectOp { op, is_try: true });
+            assert_eq!(decoded.encode(), flagged);
+        } else {
+            assert_eq!(
+                DecodedEffectOp::try_from(flagged),
+                Err(InvalidEffectOp::UnsupportedTryFlag { op, raw: flagged })
+            );
+            assert!(DecodedEffectOp::new(op, true).is_err());
+        }
+    }
+    for invalid in [25, 25 | EFFECT_TRY_FLAG, 0x100, u32::MAX] {
+        assert_eq!(
+            DecodedEffectOp::try_from(invalid),
+            Err(InvalidEffectOp::UnknownOpcode(invalid))
+        );
+    }
+
+    // HeapOp & DecodedHeapOp: 2..=68 round-trip (preserving FloatToString = 42),
+    // reserved 0/1 and out-of-range < HEAP_STDLIB_BASE fail closed, inplace flag
+    // restricted to FBIP ops, and HEAP_STDLIB_BASE extension range decodes cleanly.
+    assert_eq!(HeapOp::FloatToString.as_u32(), 42);
+    assert_eq!(HEAP_FLOAT_TO_STRING, 42);
+    for invalid in [
+        0,
+        1,
+        69,
+        0xFF,
+        HEAP_OP_INPLACE_FLAG,
+        1 | HEAP_OP_INPLACE_FLAG,
+        69 | HEAP_OP_INPLACE_FLAG,
+    ] {
+        assert_eq!(
+            DecodedHeapOp::try_from(invalid),
+            Err(InvalidHeapOp::UnknownOpcode(invalid))
+        );
+    }
+    for raw in 2..=68u32 {
+        let op = HeapOp::try_from(raw).expect("valid heap op");
+        assert_eq!(op.as_u32(), raw);
+        let plain = DecodedHeapOp::try_from(raw).expect("plain heap op");
+        assert_eq!(plain, DecodedHeapOp::BuiltIn { op, inplace: false });
+        assert_eq!(plain.encode(), raw);
+
+        let flagged = raw | HEAP_OP_INPLACE_FLAG;
+        if op.supports_inplace() {
+            let decoded = DecodedHeapOp::try_from(flagged).expect("inplace heap op");
+            assert_eq!(decoded, DecodedHeapOp::BuiltIn { op, inplace: true });
+            assert_eq!(decoded.encode(), flagged);
+        } else {
+            assert_eq!(
+                DecodedHeapOp::try_from(flagged),
+                Err(InvalidHeapOp::UnsupportedInplaceFlag { op, raw: flagged })
+            );
+        }
+    }
+    for id in [0u32, 1, 17, 1024] {
+        let raw = HEAP_STDLIB_BASE + id;
+        let decoded = DecodedHeapOp::try_from(raw).expect("stdlib heap op");
+        assert_eq!(decoded, DecodedHeapOp::Stdlib(id));
+        assert_eq!(decoded.encode(), raw);
+        assert_eq!(
+            DecodedHeapOp::try_from(raw | HEAP_OP_INPLACE_FLAG),
+            Err(InvalidHeapOp::InplaceOnStdlib(raw | HEAP_OP_INPLACE_FLAG))
+        );
+    }
+    assert_eq!(
+        DecodedHeapOp::try_from(u32::MAX),
+        Err(InvalidHeapOp::InplaceOnStdlib(u32::MAX))
+    );
+}

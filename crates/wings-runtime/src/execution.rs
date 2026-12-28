@@ -82,7 +82,7 @@ struct InvocationControl<'scope> {
 }
 
 pub(crate) struct ProcessEffect {
-    pub operation: u32,
+    pub operation: wings_abi::DecodedEffectOp,
     pub target: i64,
     pub handler: usize,
     pub arguments: MessageArguments,
@@ -93,107 +93,7 @@ pub(crate) struct ProcessEffect {
     pub bytes: BytePayload,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExecutionPhase {
-    Ready,
-    Suspended,
-    Complete,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExecutionFault {
-    Overflow,
-    DivisionByZero,
-    Cancelled,
-    BudgetExhausted,
-    InvalidControl,
-    StackExhausted,
-    HeapExhausted,
-    InvalidRoot,
-    InvalidOutput,
-    EmptyList,
-    InvalidBytes,
-    InvalidString,
-    InvalidStringIndex,
-    ReplyRejected,
-    SendRejected,
-    SpawnRejected,
-    RequestRejected,
-    HostcallRejected,
-    Failed,
-    UnknownStatus(u32),
-}
-
-impl ExecutionFault {
-    fn from_status(status: u32) -> Option<Self> {
-        Some(match status {
-            STATUS_OK => return None,
-            wings_abi::STATUS_OVERFLOW => Self::Overflow,
-            wings_abi::STATUS_DIVISION_BY_ZERO => Self::DivisionByZero,
-            STATUS_CANCELLED => Self::Cancelled,
-            wings_abi::STATUS_BUDGET_EXHAUSTED => Self::BudgetExhausted,
-            wings_abi::STATUS_INVALID_CONTROL => Self::InvalidControl,
-            wings_abi::STATUS_STACK_EXHAUSTED => Self::StackExhausted,
-            wings_abi::STATUS_HEAP_EXHAUSTED => Self::HeapExhausted,
-            wings_abi::STATUS_INVALID_ROOT => Self::InvalidRoot,
-            wings_abi::STATUS_EMPTY_LIST => Self::EmptyList,
-            wings_abi::STATUS_INVALID_BYTES => Self::InvalidBytes,
-            wings_abi::STATUS_INVALID_STRING => Self::InvalidString,
-            wings_abi::STATUS_INVALID_STRING_INDEX => Self::InvalidStringIndex,
-            wings_abi::STATUS_REPLY_REJECTED => Self::ReplyRejected,
-            wings_abi::STATUS_SEND_REJECTED => Self::SendRejected,
-            wings_abi::STATUS_SPAWN_REJECTED => Self::SpawnRejected,
-            wings_abi::STATUS_REQUEST_REJECTED => Self::RequestRejected,
-            wings_abi::STATUS_HOSTCALL_REJECTED => Self::HostcallRejected,
-            wings_abi::STATUS_FAILED => Self::Failed,
-            other => Self::UnknownStatus(other),
-        })
-    }
-
-    pub(crate) fn exit_code(self) -> i64 {
-        match self {
-            Self::Overflow => i64::from(wings_abi::STATUS_OVERFLOW),
-            Self::DivisionByZero => i64::from(wings_abi::STATUS_DIVISION_BY_ZERO),
-            Self::Cancelled => i64::from(STATUS_CANCELLED),
-            Self::BudgetExhausted => i64::from(wings_abi::STATUS_BUDGET_EXHAUSTED),
-            Self::InvalidControl | Self::InvalidOutput => {
-                i64::from(wings_abi::STATUS_INVALID_CONTROL)
-            }
-            Self::StackExhausted => i64::from(wings_abi::STATUS_STACK_EXHAUSTED),
-            Self::HeapExhausted => i64::from(wings_abi::STATUS_HEAP_EXHAUSTED),
-            Self::InvalidRoot => i64::from(wings_abi::STATUS_INVALID_ROOT),
-            Self::EmptyList => i64::from(wings_abi::STATUS_EMPTY_LIST),
-            Self::InvalidBytes => i64::from(wings_abi::STATUS_INVALID_BYTES),
-            Self::InvalidString => i64::from(wings_abi::STATUS_INVALID_STRING),
-            Self::InvalidStringIndex => i64::from(wings_abi::STATUS_INVALID_STRING_INDEX),
-            Self::ReplyRejected => i64::from(wings_abi::STATUS_REPLY_REJECTED),
-            Self::SendRejected => i64::from(wings_abi::STATUS_SEND_REJECTED),
-            Self::SpawnRejected => i64::from(wings_abi::STATUS_SPAWN_REJECTED),
-            Self::RequestRejected => i64::from(wings_abi::STATUS_REQUEST_REJECTED),
-            Self::HostcallRejected => i64::from(wings_abi::STATUS_HOSTCALL_REJECTED),
-            Self::Failed => i64::from(wings_abi::STATUS_FAILED),
-            Self::UnknownStatus(other) => i64::from(other),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExecutionSnapshot {
-    pub phase: ExecutionPhase,
-    pub fault: Option<ExecutionFault>,
-    pub max_steps: u64,
-    pub remaining_steps: u64,
-    pub heap: Option<HeapStats>,
-    /// Managed call frames captured at completion or fault (innermost ring).
-    pub fault_stack: FaultStack,
-}
-
-impl ExecutionSnapshot {
-    pub fn consumed_steps(&self) -> u64 {
-        self.max_steps.saturating_sub(self.remaining_steps)
-    }
-}
+pub use inspect::{ExecutionFault, ExecutionPhase, ExecutionSnapshot};
 
 pub(crate) fn default_stack_pool() -> Result<StackPool, String> {
     DEFAULT_STACK_POOL.with(|slot| {

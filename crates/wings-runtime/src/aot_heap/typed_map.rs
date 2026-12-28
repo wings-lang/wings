@@ -217,7 +217,7 @@ pub(super) fn import_map_value(
             }
             acc = super::map_ops::map_call(
                 ctx,
-                wings_abi::HEAP_MAP_SET,
+                wings_abi::HeapOp::MapSet,
                 [acc as i64, k_raw, v_raw],
                 false,
             )?;

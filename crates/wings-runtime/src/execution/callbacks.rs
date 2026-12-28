@@ -129,40 +129,40 @@ pub(crate) type CopiedEffectPayload = (
 /// perform the same validations so either path returns identical statuses.
 pub(crate) unsafe fn copy_effect_payload(
     context: &mut ScalarContext,
+    decoded: wings_abi::DecodedEffectOp,
     request: &wings_abi::EffectRequest,
 ) -> Result<CopiedEffectPayload, u32> {
+    use wings_abi::EffectOp;
     let count = request.count;
     let context_count = request.context_count;
     let arguments = request.arguments;
-    let base_op = wings_abi::effect_base_op(request.operation);
+    let base_op = decoded.op;
     if count > 64
         || context_count > count
         || (context_count != 0
             && !matches!(
                 base_op,
-                wings_abi::EFFECT_REQUEST
-                    | wings_abi::EFFECT_REQUEST_ACTOR
-                    | wings_abi::EFFECT_ASYNC_HOSTCALL
+                EffectOp::Request | EffectOp::RequestActor | EffectOp::AsyncHostcall
             ))
         || (count != 0 && arguments.is_null())
         || ((request.list_mask | request.bytes_mask | request.string_mask) != 0
             && !matches!(
                 base_op,
-                wings_abi::EFFECT_SEND_SELF
-                    | wings_abi::EFFECT_SEND_AFTER_SELF
-                    | wings_abi::EFFECT_SEND
-                    | wings_abi::EFFECT_SEND_ACTOR
-                    | wings_abi::EFFECT_SEND_AFTER
-                    | wings_abi::EFFECT_SEND_AFTER_ACTOR
-                    | wings_abi::EFFECT_REQUEST
-                    | wings_abi::EFFECT_REQUEST_ACTOR
-                    | wings_abi::EFFECT_SPAWN_SELF
-                    | wings_abi::EFFECT_SPAWN_ACTOR
-                    | wings_abi::EFFECT_SUPERVISE_SPAWN
-                    | wings_abi::EFFECT_SUPERVISE_START_DYNAMIC
-                    | wings_abi::EFFECT_COMPLETE_REPLY
-                    | wings_abi::EFFECT_HOSTCALL
-                    | wings_abi::EFFECT_ASYNC_HOSTCALL
+                EffectOp::SendSelf
+                    | EffectOp::SendAfterSelf
+                    | EffectOp::Send
+                    | EffectOp::SendActor
+                    | EffectOp::SendAfter
+                    | EffectOp::SendAfterActor
+                    | EffectOp::Request
+                    | EffectOp::RequestActor
+                    | EffectOp::SpawnSelf
+                    | EffectOp::SpawnActor
+                    | EffectOp::SuperviseSpawn
+                    | EffectOp::SuperviseStartDynamic
+                    | EffectOp::CompleteReply
+                    | EffectOp::Hostcall
+                    | EffectOp::AsyncHostcall
             ))
     {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
@@ -252,11 +252,13 @@ unsafe fn prepare_effect_checkpoint(
     if output.is_null() {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
     }
+    let decoded = wings_abi::DecodedEffectOp::try_from(request.operation)
+        .map_err(|_| wings_abi::STATUS_INVALID_CONTROL)?;
     // SAFETY: `context` is the active handler's valid `ScalarContext`; `request` was validated non-null.
     let (context, (copied, lists, bytes, completion_ctx)) = unsafe {
         let context = &mut *context;
         AotHeap::sync_from_context_ptr(context);
-        let payload = copy_effect_payload(context, request)?;
+        let payload = copy_effect_payload(context, decoded, request)?;
         (context, payload)
     };
     let boxed_effect = {
@@ -269,7 +271,7 @@ unsafe fn prepare_effect_checkpoint(
         // SAFETY: `pointer` is a freshly allocated, aligned block for `ProcessEffect`.
         unsafe {
             pointer.write(ProcessEffect {
-                operation: request.operation,
+                operation: decoded,
                 target: request.target,
                 handler: request.handler as usize,
                 arguments: copied,

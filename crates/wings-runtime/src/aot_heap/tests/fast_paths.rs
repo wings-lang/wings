@@ -150,7 +150,7 @@ fn json_text_keeps_unicode_scalar_count_across_chunk_boundaries() {
 }
 #[test]
 fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
-    use wings_abi::{HEAP_JSON_KEYS, HEAP_JSON_LEN, HEAP_JSON_PARSE, STATUS_BUDGET_EXHAUSTED};
+    use wings_abi::STATUS_BUDGET_EXHAUSTED;
 
     let (_, mut heap) = named_fixture(&[]);
     let flag = AtomicU32::new(0);
@@ -169,8 +169,8 @@ fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
     };
     context.roots = &frame;
     for (operation, arguments) in [
-        (HEAP_JSON_LEN, [input as i64, 0, 0]),
-        (HEAP_JSON_PARSE, [0, input as i64, 0]),
+        (wings_abi::HeapOp::JsonLen, [input as i64, 0, 0]),
+        (wings_abi::HeapOp::JsonParse, [0, input as i64, 0]),
     ] {
         context.slice_remaining = 1;
         context.remaining_steps = 2;
@@ -187,7 +187,7 @@ fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
     let encoded = {
         // SAFETY: `context` is bound to live `heap` with `input` rooted in `frame`.
         let mut hctx = unsafe { HeapContext::new(&mut context) }.unwrap();
-        json_ops::json_call(&mut hctx, HEAP_JSON_KEYS, [input as i64, 0, 0]).unwrap()
+        json_ops::json_call(&mut hctx, wings_abi::HeapOp::JsonKeys, [input as i64, 0, 0]).unwrap()
     };
     assert!(std::ptr::eq(context.roots, &frame));
     let mut list = heap.heap.import_reference(encoded).unwrap();
@@ -677,6 +677,77 @@ fn map_inplace_probe_counts_failure_reasons_and_depths() {
     assert_eq!(status, STATUS_INVALID_ROOT);
     let after = crate::map_probe_stats();
     assert!(after.map_inplace_unsupported_count - before.map_inplace_unsupported_count >= 1);
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn heap_call_rejects_unknown_opcodes_illegal_flags_and_dispatches_stdlib_without_panicking() {
+    let limits = Resources {
+        bytes: 4 << 20,
+        processes: 1,
+        messages: 1,
+        requests: 1,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let account = runtime.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = AotHeap::new(&account, 32).unwrap();
+    let control = AtomicU32::new(0);
+    let mut context = ScalarContext {
+        control: &control,
+        remaining_steps: 1000,
+        slice_remaining: 1000,
+        slow_path: None,
+        data: std::ptr::null_mut(),
+        stack_limit: 0,
+        roots: std::ptr::null(),
+        heap_call: Some(heap_call),
+        heap_data: std::ptr::from_mut(&mut heap).cast(),
+        heap_slots: std::ptr::null_mut(),
+        heap_free_bits: std::ptr::null_mut(),
+        heap_capacity: 0,
+        heap_free_hint: 0,
+        heap_inline_allocs: 0,
+        heap_inline_reuses: 0,
+        heap_empty_list: 0,
+        self_pid: 0,
+        effect_call: None,
+        output: wings_abi::ScalarOutput::default(),
+        fault_stack: wings_abi::FaultStack::default(),
+    };
+    let mut out = 0u64;
+    let args = [1.5f64.to_bits() as i64, 0, 0];
+    let args_ptr = args.as_ptr() as usize as u64;
+
+    // Unknown opcodes, reserved 0/1, illegal inplace flags, and unknown stdlib IDs
+    // all fail closed with STATUS_INVALID_CONTROL without panicking across C ABI.
+    for invalid_op in [
+        0,
+        1,
+        69,
+        0xFF,
+        wings_abi::HEAP_FILL_BYTES | wings_abi::HEAP_OP_INPLACE_FLAG,
+        wings_abi::HEAP_COLLECT | wings_abi::HEAP_OP_INPLACE_FLAG,
+        wings_abi::HEAP_MAP_GET | wings_abi::HEAP_OP_INPLACE_FLAG,
+        wings_abi::HEAP_STDLIB_BASE | wings_abi::HEAP_OP_INPLACE_FLAG,
+        wings_abi::HEAP_STDLIB_BASE + 10_000,
+        u32::MAX,
+    ] {
+        // SAFETY: `context` and `out` are valid, aligned pointers for this C ABI test call.
+        let status = unsafe { heap_call(&mut context, invalid_op, args_ptr, &mut out) };
+        assert_eq!(
+            status, STATUS_INVALID_CONTROL,
+            "expected STATUS_INVALID_CONTROL for raw heap op {invalid_op:#x}"
+        );
+    }
+
+    // Valid stdlib extension opcode dispatches cleanly through the extension range.
+    let stdlib_op = wings_abi::HEAP_STDLIB_BASE + wings_stdlib::Runtime::FloatIsFinite as u32;
+    // SAFETY: `context`, `args_ptr`, and `out` satisfy `FloatIsFinite`'s triple-arg ABI.
+    let status = unsafe { heap_call(&mut context, stdlib_op, args_ptr, &mut out) };
+    assert_eq!(status, STATUS_OK);
+    assert_eq!(out, 1);
 
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());

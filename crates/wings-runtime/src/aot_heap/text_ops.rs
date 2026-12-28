@@ -508,11 +508,9 @@ fn text_call(
 ) -> Result<u64, u32> {
     let source = Input::load(ctx.heap(), arguments[0])?;
     match function {
-        Runtime::Trim | Runtime::TrimStart | Runtime::TrimEnd => super::strings::string_call(
-            ctx,
-            wings_abi::HEAP_STDLIB_BASE + function as u32,
-            arguments,
-        ),
+        Runtime::Trim | Runtime::TrimStart | Runtime::TrimEnd => {
+            super::strings::trim_string(ctx, function, arguments)
+        }
         Runtime::Lowercase => convert_case(ctx, source, wings_stdlib::text::Case::Lower),
         Runtime::Uppercase => convert_case(ctx, source, wings_stdlib::text::Case::Upper),
         Runtime::ByteLen => Ok(source.len as u64),

@@ -1,5 +1,6 @@
 use super::*;
 use crate::Resources;
+use wings_abi::{HEAP_COLLECT, HEAP_EMPTY_INTS, HEAP_PREPEND_INT, HEAP_TAIL_INTS};
 
 mod fast_paths;
 mod string_ranges;
