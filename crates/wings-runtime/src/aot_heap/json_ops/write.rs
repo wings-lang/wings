@@ -13,6 +13,7 @@ use wings_stdlib::number::format_f64;
 /// allocation), while longer values promote to shared `Arc<[u8]>` in O(1).
 const INLINE_SNAPSHOT_BYTES: usize = crate::heap::SHARED_BYTES_THRESHOLD;
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum JsonBytes {
     Inline {
         buf: [u8; INLINE_SNAPSHOT_BYTES],

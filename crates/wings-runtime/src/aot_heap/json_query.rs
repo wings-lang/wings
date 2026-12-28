@@ -4,9 +4,11 @@
 //! [`super::json_codec::canonicalize`], so scans only track string literals
 //! and bracket nesting without full validation.
 
+#[cfg(test)]
 use super::format::format_f64;
 use super::json_codec::{JsonKind, MAX_JSON_BYTES, MAX_JSON_DEPTH, Parser, escape_into, kind};
 use super::json_index::JsonWork;
+#[cfg(test)]
 use super::strings::format_i64_decimal;
 
 /// A subslice range of a canonical document.
