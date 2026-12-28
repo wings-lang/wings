@@ -563,3 +563,20 @@ fn cold_mailbox_does_not_activate_on_inspection() {
 fn actor_exec_state_stays_compact() {
     assert!(std::mem::size_of::<ActorExecState>() <= 24);
 }
+
+#[test]
+fn active_mailbox_separates_producer_and_consumer_cache_lines() {
+    let boxed = crate::heap::try_box(super::ActiveMailbox::default()).unwrap();
+    let base = std::ptr::from_ref(&*boxed) as usize;
+    let align = std::mem::align_of::<super::ActiveMailbox>();
+    assert_eq!(base % align, 0);
+    let tail_line = (std::ptr::from_ref(&boxed.tail) as usize) / align;
+    let chunk_line = (std::ptr::from_ref(&boxed.tail_chunk) as usize) / align;
+    let first_line = (std::ptr::from_ref(&boxed.first_chunk) as usize) / align;
+    let head_line = (std::ptr::from_ref(&boxed.head) as usize) / align;
+    let stash_line = (std::ptr::from_ref(&boxed.stash) as usize) / align;
+    assert_eq!(tail_line, chunk_line);
+    assert_ne!(tail_line, first_line);
+    assert_eq!(first_line, head_line);
+    assert_eq!(first_line, stash_line);
+}

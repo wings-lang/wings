@@ -22,6 +22,11 @@ pub(crate) struct SharedMailbox {
     pub(super) inner: Arc<SharedMailboxInner>,
 }
 
+#[cfg(all(target_arch = "aarch64", target_vendor = "apple"))]
+const CACHE_LINE: usize = 128;
+#[cfg(not(all(target_arch = "aarch64", target_vendor = "apple")))]
+const CACHE_LINE: usize = 64;
+
 #[cfg_attr(
     all(target_arch = "aarch64", target_vendor = "apple"),
     repr(align(128))
@@ -30,6 +35,7 @@ pub(crate) struct SharedMailbox {
     not(all(target_arch = "aarch64", target_vendor = "apple")),
     repr(align(64))
 )]
+#[derive(Default)]
 pub(super) struct CachePadded<T>(pub(super) T);
 
 impl<T> std::ops::Deref for CachePadded<T> {
@@ -85,7 +91,8 @@ impl Prefetch {
 #[derive(Default)]
 #[repr(C)]
 pub(super) struct ActiveMailbox {
-    /// The two high bits distinguish an exclusive chunk change and a cold tail.
+    /// Producer-hot cache line: tail reservation, active tail chunk, boundary
+    /// recycle slot, and chunk accounting.
     pub(super) tail: AtomicUsize,
     /// Chunk covering the current `tail` position (null until the first push).
     pub(super) tail_chunk: AtomicPtr<Chunk>,
@@ -97,13 +104,17 @@ pub(super) struct ActiveMailbox {
     /// (`chunk_tokens.saturating_sub(1)`) is dynamically charged to `account`
     /// and refunded when freed.
     pub(super) chunk_tokens: AtomicU32,
-    idle_since_us: AtomicU32,
+    /// Aligns the struct and places consumer-owned state on its own cache line
+    /// (64 B on x86-64, 128 B on Apple AArch64) to eliminate producer/consumer
+    /// false sharing on hot queues.
+    _consumer_line: CachePadded<()>,
     first_chunk: AtomicPtr<Chunk>,
-    live_execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
-    execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
-    stash: UnsafeCell<Option<Box<Prefetch>>>,
     head: UnsafeCell<usize>,
     popped: AtomicUsize,
+    stash: UnsafeCell<Option<Box<Prefetch>>>,
+    live_execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
+    execution: UnsafeCell<Option<Box<ExecutionSnapshot>>>,
+    idle_since_us: AtomicU32,
 }
 
 pub(super) struct SharedMailboxInner {
@@ -137,7 +148,11 @@ pub(super) struct SharedMailboxInner {
 
 const _: () = assert!(std::mem::align_of::<SharedMailboxInner>() == 8);
 const _: () = assert!(size_of::<SharedMailboxInner>() <= 96);
-const _: () = assert!(std::mem::offset_of!(ActiveMailbox, head) >= 64);
+const _: () = assert!(std::mem::align_of::<ActiveMailbox>() == CACHE_LINE);
+const _: () = assert!(std::mem::offset_of!(ActiveMailbox, first_chunk) == CACHE_LINE);
+const _: () = assert!(std::mem::offset_of!(ActiveMailbox, head) >= CACHE_LINE);
+const _: () = assert!(std::mem::offset_of!(ActiveMailbox, stash) >= CACHE_LINE);
+const _: () = assert!(size_of::<ActiveMailbox>() == 2 * CACHE_LINE);
 
 unsafe impl Send for SharedMailboxInner {}
 unsafe impl Sync for SharedMailboxInner {}
