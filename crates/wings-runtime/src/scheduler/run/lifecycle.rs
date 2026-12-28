@@ -32,17 +32,19 @@ pub(super) fn start(
         return match prepared.into_ready_task(
             fibers,
             process,
-            claim.message.handler_index(),
-            claim.message.arguments(),
-            payload,
-            claim.message.max_steps,
+            crate::execution::FiberCall {
+                handler: claim.message.handler_index(),
+                arguments: claim.message.arguments(),
+                payload,
+                max_steps: claim.message.max_steps,
+                inline: Some(EffectSendTarget::new(
+                    shared,
+                    &claim.mailbox,
+                    capability,
+                    index,
+                )),
+            },
             &claim.mailbox.inner.cancellation_token(),
-            Some(EffectSendTarget::new(
-                shared,
-                &claim.mailbox,
-                capability,
-                index,
-            )),
         ) {
             Ok(task) => {
                 #[cfg(feature = "transfer-probe")]
@@ -107,12 +109,14 @@ pub(super) fn start(
     };
     match task.start_scheduled(
         handler_index,
-        args_ref,
-        max_steps,
+        crate::execution::TaskCallInput {
+            arguments: args_ref,
+            max_steps,
+            lists: lists_ref,
+            bytes: bytes_mut,
+        },
         || (claim.mailbox.inner.cancellation_token(), preemption.clone()),
         &bound,
-        lists_ref,
-        bytes_mut,
     ) {
         Ok(()) => {
             #[cfg(feature = "transfer-probe")]

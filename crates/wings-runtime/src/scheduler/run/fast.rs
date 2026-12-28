@@ -204,16 +204,20 @@ fn run_direct_step(
     );
     let started_at = shared.slice_observations.get(index).map(|_| Instant::now());
     let (snapshot, result) = direct.run_parts(
-        &mailbox.inner.module,
-        &mut image.state,
-        &mut image.failed,
-        &mut image.heap,
-        handler,
-        message.arguments(),
-        max_steps,
-        shared.config.slice_steps,
-        mailbox.inner.cancellation_word(),
-        direct_inline,
+        crate::execution::ProcessStateMut {
+            module: &mailbox.inner.module,
+            state: &mut image.state,
+            failed: &mut image.failed,
+            heap: &mut image.heap,
+        },
+        crate::execution::DirectCall {
+            handler,
+            arguments: message.arguments(),
+            max_steps,
+            slice_steps: shared.config.slice_steps,
+            cancellation: mailbox.inner.cancellation_word(),
+            inline: direct_inline,
+        },
         batch_ctx,
     );
     let returned_at = started_at.map(|_| Instant::now());
@@ -394,14 +398,18 @@ pub(super) fn run_fast_claim(
                 .run_first_slice(
                     ctx.fibers,
                     process,
-                    handler,
-                    message.arguments(),
-                    payload,
-                    max_steps,
-                    shared.config.slice_steps,
-                    mailbox.inner.cancellation_word(),
+                    crate::execution::FiberCall {
+                        handler,
+                        arguments: message.arguments(),
+                        payload,
+                        max_steps,
+                        inline: Some(inline_target.clone()),
+                    },
+                    crate::execution::FirstSliceControl {
+                        slice_steps: shared.config.slice_steps,
+                        cancellation: mailbox.inner.cancellation_word(),
+                    },
                     || mailbox.inner.cancellation_token(),
-                    Some(inline_target.clone()),
                 )
                 .map(|(next_process, snapshot, result)| {
                     (

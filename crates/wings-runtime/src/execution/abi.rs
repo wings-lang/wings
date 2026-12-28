@@ -1,27 +1,41 @@
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct CoroutineSpec {
+    pub entry: ScalarEntry,
+    pub state: i64,
+    pub arguments: InvocationArgs,
+    pub max_steps: u64,
+    pub effects_enabled: bool,
+    pub lists: ListPayload,
+    pub bytes: BytePayload,
+    pub module: Option<ScalarModule>,
+    pub handler_index: Option<usize>,
+    pub output_types: [wings_abi::ValueType; 2],
+}
+
 pub(super) fn new_coroutine(
-    entry: ScalarEntry,
-    state: i64,
-    mut owned_arguments: InvocationArgs,
-    max_steps: u64,
+    spec: CoroutineSpec,
     cancellation: &CancellationToken,
     preemption: &PreemptionToken,
     stack: PooledStack,
     heap: &mut Option<Box<AotHeap>>,
-    effects_enabled: bool,
-    lists: ListPayload,
-    bytes: &mut BytePayload,
-    module: Option<ScalarModule>,
-    handler_index: Option<usize>,
-    output_types: [wings_abi::ValueType; 2],
 ) -> Result<ExecutionCoroutine, String> {
+    let CoroutineSpec {
+        entry,
+        state,
+        arguments: mut owned_arguments,
+        max_steps,
+        effects_enabled,
+        lists,
+        bytes,
+        module,
+        handler_index,
+        output_types,
+    } = spec;
     let stack_limit = stack.managed_limit();
     let cancellation = cancellation.clone();
     let preemption = preemption.clone();
     let mut heap = heap.take();
-    let bytes = std::mem::take(bytes);
     let coroutine = Coroutine::with_stack(stack, move |yielder, command| {
         let ResumeCommand::Run(slice_remaining) = command else {
             let checkpoint = Checkpoint {

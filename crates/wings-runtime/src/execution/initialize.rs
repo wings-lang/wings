@@ -10,7 +10,7 @@ pub(crate) fn initialize_with_args(
     bytes: &BytePayload,
 ) -> Result<(u32, ScalarOutput, Option<Box<AotHeap>>), String> {
     let _charge = reserve_control(pool)?;
-    let mut bytes_copy = if bytes.is_trivially_empty() {
+    let bytes_copy = if bytes.is_trivially_empty() {
         BytePayload::default()
     } else {
         let account = heap
@@ -28,20 +28,22 @@ pub(crate) fn initialize_with_args(
         bp
     };
     let mut coroutine = new_coroutine(
-        module.inner.initializer,
-        0,
-        InvocationArgs::from_slice(arguments, false)?,
-        wings_abi::DEFAULT_MAX_STEPS,
+        abi::CoroutineSpec {
+            entry: module.inner.initializer,
+            state: 0,
+            arguments: InvocationArgs::from_slice(arguments, false)?,
+            max_steps: wings_abi::DEFAULT_MAX_STEPS,
+            effects_enabled: false,
+            lists: lists.clone(),
+            bytes: bytes_copy,
+            module: Some(module.clone()),
+            handler_index: None,
+            output_types: [wings_abi::ValueType::Unit; 2],
+        },
         &CancellationToken::default(),
         &PreemptionToken::default(),
         pool.acquire()?,
         &mut heap,
-        false,
-        lists.clone(),
-        &mut bytes_copy,
-        Some(module.clone()),
-        None,
-        [wings_abi::ValueType::Unit; 2],
     )?;
     match coroutine.resume(ResumeCommand::Run(u64::MAX)) {
         CoroutineResult::Return((status, output, heap, _, _, _, _, _)) => {

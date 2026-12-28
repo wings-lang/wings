@@ -120,13 +120,15 @@ fn scalar_account_binding_rejects_other_process_and_tool_pools_before_admission(
     assert!(
         task.start_kind(
             &module.handler("Bump").unwrap(),
-            &[99],
-            128,
+            crate::execution::TaskCallInput {
+                arguments: &[99],
+                max_steps: 128,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut payload,
+            },
+            false,
             || panic!("foreign pool called token factory"),
             &foreign,
-            false,
-            &ListPayload::default(),
-            &mut payload,
         )
         .is_err()
     );
@@ -356,13 +358,15 @@ fn direct_initialization_and_calls_reject_each_control_quota_before_borrowing_a_
         assert!(
             task.start_kind(
                 &module.handler("Bump").unwrap(),
-                &[7],
-                128,
+                crate::execution::TaskCallInput {
+                    arguments: &[7],
+                    max_steps: 128,
+                    lists: ListPayload::empty_ref(),
+                    bytes: &mut BytePayload::default(),
+                },
+                false,
                 controls,
                 &bound,
-                false,
-                &ListPayload::default(),
-                &mut BytePayload::default(),
             )
             .is_err()
         );
@@ -376,13 +380,15 @@ fn direct_initialization_and_calls_reject_each_control_quota_before_borrowing_a_
         assert!(
             task.start_kind(
                 &module.handler("Bump").unwrap(),
-                &[7],
-                128,
+                crate::execution::TaskCallInput {
+                    arguments: &[7],
+                    max_steps: 128,
+                    lists: ListPayload::empty_ref(),
+                    bytes: &mut BytePayload::default(),
+                },
+                false,
                 controls,
                 &bound,
-                false,
-                &ListPayload::default(),
-                &mut BytePayload::default(),
             )
             .is_err()
         );
@@ -392,13 +398,15 @@ fn direct_initialization_and_calls_reject_each_control_quota_before_borrowing_a_
         drop(stack);
         task.start_kind(
             &module.handler("Bump").unwrap(),
-            &[7],
-            128,
+            crate::execution::TaskCallInput {
+                arguments: &[7],
+                max_steps: 128,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut BytePayload::default(),
+            },
+            false,
             controls,
             &bound,
-            false,
-            &ListPayload::default(),
-            &mut BytePayload::default(),
         )
         .unwrap();
         assert_eq!(control_creations.get(), 1);

@@ -451,33 +451,42 @@ impl ScalarProcess {
         record: Option<RecordReply>,
     ) -> Result<ExecutionStatus, String> {
         finish_invocation_parts(
-            &self.module,
-            &mut self.state,
-            &mut self.failed,
-            &mut self.heap,
+            execution::ProcessStateMut {
+                module: &self.module,
+                state: &mut self.state,
+                failed: &mut self.failed,
+                heap: &mut self.heap,
+            },
             index,
-            status,
-            output,
-            list,
-            bytes,
-            record,
+            execution::InvocationOutcome {
+                status,
+                output,
+                list,
+                bytes,
+                record,
+            },
         )
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_invocation_parts(
-    module: &ScalarModule,
-    state: &mut i64,
-    failed: &mut bool,
-    heap: &mut Option<Box<aot_heap::AotHeap>>,
+    process: execution::ProcessStateMut<'_>,
     index: usize,
-    status: u32,
-    output: ScalarOutput,
-    list: Option<execution::ListReply>,
-    bytes: Option<reply::BufferReply>,
-    record: Option<RecordReply>,
+    outcome: execution::InvocationOutcome,
 ) -> Result<ExecutionStatus, String> {
+    let execution::ProcessStateMut {
+        module,
+        state,
+        failed,
+        heap,
+    } = process;
+    let execution::InvocationOutcome {
+        status,
+        output,
+        list,
+        bytes,
+        record,
+    } = outcome;
     if let Err(mut error) = check_status(status) {
         if let Some(heap) = heap.as_deref_mut() {
             heap.rollback_byte_undos();

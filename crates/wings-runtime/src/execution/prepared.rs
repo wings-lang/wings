@@ -40,42 +40,43 @@ impl PreparedDirect {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_parts(
         &self,
-        module: &ScalarModule,
-        state: &mut i64,
-        failed: &mut bool,
-        heap: &mut Option<Box<AotHeap>>,
-        handler: usize,
-        arguments: &[i64],
-        max_steps: u64,
-        slice_steps: u64,
-        cancellation: &crate::control_flag::FlagWord,
-        inline: Option<&crate::scheduler::EffectSendTarget>,
+        process: ProcessStateMut<'_>,
+        call: DirectCall<'_>,
         batch_ctx: &mut DirectBatchContext,
     ) -> (ExecutionSnapshot, Result<ExecutionStatus, String>) {
-        if let Some(direct_entry) = module.inner.direct_entries.get(handler).copied().flatten() {
-            let initial_budget = max_steps.min(slice_steps);
+        if let Some(direct_entry) = process
+            .module
+            .inner
+            .direct_entries
+            .get(call.handler)
+            .copied()
+            .flatten()
+        {
+            let initial_budget = call.max_steps.min(call.slice_steps);
             let mut io = wings_abi::DirectScalarIo {
                 output: ScalarOutput::default(),
                 budget: initial_budget,
-                args_ptr: arguments.as_ptr(),
+                args_ptr: call.arguments.as_ptr(),
             };
             // SAFETY: `direct_entry` is a trusted direct handler for `module` and `arguments`/`io` are valid.
             let status = unsafe {
                 wings_abi::call_direct_scalar_entry(
                     direct_entry,
-                    *state,
-                    arguments,
-                    cancellation.as_atomic(),
+                    *process.state,
+                    call.arguments,
+                    call.cancellation.as_atomic(),
                     &mut io,
                 )
             };
-            let remaining_steps =
-                max_steps.saturating_sub(initial_budget.saturating_sub(io.budget));
+            let remaining_steps = call
+                .max_steps
+                .saturating_sub(initial_budget.saturating_sub(io.budget));
             let result = crate::finish_invocation_parts(
-                module, state, failed, heap, handler, status, io.output, None, None, None,
+                process,
+                call.handler,
+                InvocationOutcome::scalar(status, io.output),
             );
             let snapshot = ExecutionSnapshot {
                 phase: if result.is_ok() {
@@ -91,42 +92,46 @@ impl PreparedDirect {
                 } else {
                     None
                 },
-                max_steps,
+                max_steps: call.max_steps,
                 remaining_steps,
                 heap: None,
                 fault_stack: FaultStack::default(),
             };
             return (snapshot, result);
         }
-        let old_state = *state;
+        let old_state = *process.state;
         let ctx = &mut batch_ctx.context;
         if !batch_ctx.initialized {
-            ctx.control = cancellation.as_atomic();
+            ctx.control = call.cancellation.as_atomic();
             ctx.slow_path = Some(direct_unexpected_slow);
             ctx.stack_limit = self.native_stack_limit;
-            ctx.heap_call = heap
+            ctx.heap_call = process
+                .heap
                 .as_ref()
                 .map(|_| crate::aot_heap::heap_call as wings_abi::HeapCall);
-            ctx.heap_data = heap
+            ctx.heap_data = process
+                .heap
                 .as_deref_mut()
                 .map_or(std::ptr::null_mut(), |h| std::ptr::from_mut(h).cast());
             // SAFETY: `ctx.heap_data` points to `heap` (if `Some`), which stays pinned on the heap for this batch.
             unsafe { AotHeap::sync_to_context_ptr(ctx) };
             batch_ctx.initialized = true;
         }
-        ctx.remaining_steps = max_steps;
-        ctx.slice_remaining = slice_steps;
+        ctx.remaining_steps = call.max_steps;
+        ctx.slice_remaining = call.slice_steps;
         ctx.roots = std::ptr::null();
-        ctx.data = inline.map_or(std::ptr::null_mut(), |target| {
+        ctx.data = call.inline.map_or(std::ptr::null_mut(), |target| {
             std::ptr::from_ref(target).cast_mut().cast()
         });
-        ctx.self_pid = inline.map_or(0, |target| target.inline_self_pid());
-        ctx.effect_call = inline.map(|_| direct_inline_effect as wings_abi::EffectCall);
+        ctx.self_pid = call.inline.map_or(0, |target| target.inline_self_pid());
+        ctx.effect_call = call
+            .inline
+            .map(|_| direct_inline_effect as wings_abi::EffectCall);
         ctx.output = ScalarOutput::default();
         ctx.fault_stack.clear();
-        let entry = module.inner.entries[handler];
+        let entry = process.module.inner.entries[call.handler];
         // SAFETY: `entry` is a trusted handler for `module`, and `ctx` holds live control/heap/inline pointers.
-        let status = unsafe { wings_abi::call_scalar_entry(entry, old_state, arguments, ctx) };
+        let status = unsafe { wings_abi::call_scalar_entry(entry, old_state, call.arguments, ctx) };
         let output = ctx.output;
         let inline_heap_writes = ctx.heap_inline_allocs != 0;
         #[cfg(feature = "transfer-probe")]
@@ -141,13 +146,16 @@ impl PreparedDirect {
             wings_abi::STATUS_INVALID_ROOT
         };
         let remaining_steps = ctx.remaining_steps;
+        let has_heap = process.heap.is_some();
         let result = crate::finish_invocation_parts(
-            module, state, failed, heap, handler, status, output, None, None, None,
+            process,
+            call.handler,
+            InvocationOutcome::scalar(status, output),
         );
-        if output.state != old_state && heap.is_some() {
+        if output.state != old_state && has_heap {
             // Non-FBIP state replacement may have recycled a sole leaf slot;
             // re-sync `heap_free_hint` / table pointers for the next batch step.
-            // SAFETY: `ctx.heap_data` still points to `heap` (checked `is_some`).
+            // SAFETY: `ctx.heap_data` still points to `heap` (checked `has_heap`).
             unsafe { AotHeap::sync_to_context_ptr(ctx) };
         }
         let fault_stack = if result.is_err() {
@@ -166,7 +174,7 @@ impl PreparedDirect {
             } else {
                 None
             },
-            max_steps,
+            max_steps: call.max_steps,
             remaining_steps,
             heap: None,
             fault_stack,
@@ -176,17 +184,12 @@ impl PreparedDirect {
 }
 
 impl PreparedFiber {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn into_ready_task(
         mut self,
         fibers: &WorkerFibers,
         mut process: ScalarProcess,
-        handler: usize,
-        arguments: &[i64],
-        payload: Option<crate::scheduler::BoxedEnvelopePayload>,
-        max_steps: u64,
+        call: FiberCall<'_>,
         cancellation: &CancellationToken,
-        inline: Option<crate::scheduler::EffectSendTarget>,
     ) -> Result<
         ScalarTask,
         (
@@ -195,6 +198,13 @@ impl PreparedFiber {
             String,
         ),
     > {
+        let FiberCall {
+            handler,
+            arguments,
+            payload,
+            max_steps,
+            inline,
+        } = call;
         let snapshot = ExecutionSnapshot {
             phase: ExecutionPhase::Ready,
             fault: None,
@@ -250,19 +260,13 @@ impl PreparedFiber {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn run_first_slice(
         mut self,
         fibers: &mut WorkerFibers,
         mut process: ScalarProcess,
-        handler: usize,
-        arguments: &[i64],
-        payload: Option<crate::scheduler::BoxedEnvelopePayload>,
-        max_steps: u64,
-        slice_steps: u64,
-        cancellation: &crate::control_flag::FlagWord,
+        call: FiberCall<'_>,
+        slice: FirstSliceControl<'_>,
         make_cancellation: impl FnOnce() -> CancellationToken,
-        inline: Option<crate::scheduler::EffectSendTarget>,
     ) -> Result<
         (
             ScalarProcess,
@@ -271,6 +275,17 @@ impl PreparedFiber {
         ),
         Box<ScalarTask>,
     > {
+        let FiberCall {
+            handler,
+            arguments,
+            payload,
+            max_steps,
+            inline,
+        } = call;
+        let FirstSliceControl {
+            slice_steps,
+            cancellation,
+        } = slice;
         let initial_heap = process.heap_stats();
         let entry = process.module.inner.entries[handler];
         let module = payload.is_some().then(|| process.module.clone());

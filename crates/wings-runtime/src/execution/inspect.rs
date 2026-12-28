@@ -1,6 +1,36 @@
-use wings_abi::FaultStack;
+use wings_abi::{FaultStack, ScalarOutput};
 
-use crate::{HeapStats, ScalarProcess};
+use crate::aot_heap::AotHeap;
+use crate::reply::BufferReply;
+use crate::{HeapStats, RecordReply, ScalarModule, ScalarProcess};
+
+pub(crate) struct ProcessStateMut<'a> {
+    pub module: &'a ScalarModule,
+    pub state: &'a mut i64,
+    pub failed: &'a mut bool,
+    pub heap: &'a mut Option<Box<AotHeap>>,
+}
+
+pub(crate) struct InvocationOutcome {
+    pub status: u32,
+    pub output: ScalarOutput,
+    pub list: Option<super::ListReply>,
+    pub bytes: Option<BufferReply>,
+    pub record: Option<RecordReply>,
+}
+
+impl InvocationOutcome {
+    #[inline]
+    pub(crate) const fn scalar(status: u32, output: ScalarOutput) -> Self {
+        Self {
+            status,
+            output,
+            list: None,
+            bytes: None,
+            record: None,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionPhase {

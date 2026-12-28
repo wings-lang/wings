@@ -94,6 +94,8 @@ pub(crate) struct ProcessEffect {
 }
 
 pub use inspect::{ExecutionFault, ExecutionPhase, ExecutionSnapshot};
+pub(crate) use inspect::{InvocationOutcome, ProcessStateMut};
+pub(crate) use task::{DirectCall, FiberCall, FirstSliceControl, TaskCallInput};
 
 pub(crate) fn default_stack_pool() -> Result<StackPool, String> {
     DEFAULT_STACK_POOL.with(|slot| {
@@ -285,17 +287,22 @@ impl ScalarProcess {
             Some(pool) => pool.clone(),
             None => default_stack_pool()?,
         };
+        let mut empty_bytes = BytePayload::default();
         let invocation = Invocation::new(
             self,
-            handler,
-            arguments,
-            false,
-            max_steps,
+            InvocationOptions {
+                handler,
+                inline_small: false,
+                effects_enabled: false,
+            },
+            TaskCallInput {
+                arguments,
+                max_steps,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut empty_bytes,
+            },
             controls,
             &pool,
-            false,
-            &ListPayload::default(),
-            &mut BytePayload::default(),
         )?;
         Ok(ScalarExecution {
             process: self,
@@ -317,17 +324,22 @@ impl ScalarProcess {
         if self.module.manifest().handlers[handler].reply == Some(wings_abi::ValueType::Pid) {
             return Err("Pid reply requires an actor worker or scheduler".into());
         }
+        let mut empty_bytes = BytePayload::default();
         let invocation = Invocation::new(
             self,
-            handler,
-            arguments,
-            false,
-            max_steps,
+            InvocationOptions {
+                handler,
+                inline_small: false,
+                effects_enabled: false,
+            },
+            TaskCallInput {
+                arguments,
+                max_steps,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut empty_bytes,
+            },
             || (cancellation.clone(), preemption.clone()),
             pool,
-            false,
-            &ListPayload::default(),
-            &mut BytePayload::default(),
         )?;
         Ok(ScalarExecution {
             process: self,
@@ -365,20 +377,31 @@ impl InvocationArgs {
     }
 }
 
+struct InvocationOptions {
+    handler: usize,
+    inline_small: bool,
+    effects_enabled: bool,
+}
+
 impl Invocation {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         process: &mut ScalarProcess,
-        handler: usize,
-        arguments: &[i64],
-        inline_small: bool,
-        max_steps: u64,
+        options: InvocationOptions,
+        input: TaskCallInput<'_>,
         controls: impl FnOnce() -> (CancellationToken, PreemptionToken),
         pool: &StackPool,
-        effects_enabled: bool,
-        lists: &ListPayload,
-        bytes: &mut BytePayload,
     ) -> Result<Self, String> {
+        let InvocationOptions {
+            handler,
+            inline_small,
+            effects_enabled,
+        } = options;
+        let TaskCallInput {
+            arguments,
+            max_steps,
+            lists,
+            bytes,
+        } = input;
         process.module.validate_pool(pool)?;
         if process
             .account
@@ -410,25 +433,27 @@ impl Invocation {
         let owned_arguments = InvocationArgs::from_slice(arguments, inline_small)?;
         let (cancellation, preemption) = controls();
         let coroutine = new_coroutine(
-            process.module.inner.entries[handler],
-            process.state,
-            owned_arguments,
-            max_steps,
+            abi::CoroutineSpec {
+                entry: process.module.inner.entries[handler],
+                state: process.state,
+                arguments: owned_arguments,
+                max_steps,
+                effects_enabled,
+                lists: lists.clone(),
+                bytes: std::mem::take(bytes),
+                module: Some(process.module.clone()),
+                handler_index: Some(handler),
+                output_types: [
+                    process.module.manifest().state,
+                    process.module.manifest().handlers[handler]
+                        .reply
+                        .unwrap_or(wings_abi::ValueType::Unit),
+                ],
+            },
             &cancellation,
             &preemption,
             stack,
             &mut process.heap,
-            effects_enabled,
-            lists.clone(),
-            bytes,
-            Some(process.module.clone()),
-            Some(handler),
-            [
-                process.module.manifest().state,
-                process.module.manifest().handlers[handler]
-                    .reply
-                    .unwrap_or(wings_abi::ValueType::Unit),
-            ],
         )?;
         Ok(Self {
             handler,
