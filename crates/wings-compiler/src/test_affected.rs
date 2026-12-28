@@ -28,8 +28,11 @@ fn normalize_rel(base_dir: &Path, spec: &str) -> Option<PathBuf> {
     Some(wings_sema::project::normalize_path(&target))
 }
 
-fn detect_changed_files(root: &Path) -> Result<(Vec<PathBuf>, bool), String> {
-    if let Ok(override_list) = std::env::var("WINGS_AFFECTED_FILES") {
+fn detect_changed_files(
+    root: &Path,
+    override_list: Option<&str>,
+) -> Result<(Vec<PathBuf>, bool), String> {
+    if let Some(override_list) = override_list {
         let mut changed = Vec::new();
         let mut force_all = false;
         for raw in override_list
@@ -96,6 +99,16 @@ pub(crate) fn select_affected(
     inputs: &[(PathBuf, String)],
     has_host_override: bool,
 ) -> SelectionPlan {
+    let env_override = std::env::var("WINGS_AFFECTED_FILES").ok();
+    select_affected_with_override(root, inputs, has_host_override, env_override.as_deref())
+}
+
+fn select_affected_with_override(
+    root: &Path,
+    inputs: &[(PathBuf, String)],
+    has_host_override: bool,
+    affected_override: Option<&str>,
+) -> SelectionPlan {
     let all_paths: Vec<PathBuf> = inputs
         .iter()
         .map(|(p, _)| wings_sema::project::normalize_path(p))
@@ -116,7 +129,7 @@ pub(crate) fn select_affected(
         return select_all("host double/rejection override (--mock-host/--reject-host)".into());
     }
 
-    let (changed, force_all) = match detect_changed_files(root) {
+    let (changed, force_all) = match detect_changed_files(root, affected_override) {
         Ok(pair) => pair,
         Err(err) => return select_all(format!("conservative full run ({err})")),
     };
@@ -221,10 +234,8 @@ mod tests {
                 std::fs::read_to_string(&unrelated).unwrap(),
             ),
         ];
-        // SAFETY: unit test runs single-threaded for this env key.
-        unsafe { std::env::set_var("WINGS_AFFECTED_FILES", leaf.display().to_string()) };
-        let plan = select_affected(root, &inputs, false);
-        unsafe { std::env::remove_var("WINGS_AFFECTED_FILES") };
+        let leaf_arg = leaf.display().to_string();
+        let plan = select_affected_with_override(root, &inputs, false, Some(&leaf_arg));
 
         assert!(plan.fallback_reason.is_none());
         assert!(
@@ -253,14 +264,13 @@ mod tests {
         std::fs::write(&a, "test \"a\" { true }\n").unwrap();
         let inputs = vec![(a.clone(), std::fs::read_to_string(&a).unwrap())];
 
-        let override_plan = select_affected(root, &inputs, true);
+        let override_plan = select_affected_with_override(root, &inputs, true, None);
         assert!(override_plan.fallback_reason.is_some());
         assert_eq!(override_plan.selected.len(), 1);
 
         let missing = root.join("deleted.wings");
-        unsafe { std::env::set_var("WINGS_AFFECTED_FILES", missing.display().to_string()) };
-        let del_plan = select_affected(root, &inputs, false);
-        unsafe { std::env::remove_var("WINGS_AFFECTED_FILES") };
+        let missing_arg = missing.display().to_string();
+        let del_plan = select_affected_with_override(root, &inputs, false, Some(&missing_arg));
         assert!(del_plan.fallback_reason.is_some());
         assert_eq!(del_plan.selected.len(), 1);
     }

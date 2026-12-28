@@ -1,6 +1,6 @@
 const MAX_CONN_PENDING_BYTES: size = 32KiB
 const MAX_SHARD_PENDING_BYTES: size = 256KiB
-const MAX_INFLIGHT_WRITES = 8
+const MAX_INFLIGHT_WRITES = 32
 const MAX_WRITE_CHUNK_BYTES: size = 32KiB
 const MAX_REQUEST_LINE_BYTES: size = 4KiB
 
@@ -282,7 +282,9 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
         self.tell(prune())
       }
     }
-    self.tell(drain())
+    if cfg.inflight == 0 && ready.len() > 0 {
+      self.tell(drain())
+    }
   }
 
   on drain {
@@ -308,10 +310,13 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
   }
 
   on reply written(id: req, conn: int, attempted: int, result: Reply<bytes>) {
-    cfg = ShardConfig { inflight: cfg.inflight - 1, ..cfg }
+    let next_inflight = cfg.inflight - 1
+    cfg = ShardConfig { inflight: next_inflight, ..cfg }
     sending = sending.remove(conn)
     if !subscribers.contains(conn) {
-      self.tell(drain())
+      if next_inflight == 0 && ready.len() > 0 {
+        self.tell(drain())
+      }
       return
     }
     match result {
@@ -348,7 +353,9 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
         self.tell(remove(conn))
       }
     }
-    self.tell(drain())
+    if cfg.inflight == 0 && ready.len() > 0 {
+      self.tell(drain())
+    }
   }
 
   on reply writable(id: req, conn: int, result: Reply<bytes>) {
@@ -360,7 +367,9 @@ pub actor SseShard(parent: pid<HttpSseServer>, index: int) {
             if q.cursor < cfg.next_seq && !sending.contains(conn) {
               ready[conn] = 1
             }
-            self.tell(drain())
+            if cfg.inflight == 0 && ready.len() > 0 {
+              self.tell(drain())
+            }
           } else {
             self.tell(remove(conn))
           }

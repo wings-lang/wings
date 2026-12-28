@@ -14,16 +14,31 @@ impl SharedMailbox {
         if exec.owner().is_some() || exec.queued() || exec.retired() || !self.owner_is_empty() {
             return false;
         }
-        if exec.has_live_heap()
-            && (explicit
-                || self.inner.active_queue().is_some_and(|queue| {
-                    let since = queue.idle_since_us.load(Ordering::Relaxed);
-                    since != 0 && crate::latency::monotonic_us32().wrapping_sub(since) >= 1000
-                }))
-        {
-            exec.park_heap();
+        let mut reclaimed = false;
+        if exec.has_live_heap() {
+            let idle_us = self.inner.active_queue().map_or(0, |queue| {
+                let since = queue.idle_since_us.load(Ordering::Relaxed);
+                if since != 0 {
+                    crate::latency::monotonic_us32().wrapping_sub(since)
+                } else {
+                    0
+                }
+            });
+            if explicit || idle_us >= 50_000 {
+                let is_ref_state = self.inner.module.manifest().state.is_reference();
+                reclaimed |= exec.hibernate_and_park_heap(is_ref_state, explicit);
+            } else if exec
+                .live_heap()
+                .is_some_and(|heap| !heap.needs_idle_hibernate())
+            {
+                // Evicted from `warm_mailboxes` under >1024 working-set churn
+                // with an already-clean small heap (e.g. cold actor woken for a
+                // single read-only handler): park directly without triggering GC.
+                reclaimed |= exec.park_heap();
+            }
         }
-        self.trim_empty_tail()
+        reclaimed |= self.trim_empty_tail();
+        reclaimed
     }
 
     pub(in crate::scheduler) fn trim_empty_tail(&self) -> bool {
@@ -114,7 +129,9 @@ impl SharedMailbox {
 
 impl Shared {
     pub(in crate::scheduler) fn cool_mailbox(&self, worker: usize, mailbox: &SharedMailbox) {
-        if mailbox.inner.queue().popped.load(Ordering::Relaxed) <= 1 {
+        if !mailbox.inner.module.manifest().uses_heap
+            && mailbox.inner.queue().popped.load(Ordering::Relaxed) <= 1
+        {
             return;
         }
         let Some(old) = self.run_queues.remember_idle(worker, mailbox.inner.pid()) else {
@@ -127,6 +144,28 @@ impl Shared {
                     previous.trim_unowned(&mut ActorExecGuard { inner }, false);
                 }
             });
+        }
+    }
+
+    pub(in crate::scheduler) fn drain_warm_mailboxes(&self, worker: usize) {
+        for entry in self.run_queues.warm_mailboxes(worker) {
+            if entry.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let previous = entry.swap(0, Ordering::Relaxed);
+            if previous == 0 {
+                continue;
+            }
+            let slot_idx = previous as u32 as usize;
+            let generation = (previous >> 32) as u32;
+            if let Some(slot) = self.fast_slots.get(slot_idx) {
+                slot.with_mailbox(generation, self.fast_slot_contention(), |mailbox| {
+                    let inner = &mailbox.inner;
+                    if inner.exec_locked.try_lock() {
+                        mailbox.trim_unowned(&mut ActorExecGuard { inner }, false);
+                    }
+                });
+            }
         }
     }
 }
