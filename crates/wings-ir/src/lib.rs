@@ -1,3 +1,6 @@
+//! Typed intermediate representation (`Program`, `Handler`, `Operation`) and
+//! structural validator shared between `wings-compiler` and `wings-codegen`.
+
 use wings_abi::{HandlerKind, MAX_SHADOW_ROOTS, ValueType};
 
 mod root_plan;
@@ -10,6 +13,77 @@ pub(crate) const MAX_TOTAL_OPERATIONS: usize = 65536;
 pub(crate) const MAX_LITERAL_BYTES: usize = 1 << 20;
 
 pub type Register = usize;
+
+/// Target actor type for [`Operation::Spawn`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActorTarget {
+    Local,
+    External(usize),
+}
+
+/// Target actor + explicit PID register for [`Operation::Request`] and
+/// PID-addressed sends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PidTarget {
+    Local(Register),
+    External { actor: usize, pid: Register },
+}
+
+impl PidTarget {
+    pub const fn pid(self) -> Register {
+        match self {
+            Self::Local(pid) | Self::External { pid, .. } => pid,
+        }
+    }
+
+    pub const fn actor(self) -> ActorTarget {
+        match self {
+            Self::Local(_) => ActorTarget::Local,
+            Self::External { actor, .. } => ActorTarget::External(actor),
+        }
+    }
+
+    pub fn remap(self, mut map: impl FnMut(Register) -> Register) -> Self {
+        match self {
+            Self::Local(pid) => Self::Local(map(pid)),
+            Self::External { actor, pid } => Self::External {
+                actor,
+                pid: map(pid),
+            },
+        }
+    }
+}
+
+/// Target for [`Operation::Send`] and [`Operation::SendAfter`], ruling out
+/// an external actor with an implicit self PID by construction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendTarget {
+    SelfActor,
+    Pid(PidTarget),
+}
+
+impl SendTarget {
+    pub const fn pid(self) -> Option<Register> {
+        match self {
+            Self::SelfActor => None,
+            Self::Pid(target) => Some(target.pid()),
+        }
+    }
+
+    pub const fn actor(self) -> ActorTarget {
+        match self {
+            Self::SelfActor => ActorTarget::Local,
+            Self::Pid(target) => target.actor(),
+        }
+    }
+
+    pub fn remap(self, map: impl FnMut(Register) -> Register) -> Self {
+        match self {
+            Self::SelfActor => Self::SelfActor,
+            Self::Pid(target) => Self::Pid(target.remap(map)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScalarListCursor {
@@ -172,47 +246,22 @@ pub enum Operation {
     JsonPush(Register, Register),
     JsonItem(Register, Register),
     JsonKeys(Register),
-    SendSelf {
-        handler: usize,
-        arguments: Vec<Register>,
-    },
-    SendAfterSelf {
-        handler: usize,
-        delay: Register,
-        arguments: Vec<Register>,
-    },
     NullPid,
     NullRequestId,
     IntToRequestId(Register),
     SelfPid,
     StopSelf,
-    SpawnSelf {
-        arguments: Vec<Register>,
-    },
-    SpawnActor {
-        actor: usize,
+    Spawn {
+        target: ActorTarget,
         arguments: Vec<Register>,
     },
     Send {
-        target: Register,
-        handler: usize,
-        arguments: Vec<Register>,
-    },
-    SendActor {
-        target: Register,
-        actor: usize,
+        target: SendTarget,
         handler: usize,
         arguments: Vec<Register>,
     },
     SendAfter {
-        target: Register,
-        handler: usize,
-        delay: Register,
-        arguments: Vec<Register>,
-    },
-    SendAfterActor {
-        target: Register,
-        actor: usize,
+        target: SendTarget,
         handler: usize,
         delay: Register,
         arguments: Vec<Register>,
@@ -232,16 +281,7 @@ pub enum Operation {
         context: Vec<Register>,
     },
     Request {
-        target: Register,
-        handler: usize,
-        callback: usize,
-        timeout: Register,
-        arguments: Vec<Register>,
-        context: Vec<Register>,
-    },
-    RequestActor {
-        target: Register,
-        actor: usize,
+        target: PidTarget,
         handler: usize,
         callback: usize,
         timeout: Register,
@@ -303,21 +343,15 @@ impl Operation {
     pub fn is_effect(&self) -> bool {
         matches!(
             self,
-            Self::SendSelf { .. }
-                | Self::SendAfterSelf { .. }
-                | Self::Send { .. }
-                | Self::SendActor { .. }
+            Self::Send { .. }
                 | Self::SendAfter { .. }
-                | Self::SendAfterActor { .. }
                 | Self::Monitor { .. }
                 | Self::Hostcall { .. }
                 | Self::AsyncHostcall { .. }
                 | Self::SelfPid
                 | Self::StopSelf
-                | Self::SpawnSelf { .. }
-                | Self::SpawnActor { .. }
+                | Self::Spawn { .. }
                 | Self::Request { .. }
-                | Self::RequestActor { .. }
                 | Self::CancelRequest(_)
                 | Self::CancelTimer(_)
                 | Self::Demonitor(_)
@@ -382,15 +416,9 @@ impl Handler {
     }
 
     pub fn completion_reply(&self) -> Option<ValueType> {
-        if self.kind != HandlerKind::Reply {
-            return None;
-        }
-        wings_abi::completion_reply_with_context(
-            self.completion,
-            self.reply,
-            &self.parameters,
-            self.context.len(),
-        )
+        (self.kind == HandlerKind::Reply)
+            .then_some(self.completion)
+            .flatten()
     }
 }
 
@@ -405,11 +433,15 @@ pub struct ExternalHandler {
 #[derive(Clone, Debug)]
 pub struct ExternalActor {
     pub name: String,
-    pub records: Vec<wings_abi::RecordSchema>,
-    pub list_schemas: Vec<ValueType>,
-    pub map_schemas: Vec<wings_abi::MapSchema>,
+    pub schemas: wings_abi::TypeSchemas,
     pub init_parameters: Vec<(String, ValueType)>,
     pub handlers: Vec<ExternalHandler>,
+}
+
+impl ExternalActor {
+    pub fn schema_set(&self) -> wings_abi::SchemaSet<'_> {
+        self.schemas.as_ref()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -419,9 +451,7 @@ pub struct Program {
     pub native: Vec<wings_analysis::native::Library>,
     pub capabilities: Vec<(String, bool)>,
     pub name: String,
-    pub records: Vec<wings_abi::RecordSchema>,
-    pub list_schemas: Vec<ValueType>,
-    pub map_schemas: Vec<wings_abi::MapSchema>,
+    pub schemas: wings_abi::TypeSchemas,
     pub external_actors: Vec<ExternalActor>,
     pub state: ValueType,
     pub init_parameters: Vec<(String, ValueType)>,

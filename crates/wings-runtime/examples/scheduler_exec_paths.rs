@@ -37,7 +37,9 @@ fn cpu_ns() -> Result<u64, String> {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut clock) } != 0 {
+    // SAFETY: `clock` is a valid, aligned, writable `libc::timespec`.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut clock) };
+    if status != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(clock.tv_sec as u64 * 1_000_000_000 + clock.tv_nsec as u64)
@@ -124,6 +126,8 @@ fn measure_short_scalar(counter_art: &Path) -> Result<(), String> {
         requests: 256,
     };
     let runtime = ResourceAccount::runtime(limits);
+    // SAFETY: `counter_art` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(counter_art, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits)?;
     let scheduler = Scheduler::new(
@@ -211,6 +215,8 @@ fn measure_fairness_mixed(fairness_art: &Path) -> Result<(), String> {
         requests: 256,
     };
     let runtime = ResourceAccount::runtime(limits);
+    // SAFETY: `fairness_art` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(fairness_art, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits)?;
     let scheduler = Scheduler::new(
@@ -343,6 +349,8 @@ fn measure_inflight_asks(ask_art: &Path) -> Result<(), String> {
         requests: 8_192,
     };
     let runtime = ResourceAccount::runtime(limits);
+    // SAFETY: `ask_art` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(ask_art, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits)?;
     let scheduler = Scheduler::new(
@@ -475,6 +483,8 @@ fn measure_stack_quota_rejection(fairness_art: &Path) -> Result<(), String> {
         requests: 64,
     };
     let probe_rt = ResourceAccount::runtime(probe_lim);
+    // SAFETY: `fairness_art` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `probe_rt`.
     let probe_mod = unsafe { ScalarModule::load_accounted(fairness_art, &probe_rt) }?;
     let probe_tenant = probe_rt.tenant_accounted(probe_lim)?;
     let probe_sched = Scheduler::new(
@@ -510,6 +520,8 @@ fn measure_stack_quota_rejection(fairness_art: &Path) -> Result<(), String> {
         requests: 64,
     };
     let runtime = ResourceAccount::runtime(limits);
+    // SAFETY: `fairness_art` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(fairness_art, &runtime) }?;
     let tenant = runtime.tenant_accounted(Resources {
         bytes: tenant_base_bytes + headroom,

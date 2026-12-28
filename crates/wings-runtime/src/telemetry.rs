@@ -191,37 +191,38 @@ impl RuntimeInfoSnapshot {
     }
 }
 
+pub(crate) struct FaultReportInput {
+    pub(crate) pid_slot: u32,
+    pub(crate) pid_generation: u32,
+    pub(crate) actor: String,
+    pub(crate) handler: Option<String>,
+    pub(crate) source_line: Option<u32>,
+    pub(crate) call_stack: Vec<FaultFrame>,
+    pub(crate) reason: String,
+    pub(crate) fault: Option<ExecutionFault>,
+    pub(crate) steps_consumed: u64,
+    pub(crate) max_steps: u64,
+    pub(crate) heap_allocated: Option<usize>,
+    pub(crate) heap_collections: Option<u64>,
+    pub(crate) elapsed_ms: u64,
+}
+
 impl FaultReport {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        pid_slot: u32,
-        pid_generation: u32,
-        actor: String,
-        handler: Option<String>,
-        source_line: Option<u32>,
-        call_stack: Vec<FaultFrame>,
-        reason: String,
-        fault: Option<ExecutionFault>,
-        steps_consumed: u64,
-        max_steps: u64,
-        heap_allocated: Option<usize>,
-        heap_collections: Option<u64>,
-        elapsed_ms: u64,
-    ) -> Self {
+    pub(crate) fn new(input: FaultReportInput) -> Self {
         Self {
-            pid_slot,
-            pid_generation,
-            actor,
-            handler,
-            source_line,
-            call_stack,
-            reason,
-            fault: fault.map(|f| format!("{f:?}")),
-            steps_consumed,
-            max_steps,
-            heap_allocated,
-            heap_collections,
-            elapsed_ms,
+            pid_slot: input.pid_slot,
+            pid_generation: input.pid_generation,
+            actor: input.actor,
+            handler: input.handler,
+            source_line: input.source_line,
+            call_stack: input.call_stack,
+            reason: input.reason,
+            fault: input.fault.map(|f| format!("{f:?}")),
+            steps_consumed: input.steps_consumed,
+            max_steps: input.max_steps,
+            heap_allocated: input.heap_allocated,
+            heap_collections: input.heap_collections,
+            elapsed_ms: input.elapsed_ms,
         }
     }
 }
@@ -349,24 +350,24 @@ mod tests {
     fn fault_log_is_bounded_and_tracks_total_count() {
         let log = FaultLog::default();
         for i in 0..(MAX_FAULT_REPORTS + 10) {
-            log.record(FaultReport::new(
-                0,
-                1,
-                "Counter".into(),
-                Some("Add".into()),
-                Some(12),
-                vec![FaultFrame {
+            log.record(FaultReport::new(FaultReportInput {
+                pid_slot: 0,
+                pid_generation: 1,
+                actor: "Counter".into(),
+                handler: Some("Add".into()),
+                source_line: Some(12),
+                call_stack: vec![FaultFrame {
                     function: "Add".into(),
                     source_line: Some(12),
                 }],
-                format!("err-{i}"),
-                Some(ExecutionFault::Overflow),
-                10,
-                100,
-                Some(2),
-                Some(0),
-                i as u64,
-            ));
+                reason: format!("err-{i}"),
+                fault: Some(ExecutionFault::Overflow),
+                steps_consumed: 10,
+                max_steps: 100,
+                heap_allocated: Some(2),
+                heap_collections: Some(0),
+                elapsed_ms: i as u64,
+            }));
         }
         assert_eq!(log.total(), (MAX_FAULT_REPORTS + 10) as u64);
         let snap = log.snapshot();

@@ -5,15 +5,16 @@ use super::*;
 /// inspect or mutate control-flow validation state, unlike the effect and
 /// control-flow operations that stay in `function.rs`.
 pub(super) fn pure_operation_valid(
-    operation: &Operation,
-    result_ty: ValueType,
+    instruction: &Instruction,
     state: ValueType,
     types: &[ValueType],
+    schemas: wings_abi::SchemaSet<'_>,
     allow_state: bool,
     seen_proc_gc_point: bool,
     parameters: &[(String, ValueType)],
 ) -> Option<bool> {
-    Some(match operation.clone() {
+    let result_ty = instruction.ty;
+    Some(match instruction.operation.clone() {
         Operation::Constant(value) => result_ty.accepts(value),
         Operation::StringLiteral(ref value) => {
             result_ty == ValueType::StringRef && value.len() <= 65536
@@ -148,37 +149,75 @@ pub(super) fn pure_operation_valid(
         Operation::Fail(message) => {
             message.is_none_or(|reg| types.get(reg) == Some(&ValueType::StringRef))
         }
-        Operation::EmptyInts => result_ty.is_list(),
+        Operation::EmptyInts => {
+            matches!(result_ty, ValueType::ListRef(idx) if schemas.list_element(idx).is_some())
+        }
         Operation::ListCursor(part, list, index) => {
             use crate::ScalarListCursor;
-            types.get(list).is_some_and(|ty| ty.is_list())
+            let Some(&list_ty) = types.get(list) else {
+                return Some(false);
+            };
+            let ValueType::ListRef(idx) = list_ty else {
+                return Some(false);
+            };
+            let Some(elem) = schemas.list_element(idx) else {
+                return Some(false);
+            };
+            !elem.is_reference()
                 && types.get(index) == Some(&ValueType::Int)
                 && match part {
                     ScalarListCursor::HasNext => result_ty == ValueType::Bool,
-                    ScalarListCursor::Item => !result_ty.is_reference(),
-                    ScalarListCursor::NextList => types.get(list) == Some(&result_ty),
+                    ScalarListCursor::Item => result_ty == elem,
+                    ScalarListCursor::NextList => result_ty == list_ty,
                     ScalarListCursor::NextIndex => result_ty == ValueType::Int,
                 }
         }
         Operation::PrependInt(value, tail) => {
-            result_ty.is_list()
-                && types.get(value).is_some_and(|ty| !ty.is_reference())
-                && types.get(tail).is_some_and(|ty| ty.is_list())
+            matches!(
+                result_ty,
+                ValueType::ListRef(idx)
+                    if schemas
+                        .list_element(idx)
+                        .is_some_and(|elem| !elem.is_reference() && types.get(value) == Some(&elem))
+            ) && types.get(tail) == Some(&result_ty)
         }
-        Operation::HeadInt(value) => {
-            !result_ty.is_reference() && types.get(value).is_some_and(|ty| ty.is_list())
-        }
+        Operation::HeadInt(value) => matches!(
+            types.get(value),
+            Some(&ValueType::ListRef(idx))
+                if schemas
+                    .list_element(idx)
+                    .is_some_and(|elem| !elem.is_reference() && result_ty == elem)
+        ),
         Operation::PrependRef(value, tail) => {
-            result_ty.is_list()
-                && types.get(value).is_some_and(|ty| ty.is_reference())
-                && types.get(tail).is_some_and(|ty| ty.is_list())
+            matches!(
+                result_ty,
+                ValueType::ListRef(idx)
+                    if schemas
+                        .list_element(idx)
+                        .is_some_and(|elem| elem.is_reference() && types.get(value) == Some(&elem))
+            ) && types.get(tail) == Some(&result_ty)
         }
-        Operation::HeadRef(value) => {
-            result_ty.is_reference() && types.get(value).is_some_and(|ty| ty.is_list())
-        }
-        Operation::TailInts(value) | Operation::TailRefs(value) => {
-            result_ty.is_list() && types.get(value).is_some_and(|ty| ty.is_list())
-        }
+        Operation::HeadRef(value) => matches!(
+            types.get(value),
+            Some(&ValueType::ListRef(idx))
+                if schemas
+                    .list_element(idx)
+                    .is_some_and(|elem| elem.is_reference() && result_ty == elem)
+        ),
+        Operation::TailInts(value) => matches!(
+            types.get(value),
+            Some(&ValueType::ListRef(idx))
+                if schemas.is_scalar_list(ValueType::ListRef(idx))
+                    && result_ty == ValueType::ListRef(idx)
+        ),
+        Operation::TailRefs(value) => matches!(
+            types.get(value),
+            Some(&ValueType::ListRef(idx))
+                if schemas
+                    .list_element(idx)
+                    .is_some_and(ValueType::is_reference)
+                    && result_ty == ValueType::ListRef(idx)
+        ),
         Operation::IsEmptyInts(value) => {
             result_ty == ValueType::Bool && types.get(value).is_some_and(|ty| ty.is_list())
         }
@@ -423,7 +462,7 @@ pub(super) fn validate_builtin_layout(
             let ValueType::RecordRef(schema) = instruction.ty else {
                 return Err("expected nullable standard library result".into());
             };
-            let fields = &program.records[usize::from(schema)].fields;
+            let fields = &program.schemas.records[usize::from(schema)].fields;
             if !matches!(fields.as_slice(), [(_, ValueType::Bool), (_, inner)] if *inner == expected)
             {
                 return Err("invalid nullable standard library layout".into());
@@ -434,7 +473,7 @@ pub(super) fn validate_builtin_layout(
             ..
         }
         | Operation::JsonKeys(_)
-            if !matches!(instruction.ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef)) =>
+            if !matches!(instruction.ty, ValueType::ListRef(index) if program.schema_set().list_element(index) == Some(ValueType::StringRef)) =>
         {
             return Err("expected a list of strings".into());
         }
@@ -450,7 +489,7 @@ pub(super) fn validate_builtin_layout(
                 .get(list_reg)
                 .map(|inst| inst.ty)
                 .is_some_and(|ty| {
-                    matches!(ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef))
+                    matches!(ty, ValueType::ListRef(index) if program.schema_set().list_element(index) == Some(ValueType::StringRef))
                 });
             if !is_str_list {
                 return Err("join requires a list of strings".into());
@@ -471,6 +510,6 @@ fn builtin_type(kind: wings_stdlib::Kind, ty: ValueType) -> bool {
             | (Kind::Float, ValueType::Float)
             | (Kind::Optional(_), ValueType::RecordRef(_))
             | (Kind::Bool, ValueType::Bool)
-            | (Kind::Items(&Kind::Str), ValueType::TypedListRef(_))
+            | (Kind::Items(&Kind::Str), ValueType::ListRef(_))
     )
 }

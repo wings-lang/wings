@@ -1,11 +1,11 @@
+use super::super::context::HeapContext;
 use super::super::json_codec::{MAX_JSON_BYTES, escape_into, escaped_len};
 use super::super::json_query::{
     ObjectSetPlan, plan_array_push, plan_object_set, write_array_push_into, write_object_set_into,
 };
-use super::super::ops::{acquire_managed_buffer, heap_mut};
-use super::super::strings::{commit_string, format_i64_decimal};
+use super::super::strings::format_i64_decimal;
 use super::super::*;
-use super::{with_work, write_json};
+use super::write_json;
 use wings_stdlib::number::format_f64;
 
 /// Bounded stack-inline byte snapshot matching `SHARED_BYTES_THRESHOLD`:
@@ -36,16 +36,15 @@ impl std::ops::Deref for JsonBytes {
 
 /// Retain immutable bytes across checkpoints, including collection on resume,
 /// without allocating a temporary `Arc<[u8]>` for strings under 256 bytes.
-pub(super) unsafe fn snapshot(context: &ScalarContext, encoded: i64) -> Result<JsonBytes, u32> {
-    unsafe { snapshot_with_chars(context, encoded) }.map(|(bytes, _)| bytes)
+pub(super) fn snapshot(ctx: &mut HeapContext<'_>, encoded: i64) -> Result<JsonBytes, u32> {
+    snapshot_with_chars(ctx, encoded).map(|(bytes, _)| bytes)
 }
 
-pub(super) unsafe fn snapshot_with_chars(
-    context: &ScalarContext,
+pub(super) fn snapshot_with_chars(
+    ctx: &mut HeapContext<'_>,
     encoded: i64,
 ) -> Result<(JsonBytes, usize), u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let heap = unsafe { heap_mut(pointer) };
+    let heap = ctx.heap_mut();
     let reference = heap
         .heap
         .import_reference(encoded as u64)
@@ -86,60 +85,57 @@ fn utf8_char_count(bytes: &[u8]) -> usize {
     if bytes.is_ascii() {
         bytes.len()
     } else {
-        // SAFETY: inputs are slices of already-validated UTF-8 managed strings.
         debug_assert!(std::str::from_utf8(bytes).is_ok());
+        // SAFETY: inputs are slices of already-validated UTF-8 managed strings.
         unsafe { std::str::from_utf8_unchecked(bytes) }
             .chars()
             .count()
     }
 }
 
-pub(super) unsafe fn write_json_int(context: &mut ScalarContext, value: i64) -> Result<u64, u32> {
+pub(super) fn write_json_int(ctx: &mut HeapContext<'_>, value: i64) -> Result<u64, u32> {
     let mut buf = [0u8; 24];
     let text = format_i64_decimal(value, &mut buf);
-    unsafe { write_json(context, text) }
+    write_json(ctx, text)
 }
 
-pub(super) unsafe fn write_json_float(context: &mut ScalarContext, bits: u64) -> Result<u64, u32> {
+pub(super) fn write_json_float(ctx: &mut HeapContext<'_>, bits: u64) -> Result<u64, u32> {
     let value = f64::from_bits(bits);
     if !value.is_finite() {
         return Err(STATUS_INVALID_ROOT);
     }
     let mut buf = [0u8; 40];
     let text = format_f64(value, &mut buf);
-    unsafe { write_json(context, text) }
+    write_json(ctx, text)
 }
 
-pub(super) unsafe fn write_json_str(context: &mut ScalarContext, encoded: i64) -> Result<u64, u32> {
-    let (raw, raw_chars) = unsafe { snapshot_with_chars(context, encoded) }?;
+pub(super) fn write_json_str(ctx: &mut HeapContext<'_>, encoded: i64) -> Result<u64, u32> {
+    let (raw, raw_chars) = snapshot_with_chars(ctx, encoded)?;
     let total_len = escaped_len(&raw);
     if total_len > MAX_JSON_BYTES {
         return Err(wings_abi::STATUS_INVALID_STRING);
     }
-    let mut buffer = unsafe { acquire_managed_buffer(context, total_len) }?;
-    unsafe { with_work(context, |work| escape_into(buffer.as_mut_vec(), &raw, work)) }?
+    let mut buffer = ctx.acquire_buffer(total_len)?;
+    ctx.with_json_work(|work| escape_into(buffer.as_mut_vec(), &raw, work))?
         .map_err(|_| wings_abi::STATUS_INVALID_STRING)?;
     let total_chars = raw_chars + (total_len - raw.len());
     debug_assert_eq!(buffer.as_slice().len(), total_len);
     debug_assert_eq!(utf8_char_count(buffer.as_slice()), total_chars);
-    unsafe { commit_string(context, buffer, total_chars) }
+    ctx.commit_string(buffer, total_chars)
 }
 
-pub(super) unsafe fn write_json_set(
-    context: &mut ScalarContext,
+pub(super) fn write_json_set(
+    ctx: &mut HeapContext<'_>,
     doc_encoded: i64,
     key_encoded: i64,
     val_encoded: i64,
 ) -> Result<u64, u32> {
-    let (document, doc_chars) = unsafe { snapshot_with_chars(context, doc_encoded) }?;
-    let (key, key_chars) = unsafe { snapshot_with_chars(context, key_encoded) }?;
-    let (value, val_chars) = unsafe { snapshot_with_chars(context, val_encoded) }?;
-    let plan = unsafe {
-        with_work(context, |work| {
-            plan_object_set(&document, &key, &value, work)
-        })
-    }?
-    .map_err(|_| STATUS_INVALID_ROOT)?;
+    let (document, doc_chars) = snapshot_with_chars(ctx, doc_encoded)?;
+    let (key, key_chars) = snapshot_with_chars(ctx, key_encoded)?;
+    let (value, val_chars) = snapshot_with_chars(ctx, val_encoded)?;
+    let plan = ctx
+        .with_json_work(|work| plan_object_set(&document, &key, &value, work))?
+        .map_err(|_| STATUS_INVALID_ROOT)?;
     let total_len = plan.total_len();
     let total_chars = match plan {
         ObjectSetPlan::Replace { start, end, .. } => {
@@ -154,37 +150,32 @@ pub(super) unsafe fn write_json_set(
             doc_chars + sep + escaped_key_chars + 1 + val_chars
         }
     };
-    let mut buffer = unsafe { acquire_managed_buffer(context, total_len) }?;
-    unsafe {
-        with_work(context, |work| {
-            write_object_set_into(buffer.as_mut_vec(), &document, &key, &value, &plan, work)
-        })
-    }?
+    let mut buffer = ctx.acquire_buffer(total_len)?;
+    ctx.with_json_work(|work| {
+        write_object_set_into(buffer.as_mut_vec(), &document, &key, &value, &plan, work)
+    })?
     .map_err(|_| STATUS_INVALID_ROOT)?;
     debug_assert_eq!(buffer.as_slice().len(), total_len);
     debug_assert_eq!(utf8_char_count(buffer.as_slice()), total_chars);
-    unsafe { commit_string(context, buffer, total_chars) }
+    ctx.commit_string(buffer, total_chars)
 }
 
-pub(super) unsafe fn write_json_push(
-    context: &mut ScalarContext,
+pub(super) fn write_json_push(
+    ctx: &mut HeapContext<'_>,
     doc_encoded: i64,
     val_encoded: i64,
 ) -> Result<u64, u32> {
-    let (document, doc_chars) = unsafe { snapshot_with_chars(context, doc_encoded) }?;
-    let (value, val_chars) = unsafe { snapshot_with_chars(context, val_encoded) }?;
-    let total_len = unsafe { with_work(context, |work| plan_array_push(&document, &value, work)) }?
+    let (document, doc_chars) = snapshot_with_chars(ctx, doc_encoded)?;
+    let (value, val_chars) = snapshot_with_chars(ctx, val_encoded)?;
+    let total_len = ctx
+        .with_json_work(|work| plan_array_push(&document, &value, work))?
         .map_err(|_| STATUS_INVALID_ROOT)?;
     let sep = usize::from(document.len() > 2);
     let total_chars = doc_chars + sep + val_chars;
-    let mut buffer = unsafe { acquire_managed_buffer(context, total_len) }?;
-    unsafe {
-        with_work(context, |work| {
-            write_array_push_into(buffer.as_mut_vec(), &document, &value, work)
-        })
-    }?
-    .map_err(|_| STATUS_INVALID_ROOT)?;
+    let mut buffer = ctx.acquire_buffer(total_len)?;
+    ctx.with_json_work(|work| write_array_push_into(buffer.as_mut_vec(), &document, &value, work))?
+        .map_err(|_| STATUS_INVALID_ROOT)?;
     debug_assert_eq!(buffer.as_slice().len(), total_len);
     debug_assert_eq!(utf8_char_count(buffer.as_slice()), total_chars);
-    unsafe { commit_string(context, buffer, total_chars) }
+    ctx.commit_string(buffer, total_chars)
 }

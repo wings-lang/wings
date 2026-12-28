@@ -720,7 +720,7 @@ mod tests {
             ("true", ValueType::Int, "expected an i64 argument"),
             ("1", ValueType::Bool, "expected a Bool argument"),
             ("false", ValueType::Unit, "expected null for Unit"),
-            ("0", ValueType::ListRef, "not JSON arguments"),
+            ("0", ValueType::ListRef(0), "not JSON arguments"),
             ("0", ValueType::BytesRef, "not JSON arguments"),
             ("0", ValueType::Pid, "not JSON arguments"),
             ("0", ValueType::RequestId, "not JSON arguments"),

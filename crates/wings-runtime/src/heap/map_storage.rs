@@ -374,18 +374,12 @@ impl MapPool {
 }
 
 impl RecordHeap {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn trace_map_window(
         &mut self,
-        map_index: u32,
-        start: usize,
-        limit: usize,
-        young_only: bool,
-        marks: &mut [u64; super::MARK_BITMAP_WORDS],
-        pending: &mut usize,
-        worklist: *mut u16,
+        window: super::map::MapTraceWindow,
+        state: super::map::MarkState<'_>,
     ) -> (usize, bool) {
-        let Some(stored) = self.maps.get(map_index) else {
+        let Some(stored) = self.maps.get(window.map_index) else {
             return (0, false);
         };
         let Some(root) = &stored.root else {
@@ -394,11 +388,11 @@ impl RecordHeap {
         if !stored.key_is_str() && !stored.val_is_ref() {
             return (0, false);
         }
-        let remaining = stored.len().saturating_sub(start);
-        let count = limit.min(WORK_CHUNK).min(remaining);
+        let remaining = stored.len().saturating_sub(window.start);
+        let count = window.limit.min(WORK_CHUNK).min(remaining);
         let mut targets = [0u16; WORK_CHUNK * 2];
         let mut used = 0;
-        root.visit_window(start, count, &mut |entry| {
+        root.visit_window(window.start, count, &mut |entry| {
             if stored.key_is_str() {
                 targets[used] = self.decode_reference(entry.key).slot as u16;
                 used += 1;
@@ -411,8 +405,8 @@ impl RecordHeap {
         let cap = self.slots.len();
         for &target in &targets[..used] {
             let index = usize::from(target);
-            if !young_only || !self.nursery.is_old(cap, index) {
-                self.mark(index, marks, pending, worklist);
+            if !window.young_only || !self.nursery.is_old(cap, index) {
+                self.mark(index, state.marks, state.pending, state.worklist);
             }
         }
         (count, count < remaining)

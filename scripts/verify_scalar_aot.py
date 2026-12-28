@@ -686,11 +686,12 @@ def verify_control_abi(directory):
         return make_context(flag, budget=budget, slice_remaining=slice_steps, slow_path=callback)
 
     library = load_managed_test_library(directory)
-    manifest = json.loads((directory / "manifest.json").read_text())
-    assert manifest["abi"] == expected_abi_version()
+    artifact = json.loads((directory / "manifest.json").read_text())
+    manifest = artifact["actors"][0]
+    assert artifact["abi"] == expected_abi_version() and manifest["abi"] == expected_abi_version()
     index = next(index for index, handler in enumerate(manifest["handlers"]) if handler["name"] == "inc")
-    entry = prepare(getattr(library, f"wings_scalar_handler_{index}"))
-    initializer = prepare(library.wings_scalar_init)
+    entry = prepare(getattr(library, f"wings_actor_0_handler_{index}"))
+    initializer = prepare(library.wings_actor_0_init)
     flag = ctypes.c_uint32(0)
     arguments = (ctypes.c_int64 * 1)(3)
     for budget in range(4):
@@ -974,7 +975,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                     effects.append((current.operation, None, 0, []))
                 else:
                     schema = manifest["handlers"][current.handler]
-                    expected_lists = sum(1 << index for index, parameter in enumerate(schema["parameters"]) if parameter[1] == "ListRef")
+                    expected_lists = sum(1 << index for index, parameter in enumerate(schema["parameters"]) if isinstance(parameter[1], dict) and "ListRef" in parameter[1])
                     assert current.list_mask == expected_lists, (schema["name"], current.list_mask, expected_lists)
                     for index, value in enumerate(values):
                         if expected_lists & (1 << index):
@@ -1018,8 +1019,9 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
             return 8
 
     library = load_managed_test_library(directory)
-    manifest = json.loads((directory / "manifest.json").read_text())
-    assert manifest["abi"] == expected_abi_version() and manifest["state"] == ("BytesRef" if byte_buffers else ("ListRef" if lists or list_messages else ("Int" if branches or loops else {"RecordRef": 0})))
+    artifact = json.loads((directory / "manifest.json").read_text())
+    manifest = artifact["actors"][0]
+    assert manifest["abi"] == expected_abi_version() and manifest["state"] == ("BytesRef" if byte_buffers else ({"ListRef": 0} if lists or list_messages else ("Int" if branches or loops else {"RecordRef": 0})))
     if self_send or local_processes or requests or list_messages:
         name = "start"
     elif byte_buffers:
@@ -1039,7 +1041,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
     index = next(index for index, handler in enumerate(manifest["handlers"]) if handler["name"] == name)
     flag = ctypes.c_uint32(0)
     arguments = (ctypes.c_int64 * 1)(19)
-    handler = getattr(library, f"wings_scalar_handler_{index}")
+    handler = getattr(library, f"wings_actor_0_handler_{index}")
     if record_branches or record_loops or functions or lists or self_send or local_processes or requests or list_messages or byte_buffers:
         def execute(entry, values):
             arguments = (ctypes.c_int64 * max(1, len(values)))(*values)
@@ -1056,7 +1058,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
             assert output.state in observations[-1][1], (output.state, observations)
             return output
 
-        output = execute(library.wings_scalar_init, [])
+        output = execute(library.wings_actor_0_init, [])
         if byte_buffers:
             assert records[output.state] == b""
             committed = output.state
@@ -1070,19 +1072,19 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 ("length", [], bytes([7]) + bytes(511), 512),
             ]:
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == name)
-                output = execute(getattr(library, f"wings_scalar_handler_{index}"), values)
+                output = execute(getattr(library, f"wings_actor_0_handler_{index}"), values)
                 assert (records[output.state], output.reply) == (expected_state, expected_reply), (name, output.reply)
                 committed = output.state
             assert max(frame_depths) >= 1, frame_depths
             previous = 0
             for number in [-(1 << 63), -1, 0, 1, (1 << 63) - 1, 0]:
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == "set_word")
-                output = execute(getattr(library, f"wings_scalar_handler_{index}"), [504, number])
+                output = execute(getattr(library, f"wings_actor_0_handler_{index}"), [504, number])
                 assert output.reply == previous
                 committed = output.state
                 assert records[committed][504:] == number.to_bytes(8, "big", signed=True)
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == "read_word")
-                output = execute(getattr(library, f"wings_scalar_handler_{index}"), [504])
+                output = execute(getattr(library, f"wings_actor_0_handler_{index}"), [504])
                 assert output.reply == number
                 previous = number
             for name, values, expected_status in [
@@ -1091,7 +1093,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 ("read_word", [505], 13), ("set_word", [-1, 0], 13), ("fail_word", [], 2),
             ]:
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == name)
-                entry = getattr(library, f"wings_scalar_handler_{index}")
+                entry = getattr(library, f"wings_actor_0_handler_{index}")
                 prepare(entry)
                 entry.restype = ctypes.c_uint32
                 context = make_context(flag, slow_path=ctypes.cast(slow_path, ctypes.c_void_p).value, heap_call=ctypes.cast(heap_call, ctypes.c_void_p).value)
@@ -1110,7 +1112,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 ("mixed", [31], 31), ("ask", [37], -1), ("empty", [], 0),
             ]:
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == name)
-                output = execute(getattr(library, f"wings_scalar_handler_{index}"), values)
+                output = execute(getattr(library, f"wings_actor_0_handler_{index}"), values)
                 assert output.reply == expected_reply and records[output.state] is None
             assert effects == [
                 (2, None, 0, []), (3, "store", 1, [[23, 24]]),
@@ -1176,7 +1178,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 ("empty", [], 1), ("build", [7], 7), ("drain", [], 0), ("empty", [], 1),
             ]:
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == name)
-                output = execute(getattr(library, f"wings_scalar_handler_{index}"), values)
+                output = execute(getattr(library, f"wings_actor_0_handler_{index}"), values)
                 assert output.reply == expected_reply, (name, output.reply)
                 committed = output.state
             print("Compiler roots verified: transitive list tails, merges, loops and inline calls")
@@ -1189,7 +1191,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 ("choose", [1], 8, 8), ("order", [], 8, 12), ("once", [], 8, 38),
             ]:
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == name)
-                output = execute(getattr(library, f"wings_scalar_handler_{index}"), values)
+                output = execute(getattr(library, f"wings_actor_0_handler_{index}"), values)
                 assert records[output.state] == expected_state and output.reply == expected_reply, (name, records, output.reply)
                 committed = output.state
             assert max(frame_depths) >= 1, frame_depths
@@ -1197,7 +1199,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
             sentinel = Frame(None, sentinel_slots, 1)
             cancel_depth = 1
             index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == "choose")
-            entry = getattr(library, f"wings_scalar_handler_{index}")
+            entry = getattr(library, f"wings_actor_0_handler_{index}")
             context = make_context(flag, slow_path=ctypes.cast(slow_path, ctypes.c_void_p).value, heap_call=ctypes.cast(heap_call, ctypes.c_void_p).value)
             context.roots = ctypes.pointer(sentinel)
             status = invoke_entry(entry, committed, [1], context)
@@ -1208,7 +1210,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
             flag.value = 0
             for name, values, expected_status in [("fail", [], 2), ("first_failure", [], 2), ("second_failure", [], 1)]:
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == name)
-                entry = getattr(library, f"wings_scalar_handler_{index}")
+                entry = getattr(library, f"wings_actor_0_handler_{index}")
                 prepare(entry)
                 entry.restype = ctypes.c_uint32
                 arguments = (ctypes.c_int64 * max(1, len(values)))(*values)
@@ -1220,7 +1222,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                     assert status in [expected_status, 4] and not errors and ctypes.addressof(context.roots.contents) == ctypes.addressof(sentinel), (name, status, errors)
                     assert (context.output.state, context.output.reply) == (71, 91) and records[committed] == previous
             index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == "managed_failure")
-            entry = getattr(library, f"wings_scalar_handler_{index}")
+            entry = getattr(library, f"wings_actor_0_handler_{index}")
             prepare(entry)
             entry.restype = ctypes.c_uint32
             arguments = (ctypes.c_int64 * 1)(0)
@@ -1252,11 +1254,11 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 ("empty_branches", [0, 50], 40, 40),
             ]:
                 index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == name)
-                output = execute(getattr(library, f"wings_scalar_handler_{index}"), values)
+                output = execute(getattr(library, f"wings_actor_0_handler_{index}"), values)
                 assert records[output.state] == expected_state and output.reply == expected_reply, (name, records, output.reply)
                 committed = output.state
             index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == "fail")
-            entry = getattr(library, f"wings_scalar_handler_{index}")
+            entry = getattr(library, f"wings_actor_0_handler_{index}")
             prepare(entry)
             entry.restype = ctypes.c_uint32
             previous = records[committed]
@@ -1276,7 +1278,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
             committed = output.state
         for name in ["local", "discard", "replace"]:
             index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == name)
-            entry = getattr(library, f"wings_scalar_handler_{index}")
+            entry = getattr(library, f"wings_actor_0_handler_{index}")
             for chosen in [1, 0]:
                 previous = records[committed]
                 output = execute(entry, [chosen] if name == "discard" else [chosen, 23])
@@ -1284,7 +1286,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
                 assert output.reply == expected, (name, chosen, output.reply, expected)
                 committed = output.state
         index = next(index for index, schema in enumerate(manifest["handlers"]) if schema["name"] == "fail")
-        entry = getattr(library, f"wings_scalar_handler_{index}")
+        entry = getattr(library, f"wings_actor_0_handler_{index}")
         prepare(entry)
         entry.restype = ctypes.c_uint32
         previous = records[committed]
@@ -1304,7 +1306,7 @@ def verify_persistent_roots(directory, branches=False, loops=False, record_branc
     elif branches:
         cases = [(handler, 7, 1, 18), (handler, 7, 0, 29)]
     else:
-        cases = [(library.wings_scalar_init, 0, 19, 7), (handler, 1, 19, 19)]
+        cases = [(library.wings_actor_0_init, 0, 19, 7), (handler, 1, 19, 19)]
     for entry, state, argument, expected in cases:
         arguments[0] = argument
         prepare(entry)
@@ -2285,12 +2287,12 @@ def main():
             changed[field] = value
             manifest_path.write_text(json.dumps(changed))
             assert command([RUNTIME, "run", "--trusted", counter], expected=1).stderr
-        changed = dict(manifest)
-        changed["handlers"] = manifest["handlers"] + [manifest["handlers"][0]]
+        changed = json.loads(json.dumps(manifest))
+        changed["actors"][0]["handlers"] = changed["actors"][0]["handlers"] + [changed["actors"][0]["handlers"][0]]
         manifest_path.write_text(json.dumps(changed))
         assert "duplicate" in command([RUNTIME, "run", "--trusted", counter], expected=1).stderr
-        manifest_path.write_text(" " * (64 * 1024 + 1))
-        assert "64 KiB" in command([RUNTIME, "run", "--trusted", counter], expected=1).stderr
+        manifest_path.write_text(" " * (512 * 1024 + 1))
+        assert "512 KiB" in command([RUNTIME, "run", "--trusted", counter], expected=1).stderr
         manifest_path.write_text(json.dumps(manifest))
         library = counter / ("program.o")
         saved_library = counter / "saved-library"

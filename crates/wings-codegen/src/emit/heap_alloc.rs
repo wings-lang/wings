@@ -1,6 +1,6 @@
-use super::heap::emit_inline_slot_checked;
+use super::heap::{HeapEmitCtx, emit_inline_slot_checked};
 use super::heap_reuse::emit_reuse_or_alloc;
-use super::{ShadowRoots, publish_roots};
+use super::publish_roots;
 use crate::*;
 
 pub(crate) fn is_inline_alloc_op(function: &Function, operation: &Operation) -> bool {
@@ -23,24 +23,19 @@ pub(crate) fn is_inline_alloc_op(function: &Function, operation: &Operation) -> 
 /// Emits an inline `RecordNew` fast path for any <= 2 field record (scalars,
 /// `Pid`, or references), validating non-scalar arguments inline before
 /// allocating at `heap_free_hint` and falling back to `slow` on any miss.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_record_new(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    function: &Function,
+    ctx: &HeapEmitCtx<'_>,
     schema: u16,
     arguments: &[usize],
-    donor: Option<Value>,
-    roots: Option<ShadowRoots>,
-    live: &[usize],
-    registers: &[Value],
     slow: impl Fn(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = ctx.env.pointer_type;
+    let context = ctx.env.context_ptr;
     let layout_id = wings_abi::HEAP_LAYOUT_NAMED_BASE + schema;
     let needs_check = arguments.iter().any(|&r| {
         !matches!(
-            function.instructions[r].ty,
+            ctx.function.instructions[r].ty,
             wings_abi::ValueType::Int
                 | wings_abi::ValueType::Float
                 | wings_abi::ValueType::Bool
@@ -48,47 +43,17 @@ pub(super) fn emit_inline_record_new(
         )
     });
     let zero = builder.ins().iconst(types::I64, 0);
-    let f0 = arguments.first().map_or(zero, |&r| registers[r]);
-    let f1 = arguments.get(1).map_or(zero, |&r| registers[r]);
+    let f0 = arguments.first().map_or(zero, |&r| ctx.registers[r]);
+    let f1 = arguments.get(1).map_or(zero, |&r| ctx.registers[r]);
+    let fields = [f0, f1];
     let alloc = |builder: &mut FunctionBuilder<'_>,
                  fallback: &dyn Fn(&mut FunctionBuilder<'_>) -> Value| {
-        if let Some(donor_val) = donor {
-            emit_reuse_or_alloc(
-                builder,
-                pointer_type,
-                context,
-                donor_val,
-                layout_id,
-                f0,
-                f1,
-                |b| {
-                    emit_inline_slot_alloc(
-                        b,
-                        pointer_type,
-                        context,
-                        layout_id,
-                        f0,
-                        f1,
-                        roots,
-                        live,
-                        registers,
-                        fallback,
-                    )
-                },
-            )
+        if let Some(donor_val) = ctx.donor {
+            emit_reuse_or_alloc(builder, &ctx.env, donor_val, layout_id, fields, |b| {
+                emit_inline_slot_alloc(b, ctx, layout_id, fields, fallback)
+            })
         } else {
-            emit_inline_slot_alloc(
-                builder,
-                pointer_type,
-                context,
-                layout_id,
-                f0,
-                f1,
-                roots,
-                live,
-                registers,
-                fallback,
-            )
+            emit_inline_slot_alloc(builder, ctx, layout_id, fields, fallback)
         }
     };
     if needs_check {
@@ -101,15 +66,21 @@ pub(super) fn emit_inline_record_new(
                 builder,
                 pointer_type,
                 context,
-                registers[reg],
-                function.instructions[reg].ty,
+                ctx.registers[reg],
+                ctx.function.instructions[reg].ty,
                 slow_arg,
             );
         }
         let allocated = alloc(builder, &slow);
         builder.ins().jump(done, &[allocated]);
         builder.switch_to_block(slow_arg);
-        publish_roots(builder, pointer_type, roots, live, registers);
+        publish_roots(
+            builder,
+            pointer_type,
+            ctx.env.roots,
+            ctx.live,
+            ctx.registers,
+        );
         let fallback = slow(builder);
         builder.ins().jump(done, &[fallback]);
         builder.switch_to_block(done);
@@ -143,7 +114,7 @@ pub(super) fn emit_inline_arg_check(
             builder.ins().brif(valid, next, &[], slow_block, &[]);
             builder.switch_to_block(next);
         }
-        wings_abi::ValueType::ListRef | wings_abi::ValueType::TypedListRef(_) => {
+        wings_abi::ValueType::ListRef(_) => {
             let (slot_ptr, _) = emit_inline_slot_checked(
                 builder,
                 pointer_type,
@@ -263,16 +234,13 @@ pub(super) fn emit_inline_arg_check(
 
 /// Emits a 2-instruction inline fast path for `EmptyInts` (`[]`) using
 /// `ScalarContext::heap_empty_list`, falling back to `slow_fallback` on cold miss.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_empty_ints(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    roots: Option<ShadowRoots>,
-    live: &[usize],
-    registers: &[Value],
+    ctx: &HeapEmitCtx<'_>,
     slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = ctx.env.pointer_type;
+    let context = ctx.env.context_ptr;
     let cached = builder.ins().load(
         types::I64,
         MemFlags::new(),
@@ -289,7 +257,13 @@ pub(super) fn emit_inline_empty_ints(
         .brif(has_cached, done_block, &[cached], slow_block, &[]);
 
     builder.switch_to_block(slow_block);
-    publish_roots(builder, pointer_type, roots, live, registers);
+    publish_roots(
+        builder,
+        pointer_type,
+        ctx.env.roots,
+        ctx.live,
+        ctx.registers,
+    );
     let slow_val = slow_fallback(builder);
     builder.ins().jump(done_block, &[slow_val]);
 
@@ -302,19 +276,18 @@ pub(super) fn emit_inline_empty_ints(
 /// `flush_budget`/`reload_budget`, and eager `publish_roots` on the hot path.
 /// Falls back to `slow_fallback` (publishing roots first) whenever the hint
 /// slot is occupied, out of bounds, retired, or uninitialized.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_slot_alloc(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
+    ctx: &HeapEmitCtx<'_>,
     layout_id: u16,
-    field0: Value,
-    field1: Value,
-    roots: Option<ShadowRoots>,
-    live: &[usize],
-    registers: &[Value],
+    [field0, field1]: [Value; 2],
     slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = ctx.env.pointer_type;
+    let context = ctx.env.context_ptr;
+    let roots = ctx.env.roots;
+    let live = ctx.live;
+    let registers = ctx.registers;
     let slots_ptr = builder.ins().load(
         pointer_type,
         MemFlags::new(),

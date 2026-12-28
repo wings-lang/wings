@@ -1,7 +1,6 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use wings_abi::ValueType;
 use wings_runtime::{
     ActorSpawnPolicy, CancellationToken, ExecutionFault, ExecutionPhase, ExecutionStatus,
     IntListReply, MessageValue, PreemptionToken, RequestOutcome, ResourceAccount, Resources,
@@ -126,7 +125,12 @@ fn scheduler_host(module: &ScalarModule, tenant: &ResourceAccount, workers: usiz
                 remaining(deadline),
             )
             .unwrap();
-        assert_eq!(request.reply_type(), ValueType::ListRef);
+        assert!(
+            module
+                .manifest()
+                .schema_set()
+                .is_int_list(request.reply_type())
+        );
         assert_eq!(
             reply(request.wait(remaining(deadline)).unwrap()).as_slice(),
             expected(17, length as usize)
@@ -381,6 +385,8 @@ fn main() {
     assert!(arguments.len() == 2 && arguments[0] == "--trusted");
     let runtime = ResourceAccount::runtime_accounted(limits()).unwrap();
     let baseline = runtime.used();
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let module =
         unsafe { ScalarModule::load_accounted(Path::new(&arguments[1]), &runtime) }.unwrap();
     let tenant = runtime.tenant_accounted(limits()).unwrap();

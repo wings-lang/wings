@@ -35,6 +35,7 @@ unsafe extern "C" fn entry(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
     unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
     wings_abi::STATUS_OK
 }
@@ -50,16 +51,19 @@ pub(super) fn module() -> ScalarModule {
             reply,
             source_parameters: None,
             context: Vec::new(),
-            completion: None,
+            completion: (kind == wings_abi::HandlerKind::Reply)
+                .then(|| params.get(2).map(|(_, t)| *t))
+                .flatten(),
         };
     use ValueType::{Int, ListRef, RequestId};
     use wings_abi::HandlerKind::{Message, Reply, Request};
     let done_p = [("id", RequestId), ("status", Int), ("value", Int)];
-    let store_p = [("record", Int), ("list", ListRef)];
+    let store_p = [("record", Int), ("list", ListRef(0))];
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            lists: vec![Int],
+            ..wings_abi::TypeSchemas::default()
+        },
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,
@@ -87,7 +91,7 @@ pub(super) fn module() -> ScalarModule {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),
@@ -102,6 +106,7 @@ unsafe extern "C" fn invalid_scalar_reply(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
     unsafe {
         (*context).output = ScalarOutput {
             state: 77,
@@ -119,6 +124,7 @@ unsafe extern "C" fn scalar_completion(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime invokes `Done` completion handler with valid `context` and 3 `i64` args.
     unsafe {
         (*context).output = ScalarOutput {
             state: *arguments.add(1) * 100 + *arguments.add(2),

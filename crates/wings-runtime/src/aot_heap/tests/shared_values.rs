@@ -23,6 +23,7 @@ fn string_metadata_preserves_char_len_across_shared_transfers_and_o1_fast_paths(
 
     // Multi-byte UTF-8 >= SHARED_BYTES_THRESHOLD promotes to Shared(Arc<[u8]>) on export.
     let emoji = "😀".repeat(256); // 1024 bytes, 256 Unicode scalar values
+    // SAFETY: `s_ctx` is bound to `sender` with null roots; `emoji` bytes stay live for the call.
     let (status, s_str) = unsafe {
         bytes(
             &mut s_ctx,
@@ -40,17 +41,20 @@ fn string_metadata_preserves_char_len_across_shared_transfers_and_o1_fast_paths(
     s_ctx.roots = &s_frame;
     s_ctx.slow_path = Some(collect_on_resume);
     let mut args = [s_str as i64];
+    // SAFETY: `s_ctx` is bound to `sender` with `s_str` rooted in `s_frame`.
     let payload = unsafe { export_buffers(&mut s_ctx, &mut args, 0, 1) }.unwrap();
     assert!(payload.shared.is_some());
 
     // Sender's promoted slot still reports exact O(1) char_len (256) with 0 budget steps.
     s_ctx.remaining_steps = 0;
     assert_eq!(
+        // SAFETY: `s_ctx` is bound to `sender` with `s_str` rooted in `s_frame`.
         unsafe { bytes(&mut s_ctx, wings_abi::HEAP_STRING_LEN, [s_str as i64, 0, 0]) },
         (STATUS_OK, 256)
     );
 
     // Receiver imports shared Arc<[u8]> and also reports O(1) char_len = 256.
+    // SAFETY: `r_ctx` is bound to `receiver` with null roots; `payload` matches `args`.
     unsafe { import_arguments(&mut r_ctx, &mut args, &ListPayload::default(), &payload) }.unwrap();
     let r_str = args[0] as u64;
     // Root the imported string immediately: with the small initial heap capacity,
@@ -65,6 +69,7 @@ fn string_metadata_preserves_char_len_across_shared_transfers_and_o1_fast_paths(
     r_ctx.slow_path = Some(collect_on_resume);
     r_ctx.remaining_steps = 0;
     assert_eq!(
+        // SAFETY: `r_ctx` is bound to `receiver` with `r_str` rooted in `r_frame`.
         unsafe { bytes(&mut r_ctx, wings_abi::HEAP_STRING_LEN, [r_str as i64, 0, 0]) },
         (STATUS_OK, 256)
     );
@@ -72,6 +77,7 @@ fn string_metadata_preserves_char_len_across_shared_transfers_and_o1_fast_paths(
     // Metadata fast-rejects same-byte-length / different-char-length ("é" vs "ab") in 1 step,
     // and distinguishes same-lead-byte UTF-8 ("é" vs "à") accurately.
     r_ctx.remaining_steps = 4096;
+    // SAFETY: `r_ctx` is bound to `receiver` with valid `r_frame`; static literal `"é"` has 2 bytes.
     let (_, e_acute) = unsafe {
         bytes(
             &mut r_ctx,
@@ -80,7 +86,10 @@ fn string_metadata_preserves_char_len_across_shared_transfers_and_o1_fast_paths(
         )
     };
     r_roots[1] = e_acute;
+    r_frame.slots = r_roots.as_ptr();
     r_frame.count = 2;
+    r_ctx.roots = &r_frame;
+    // SAFETY: `r_ctx` is bound to `receiver` with freshly rebound `r_frame`; `"ab"` has 2 bytes.
     let (_, ab) = unsafe {
         bytes(
             &mut r_ctx,
@@ -89,7 +98,10 @@ fn string_metadata_preserves_char_len_across_shared_transfers_and_o1_fast_paths(
         )
     };
     r_roots[2] = ab;
+    r_frame.slots = r_roots.as_ptr();
     r_frame.count = 3;
+    r_ctx.roots = &r_frame;
+    // SAFETY: `r_ctx` is bound to `receiver` with freshly rebound `r_frame`; `"à"` has 2 bytes.
     let (_, a_grave) = unsafe {
         bytes(
             &mut r_ctx,
@@ -98,9 +110,12 @@ fn string_metadata_preserves_char_len_across_shared_transfers_and_o1_fast_paths(
         )
     };
     r_roots[3] = a_grave;
+    r_frame.slots = r_roots.as_ptr();
     r_frame.count = 4;
+    r_ctx.roots = &r_frame;
     r_ctx.remaining_steps = 1;
     assert_eq!(
+        // SAFETY: `r_ctx` is bound to `receiver` with all 4 handles rooted in `r_frame`.
         unsafe {
             bytes(
                 &mut r_ctx,
@@ -112,6 +127,7 @@ fn string_metadata_preserves_char_len_across_shared_transfers_and_o1_fast_paths(
     );
     r_ctx.remaining_steps = 4;
     assert_eq!(
+        // SAFETY: `r_ctx` is bound to `receiver` with all 4 handles rooted in `r_frame`.
         unsafe {
             bytes(
                 &mut r_ctx,
@@ -147,6 +163,7 @@ fn single_field_inline_strings_carry_char_len_while_multi_field_payloads_do_not(
     // 40 bytes / 14 scalar values — well under SHARED_BYTES_THRESHOLD, so the
     // payload stays inline (`Owned` on the reply path).
     let text = "中😀".repeat(7);
+    // SAFETY: `s_ctx` is bound to `sender` with null roots; `text` bytes stay live for the call.
     let (status, small) = unsafe {
         bytes(
             &mut s_ctx,
@@ -165,15 +182,18 @@ fn single_field_inline_strings_carry_char_len_while_multi_field_payloads_do_not(
     s_ctx.slow_path = Some(collect_on_resume);
 
     let mut single = [small as i64];
+    // SAFETY: `s_ctx` is bound to `sender` with `small` rooted in `frame`.
     let payload = unsafe { export_buffers(&mut s_ctx, &mut single, 0, 1) }.unwrap();
     assert!(payload.shared.is_none() && payload.shared_segments.is_none());
     assert_eq!(payload.char_len, Some(14));
     assert_eq!(payload.inline_char_len(0), Some(14));
+    // SAFETY: `r_ctx` is bound to `receiver` with null roots; `payload` matches `single`.
     unsafe { import_arguments(&mut r_ctx, &mut single, &ListPayload::default(), &payload) }
         .unwrap();
     let imported = single[0] as u64;
     r_ctx.remaining_steps = 0;
     assert_eq!(
+        // SAFETY: `r_ctx` is bound to `receiver` and `imported` is rooted in `receiver`'s incoming slots.
         unsafe {
             bytes(
                 &mut r_ctx,
@@ -190,10 +210,12 @@ fn single_field_inline_strings_carry_char_len_while_multi_field_payloads_do_not(
     // both, so no field inherits a cached inline length — but the bytes and
     // lengths still roundtrip exactly.
     let mut pair = [small as i64, small as i64];
+    // SAFETY: `s_ctx` is bound to `sender` with `small` rooted in `frame`.
     let multi = unsafe { export_buffers(&mut s_ctx, &mut pair, 0, 3) }.unwrap();
     assert_eq!(multi.char_len, None);
     assert_eq!(multi.inline_char_len(0), None);
     assert_eq!(multi.inline_char_len(1), None);
+    // SAFETY: `r_ctx` is bound to `receiver` with null roots; `multi` matches `pair`.
     unsafe { import_arguments(&mut r_ctx, &mut pair, &ListPayload::default(), &multi) }.unwrap();
     for slot in pair {
         let reference = receiver.heap.import_reference(slot as u64).unwrap();
@@ -213,7 +235,7 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
         name: "Pair".into(),
         fields: vec![
             ("a".into(), wings_abi::ValueType::Int),
-            ("b".into(), wings_abi::ValueType::ListRef),
+            ("b".into(), wings_abi::ValueType::ListRef(0)),
         ],
     }];
     let limits = Resources {
@@ -223,18 +245,27 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
     let runtime = ResourceAccount::runtime(limits);
     let tenant = runtime.tenant(limits).unwrap();
     let acc = tenant.process(limits).unwrap();
-    let mut heap = AotHeap::new_with_records(&acc, 8, &schemas).unwrap();
+    let shared = SharedAotLayouts::build(wings_abi::SchemaSet::new(
+        &schemas,
+        &[wings_abi::ValueType::Int],
+        &[],
+    ))
+    .unwrap();
+    let mut heap = AotHeap::new_with_shared_layouts(&acc, 8, &shared).unwrap();
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut ctx = context(&mut heap, &flag);
 
     // EmptyInts is shared/cached -> unique == 0.
     let mut empty = 0u64;
     assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with null roots and writable `empty` slot.
         unsafe { heap_call(&mut ctx, HEAP_EMPTY_INTS, 0, &mut empty) },
         STATUS_OK
     );
     let read_unique = |ctx: &ScalarContext, handle: u64| -> u8 {
         let idx = (handle & 0xffff_ffff) as usize;
+        assert!(!ctx.heap_slots.is_null() && idx < ctx.heap_capacity as usize);
+        // SAFETY: `heap_slots` was synced by `heap_call`/`sync_to_context` and `idx < heap_capacity`.
         unsafe {
             *ctx.heap_slots.add(
                 idx * wings_abi::HEAP_SLOT_BYTES as usize
@@ -247,6 +278,7 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
     // Fresh cons cell [42] -> unique == 1.
     let mut c1 = empty;
     assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with writable `c1` holding a valid list tail.
         unsafe { heap_call(&mut ctx, HEAP_PREPEND_INT, 42, &mut c1) },
         STATUS_OK
     );
@@ -255,6 +287,7 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
     // Prepending [99, 42] pins tail `c1` (unique -> 0) and marks head `c2` unique == 1.
     let mut c2 = c1;
     assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with writable `c2` holding a valid list tail.
         unsafe { heap_call(&mut ctx, HEAP_PREPEND_INT, 99, &mut c2) },
         STATUS_OK
     );
@@ -265,6 +298,7 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
     let args = [0u64, 7, c2];
     let mut pair = 0u64;
     assert_eq!(
+        // SAFETY: `ctx` is bound to `heap`; `args` matches `Pair` schema and `pair` is writable.
         unsafe {
             heap_call(
                 &mut ctx,
@@ -286,8 +320,10 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
     assert_eq!(read_unique(&ctx, pair), 0);
 
     // Fresh cons cell surviving GC is conservatively pinned (unique -> 0).
+    rebind_heap(&mut ctx, &mut heap);
     let mut c3 = empty;
     assert_eq!(
+        // SAFETY: `ctx` is freshly bound to `heap` with writable `c3` holding a valid list tail.
         unsafe { heap_call(&mut ctx, HEAP_PREPEND_INT, 77, &mut c3) },
         STATUS_OK
     );
@@ -301,6 +337,7 @@ fn slot_unique_flag_tracks_inline_records_cons_cells_commits_children_and_gc() {
     ctx.roots = &frame;
     let mut dummy = 0u64;
     assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with live `frame` rooting `c3` and writable `dummy`.
         unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut dummy) },
         STATUS_OK
     );
@@ -330,6 +367,7 @@ fn format_string_fuses_parts_reuses_unique_slot_in_place_and_refunds_slack_on_co
     let mut out = 0u64;
     let init_args = [init_lit.as_ptr() as usize as i64, init_lit.len() as i64, 0];
     assert_eq!(
+        // SAFETY: `ctx` is bound to `heap`; `init_lit` and `init_args` are live and `out` is writable.
         unsafe {
             heap_call(
                 &mut ctx,
@@ -342,6 +380,7 @@ fn format_string_fuses_parts_reuses_unique_slot_in_place_and_refunds_slack_on_co
     );
     let mut acc = out;
     let initial_collections = heap.stats().collections;
+    rebind_heap(&mut ctx, &mut heap);
 
     // Perform 200 in-place `FormatString` appends on a 4-slot heap without triggering GC!
     let sep = "#";
@@ -361,6 +400,7 @@ fn format_string_fuses_parts_reuses_unique_slot_in_place_and_refunds_slack_on_co
 
         let mut next_out = 0u64;
         assert_eq!(
+            // SAFETY: `ctx` is freshly bound to `heap`; `scratch` encodes 3 valid format pieces and `sep` is live.
             unsafe {
                 heap_call(
                     &mut ctx,
@@ -392,6 +432,7 @@ fn format_string_fuses_parts_reuses_unique_slot_in_place_and_refunds_slack_on_co
     // Committing shrinks over-reserved 2x amortized slack and pins unique -> 0.
     heap.commit_typed(wings_abi::ValueType::StringRef, acc as i64)
         .unwrap();
+    rebind_heap(&mut ctx, &mut heap);
     let mut next_scratch = [0u64; 2 + 4];
     next_scratch[0] = sep.as_ptr() as usize as u64;
     next_scratch[1] = (sep.len() as u64) | (2u64 << 32);
@@ -401,6 +442,7 @@ fn format_string_fuses_parts_reuses_unique_slot_in_place_and_refunds_slack_on_co
     next_scratch[5] = 1;
     let mut after_commit = 0u64;
     assert_eq!(
+        // SAFETY: `ctx` is freshly bound to `heap`; `next_scratch` encodes 2 valid format pieces and `sep` is live.
         unsafe {
             heap_call(
                 &mut ctx,

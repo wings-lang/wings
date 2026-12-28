@@ -326,18 +326,28 @@ unsafe extern "C" fn sup_boot_effect_call(
     request: *const wings_abi::EffectRequest,
     output: *mut i64,
 ) -> u32 {
-    let Some(context) = (unsafe { context.as_mut() }) else {
-        return STATUS_INVALID_CONTROL;
-    };
-    let Some(request) = (unsafe { request.as_ref() }) else {
-        return STATUS_INVALID_CONTROL;
-    };
-    if output.is_null() || context.data.is_null() {
+    if context.is_null() || request.is_null() || output.is_null() {
         return STATUS_INVALID_CONTROL;
     }
+    // SAFETY: Invoked synchronously by `run_supervisor_start_direct` with valid ABI pointers;
+    // `context.data` points to the caller's live stack `SupBootContext` and `output` is writable.
+    let (context, request, output) = unsafe {
+        (
+            &mut *context,
+            &*request,
+            &mut *output.cast::<std::mem::MaybeUninit<i64>>(),
+        )
+    };
+    if context.data.is_null() {
+        return STATUS_INVALID_CONTROL;
+    }
+    // SAFETY: Non-null `context.data` points exclusively to `boot_ctx` on `boot_supervisor`'s stack.
     let boot = unsafe { &mut *context.data.cast::<SupBootContext<'_>>() };
-    match request.operation {
-        wings_abi::EFFECT_SELF_PID => {
+    let Ok(decoded) = wings_abi::DecodedEffectOp::try_from(request.operation) else {
+        return STATUS_INVALID_CONTROL;
+    };
+    match decoded.op {
+        wings_abi::EffectOp::SelfPid => {
             if request.count != 0
                 || request.list_mask != 0
                 || request.bytes_mask != 0
@@ -345,13 +355,17 @@ unsafe extern "C" fn sup_boot_effect_call(
             {
                 return STATUS_INVALID_CONTROL;
             }
-            unsafe { output.write(boot.sup_capability) };
+            output.write(boot.sup_capability);
             STATUS_OK
         }
-        wings_abi::EFFECT_SUPERVISE_SPAWN => {
-            unsafe { crate::aot_heap::AotHeap::sync_from_context_ptr(context) };
-            let payload_res = unsafe { crate::execution::copy_effect_payload(context, request) };
-            unsafe { crate::aot_heap::AotHeap::sync_to_context_ptr(context) };
+        wings_abi::EffectOp::SuperviseSpawn => {
+            // SAFETY: `context` carries the supervisor's active `AotHeap` pointer and valid `request` payload.
+            let payload_res = unsafe {
+                crate::aot_heap::AotHeap::sync_from_context_ptr(context);
+                let res = crate::execution::copy_effect_payload(context, decoded, request);
+                crate::aot_heap::AotHeap::sync_to_context_ptr(context);
+                res
+            };
             let (arguments, lists, bytes, _) = match payload_res {
                 Ok(payload) => payload,
                 Err(status) => return status,
@@ -360,13 +374,15 @@ unsafe extern "C" fn sup_boot_effect_call(
                 boot.sup_pid,
                 boot.sup_mailbox,
                 request.handler as usize,
-                arguments.as_slice(),
-                &lists,
-                &bytes,
+                spawn::SpawnInitArgs {
+                    arguments: arguments.as_slice(),
+                    lists: &lists,
+                    bytes: &bytes,
+                },
                 boot.depth + 1,
             ) {
                 Ok(()) => {
-                    unsafe { output.write(0) };
+                    output.write(0);
                     STATUS_OK
                 }
                 Err(err) => {
@@ -463,22 +479,21 @@ impl Shared {
             sup_pid,
             parent,
             encoded_handler,
-            arguments,
-            lists,
-            bytes,
+            spawn::SpawnInitArgs {
+                arguments,
+                lists,
+                bytes,
+            },
             0,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn execute_supervise_spawn_at_depth(
         &self,
         sup_pid: SchedulerPid,
         parent: &SharedMailbox,
         encoded_handler: usize,
-        arguments: &[i64],
-        lists: &ListPayload,
-        bytes: &BytePayload,
+        init: spawn::SpawnInitArgs<'_>,
         depth: usize,
     ) -> Result<(), String> {
         if self.run_queues.closed.load(Ordering::Acquire)
@@ -500,14 +515,8 @@ impl Shared {
         if target_mod.manifest().process != child_spec.actor {
             return Err("supervisor child actor does not match manifest spec".into());
         }
-        let (child_pid, child_cap) = self.spawn_child_with_args_at_depth(
-            &target_mod,
-            parent,
-            arguments,
-            lists,
-            bytes,
-            depth,
-        )?;
+        let (child_pid, child_cap) =
+            self.spawn_child_with_args_at_depth(&target_mod, parent, init, depth)?;
         let attach_res = {
             let mut state = self.lock();
             if state.closed

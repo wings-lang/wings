@@ -214,7 +214,13 @@ fn package_exports_and_actor_reachability_are_independent_of_grants() {
     dir.success("service", &["build-app"]);
     let bundle = |name: &str| -> serde_json::Value {
         serde_json::from_reader(
-            fs::File::open(dir.0.join("service/target").join(name).join("bundle.json")).unwrap(),
+            fs::File::open(
+                dir.0
+                    .join("service/target")
+                    .join(name)
+                    .join("manifest.json"),
+            )
+            .unwrap(),
         )
         .unwrap()
     };
@@ -294,7 +300,7 @@ fn configured_start_selects_a_local_parameterless_actor() {
     fs::write(dir.0.join("wings.json"), manifest.encode().unwrap()).unwrap();
     dir.success(".", &["build-app"]);
     let bundle: serde_json::Value =
-        serde_json::from_reader(fs::File::open(dir.0.join("target/app/bundle.json")).unwrap())
+        serde_json::from_reader(fs::File::open(dir.0.join("target/app/manifest.json")).unwrap())
             .unwrap();
     assert_eq!(bundle["entry"], "Registry");
     fs::write(
@@ -401,7 +407,7 @@ fn project_inputs_resolve_local_packages_and_report_bad_manifests() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(bundle.join("bundle.json").is_file());
+    assert!(bundle.join("manifest.json").is_file());
     fs::write(&manifest, app("src/main.wings").encode().unwrap()).unwrap();
     let result = run_cli(&[OsStr::new("check"), dir.0.as_os_str()]);
     assert_eq!(result.status.code(), Some(1));
@@ -510,7 +516,8 @@ actor Coordinator {
         String::from_utf8_lossy(&build_out.stderr)
     );
 
-    let bundle_json = fs::read_to_string(bundle_dir.join("bundle.json")).expect("read bundle.json");
+    let bundle_json =
+        fs::read_to_string(bundle_dir.join("manifest.json")).expect("read manifest.json");
     assert!(bundle_json.contains("\"Worker\""), "{bundle_json}");
     assert!(bundle_json.contains("\"Coordinator\""), "{bundle_json}");
 }
@@ -579,7 +586,8 @@ actor Scorer {
         "build-app failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let bundle_json = fs::read_to_string(bundle_dir.join("bundle.json")).expect("read bundle.json");
+    let bundle_json =
+        fs::read_to_string(bundle_dir.join("manifest.json")).expect("read manifest.json");
     assert!(bundle_json.contains("\"Scorer\""), "{bundle_json}");
 }
 

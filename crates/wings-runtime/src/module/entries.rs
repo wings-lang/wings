@@ -39,8 +39,7 @@ impl HandlerFastMeta {
         if !matches!(
             handler.reply,
             Some(
-                wings_abi::ValueType::ListRef
-                    | wings_abi::ValueType::TypedListRef(_)
+                wings_abi::ValueType::ListRef(_)
                     | wings_abi::ValueType::MapRef(_)
                     | wings_abi::ValueType::BytesRef
                     | wings_abi::ValueType::StringRef

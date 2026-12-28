@@ -1,5 +1,34 @@
 use super::*;
 
+pub(crate) struct TaskCallInput<'a> {
+    pub arguments: &'a [i64],
+    pub max_steps: u64,
+    pub lists: &'a ListPayload,
+    pub bytes: &'a mut BytePayload,
+}
+
+pub(crate) struct DirectCall<'a> {
+    pub handler: usize,
+    pub arguments: &'a [i64],
+    pub max_steps: u64,
+    pub slice_steps: u64,
+    pub cancellation: &'a crate::control_flag::FlagWord,
+    pub inline: Option<&'a crate::scheduler::EffectSendTarget>,
+}
+
+pub(crate) struct FiberCall<'a> {
+    pub handler: usize,
+    pub arguments: &'a [i64],
+    pub payload: Option<crate::scheduler::BoxedEnvelopePayload>,
+    pub max_steps: u64,
+    pub inline: Option<crate::scheduler::EffectSendTarget>,
+}
+
+pub(crate) struct FirstSliceControl<'a> {
+    pub slice_steps: u64,
+    pub cancellation: &'a crate::control_flag::FlagWord,
+}
+
 impl ScalarTask {
     pub fn new(process: ScalarProcess) -> Self {
         Self {
@@ -71,66 +100,60 @@ impl ScalarTask {
         preemption: &PreemptionToken,
         pool: &StackPool,
     ) -> Result<(), String> {
+        let mut empty_bytes = BytePayload::default();
         self.start_kind(
             handler,
-            arguments,
-            max_steps,
+            TaskCallInput {
+                arguments,
+                max_steps,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut empty_bytes,
+            },
+            false,
             || (cancellation.clone(), preemption.clone()),
             pool,
-            false,
-            &ListPayload::default(),
-            &mut BytePayload::default(),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_kind(
         &mut self,
         handler: &HandlerId,
-        arguments: &[i64],
-        max_steps: u64,
+        input: TaskCallInput<'_>,
+        system: bool,
         controls: impl FnOnce() -> (CancellationToken, PreemptionToken),
         pool: &StackPool,
-        system: bool,
-        lists: &ListPayload,
-        bytes: &mut BytePayload,
     ) -> Result<(), String> {
         if self.is_active() {
             return Err("scalar task already has an active invocation".into());
         }
         let handler = self.process.validate_handler_payload_internal(
             handler,
-            arguments,
+            input.arguments,
             system,
             self.effects_enabled,
-            lists,
-            bytes,
+            input.lists,
+            input.bytes,
         )?;
         self.invocation = Some(Invocation::new(
             &mut self.process,
-            handler,
-            arguments,
-            false,
-            max_steps,
+            InvocationOptions {
+                handler,
+                inline_small: false,
+                effects_enabled: self.effects_enabled,
+            },
+            input,
             controls,
             pool,
-            self.effects_enabled,
-            lists,
-            bytes,
         )?);
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start_scheduled(
         &mut self,
         handler_index: usize,
-        arguments: &[i64],
-        max_steps: u64,
+        input: TaskCallInput<'_>,
         controls: impl FnOnce() -> (CancellationToken, PreemptionToken),
         pool: &StackPool,
-        lists: &ListPayload,
-        bytes: &mut BytePayload,
     ) -> Result<(), String> {
         if self.is_active() {
             return Err("scalar task already has an active invocation".into());
@@ -143,15 +166,14 @@ impl ScalarTask {
         }
         self.invocation = Some(Invocation::new(
             &mut self.process,
-            handler_index,
-            arguments,
-            true,
-            max_steps,
+            InvocationOptions {
+                handler: handler_index,
+                inline_small: true,
+                effects_enabled: self.effects_enabled,
+            },
+            input,
             controls,
             pool,
-            self.effects_enabled,
-            lists,
-            bytes,
         )?);
         Ok(())
     }

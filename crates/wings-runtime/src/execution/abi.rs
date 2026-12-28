@@ -1,27 +1,41 @@
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct CoroutineSpec {
+    pub entry: ScalarEntry,
+    pub state: i64,
+    pub arguments: InvocationArgs,
+    pub max_steps: u64,
+    pub effects_enabled: bool,
+    pub lists: ListPayload,
+    pub bytes: BytePayload,
+    pub module: Option<ScalarModule>,
+    pub handler_index: Option<usize>,
+    pub output_types: [wings_abi::ValueType; 2],
+}
+
 pub(super) fn new_coroutine(
-    entry: ScalarEntry,
-    state: i64,
-    mut owned_arguments: InvocationArgs,
-    max_steps: u64,
+    spec: CoroutineSpec,
     cancellation: &CancellationToken,
     preemption: &PreemptionToken,
     stack: PooledStack,
     heap: &mut Option<Box<AotHeap>>,
-    effects_enabled: bool,
-    lists: ListPayload,
-    bytes: &mut BytePayload,
-    module: Option<ScalarModule>,
-    handler_index: Option<usize>,
-    output_types: [wings_abi::ValueType; 2],
 ) -> Result<ExecutionCoroutine, String> {
+    let CoroutineSpec {
+        entry,
+        state,
+        arguments: mut owned_arguments,
+        max_steps,
+        effects_enabled,
+        lists,
+        bytes,
+        module,
+        handler_index,
+        output_types,
+    } = spec;
     let stack_limit = stack.managed_limit();
     let cancellation = cancellation.clone();
     let preemption = preemption.clone();
     let mut heap = heap.take();
-    let bytes = std::mem::take(bytes);
     let coroutine = Coroutine::with_stack(stack, move |yielder, command| {
         let ResumeCommand::Run(slice_remaining) = command else {
             let checkpoint = Checkpoint {
@@ -81,6 +95,8 @@ pub(super) fn new_coroutine(
             Some(idx) => m.manifest().handlers[idx].parameters.as_slice(),
             None => m.manifest().init_parameters.as_slice(),
         });
+        // SAFETY: `context.heap_data` points to `heap` (if `Some`), and `owned_arguments`
+        // matches the handler or initializer parameter schema.
         let imported = unsafe {
             crate::aot_heap::import_arguments_typed(
                 &mut context,
@@ -93,17 +109,19 @@ pub(super) fn new_coroutine(
         drop(bytes);
         let status = match imported {
             Ok(()) => {
-                unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-                let s = unsafe {
-                    wings_abi::call_scalar_entry(
+                // SAFETY: `entry` is a trusted module entry point and `context` holds valid
+                // control, stack-limit, and `heap_data` pointers for the duration of the call.
+                unsafe {
+                    AotHeap::sync_to_context_ptr(&mut context);
+                    let s = wings_abi::call_scalar_entry(
                         entry,
                         state,
                         owned_arguments.as_mut_slice(),
                         &mut context,
-                    )
-                };
-                unsafe { AotHeap::sync_from_context_ptr(&mut context) };
-                s
+                    );
+                    AotHeap::sync_from_context_ptr(&mut context);
+                    s
+                }
             }
             Err(status) => status,
         };
@@ -116,7 +134,19 @@ pub(super) fn new_coroutine(
         let mut list = None;
         let mut bytes = None;
         let mut record = None;
-        if status == STATUS_OK && output_types[1] == wings_abi::ValueType::ListRef {
+        let is_int_list_reply = module
+            .as_ref()
+            .map(|m| m.manifest().schema_set().is_int_list(output_types[1]))
+            .unwrap_or_else(|| {
+                heap.as_ref().is_some_and(|h| {
+                    matches!(
+                        output_types[1],
+                        wings_abi::ValueType::ListRef(idx)
+                            if h.list_schemas().get(usize::from(idx)) == Some(&wings_abi::ValueType::Int)
+                    )
+                })
+            });
+        if status == STATUS_OK && is_int_list_reply {
             let roots = [output.reply as u64, output.state as u64];
             let frame = wings_abi::ShadowFrame {
                 previous: std::ptr::null(),
@@ -125,6 +155,7 @@ pub(super) fn new_coroutine(
             };
             context.roots = &frame;
             let mut arguments = [output.reply];
+            // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame` on this stack.
             match unsafe { crate::aot_heap::export_lists(&mut context, &mut arguments, 1) } {
                 Ok(payload) => {
                     let copied = heap
@@ -158,9 +189,10 @@ pub(super) fn new_coroutine(
             context.roots = std::ptr::null();
         }
         if status == STATUS_OK
+            && !is_int_list_reply
             && matches!(
                 output_types[1],
-                wings_abi::ValueType::TypedListRef(_) | wings_abi::ValueType::MapRef(_)
+                wings_abi::ValueType::ListRef(_) | wings_abi::ValueType::MapRef(_)
             )
         {
             let roots = [output.reply as u64, output.state as u64];
@@ -171,6 +203,7 @@ pub(super) fn new_coroutine(
             };
             context.roots = &frame;
             let exported = if output_types[1].is_map() {
+                // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
                 unsafe {
                     crate::aot_heap::export_typed_map_root(
                         &mut context,
@@ -179,6 +212,7 @@ pub(super) fn new_coroutine(
                     )
                 }
             } else {
+                // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
                 unsafe {
                     crate::aot_heap::export_typed_list_root(
                         &mut context,
@@ -218,13 +252,16 @@ pub(super) fn new_coroutine(
             let exported = module
                 .as_ref()
                 .ok_or(wings_abi::STATUS_INVALID_ROOT)
-                .and_then(|module| unsafe {
-                    crate::aot_heap::export_record_reply(
-                        &mut context,
-                        output.reply,
-                        schema,
-                        module.shared_record_schemas(),
-                    )
+                .and_then(|module| {
+                    // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
+                    unsafe {
+                        crate::aot_heap::export_record_reply(
+                            &mut context,
+                            output.reply,
+                            schema,
+                            module.shared_type_schemas(),
+                        )
+                    }
                 });
             match exported {
                 Ok(value) => record = Some(value),
@@ -252,6 +289,7 @@ pub(super) fn new_coroutine(
                 output_types[1],
                 wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef
             );
+            // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
             match unsafe {
                 crate::aot_heap::export_buffers(
                     &mut context,

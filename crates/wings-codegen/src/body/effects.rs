@@ -1,29 +1,23 @@
 use super::*;
-use crate::emit::{BudgetVars, fail_if_to, flush_budget, reload_budget};
+use crate::emit::{fail_if_to, flush_budget, reload_budget};
+use wings_ir::{ActorTarget, PidTarget, SendTarget};
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_effect_op(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    control_ptr: Value,
-    budget: BudgetVars,
-    effect_signature: SigRef,
-    effect_arguments: Option<Value>,
-    function: &Function,
+    emitter: &BodyEmitter<'_>,
     operation_ir: &Operation,
     result_ty: wings_abi::ValueType,
-    registers: &[Value],
-    exit: Block,
 ) -> Result<Value, String> {
     if matches!(operation_ir, Operation::SelfPid) {
         let fast_pid = builder.ins().load(
             types::I64,
             MemFlags::new(),
-            context_ptr,
+            emitter.env.context_ptr,
             std::mem::offset_of!(ScalarContext, self_pid) as i32,
         );
-        let control_word = builder.ins().load_atomic(types::I32, control_ptr, 0);
+        let control_word = builder
+            .ins()
+            .load_atomic(types::I32, emitter.env.control_ptr, 0);
         let cancelled = builder
             .ins()
             .band_imm(control_word, i64::from(wings_abi::CONTROL_CANCELLED));
@@ -38,88 +32,65 @@ pub(super) fn emit_effect_op(
             .ins()
             .brif(fast_ok, done_block, &[fast_pid], slow_block, &[]);
         builder.switch_to_block(slow_block);
-        let slow_val = emit_effect_call(
-            builder,
-            pointer_type,
-            context_ptr,
-            budget,
-            effect_signature,
-            effect_arguments,
-            function,
-            operation_ir,
-            result_ty,
-            registers,
-            exit,
-        )?;
+        let slow_val = emit_effect_call(builder, emitter, operation_ir, result_ty)?;
         builder.ins().jump(done_block, &[slow_val]);
         builder.switch_to_block(done_block);
         return Ok(builder.block_params(done_block)[0]);
     }
-    emit_effect_call(
-        builder,
-        pointer_type,
-        context_ptr,
-        budget,
-        effect_signature,
-        effect_arguments,
-        function,
-        operation_ir,
-        result_ty,
-        registers,
-        exit,
-    )
+    emit_effect_call(builder, emitter, operation_ir, result_ty)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_effect_call(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    budget: BudgetVars,
-    effect_signature: SigRef,
-    effect_arguments: Option<Value>,
-    function: &Function,
+    emitter: &BodyEmitter<'_>,
     operation_ir: &Operation,
     result_ty: wings_abi::ValueType,
-    registers: &[Value],
-    exit: Block,
 ) -> Result<Value, String> {
+    let pointer_type = emitter.env.pointer_type;
+    let context_ptr = emitter.env.context_ptr;
+    let budget = emitter.env.budget;
+    let effect_signature = emitter.env.effect_signature;
+    let exit = emitter.env.exit;
+    let effect_arguments = emitter.effect_arguments;
+    let function = &emitter.prepared.function;
+    let registers = &emitter.registers;
     let (mut operation, handler, arguments, context_args): (_, _, &[usize], &[usize]) =
         match operation_ir {
-            Operation::SendSelf { handler, arguments } => {
-                (wings_abi::EFFECT_SEND_SELF, *handler, arguments, &[])
-            }
-            Operation::SendAfterSelf {
-                handler, arguments, ..
-            } => (wings_abi::EFFECT_SEND_AFTER_SELF, *handler, arguments, &[]),
             Operation::Send {
-                handler, arguments, ..
-            } => (wings_abi::EFFECT_SEND, *handler, arguments, &[]),
-            Operation::SendActor {
-                actor,
+                target,
                 handler,
                 arguments,
-                ..
-            } => (
-                wings_abi::EFFECT_SEND_ACTOR,
-                wings_abi::encode_actor_handler(*actor, *handler)? as usize,
-                arguments,
-                &[],
-            ),
+            } => match target {
+                SendTarget::SelfActor => (wings_abi::EFFECT_SEND_SELF, *handler, arguments, &[]),
+                SendTarget::Pid(PidTarget::Local(_)) => {
+                    (wings_abi::EFFECT_SEND, *handler, arguments, &[])
+                }
+                SendTarget::Pid(PidTarget::External { actor, .. }) => (
+                    wings_abi::EFFECT_SEND_ACTOR,
+                    wings_abi::encode_actor_handler(*actor, *handler)? as usize,
+                    arguments,
+                    &[],
+                ),
+            },
             Operation::SendAfter {
-                handler, arguments, ..
-            } => (wings_abi::EFFECT_SEND_AFTER, *handler, arguments, &[]),
-            Operation::SendAfterActor {
-                actor,
+                target,
                 handler,
                 arguments,
                 ..
-            } => (
-                wings_abi::EFFECT_SEND_AFTER_ACTOR,
-                wings_abi::encode_actor_handler(*actor, *handler)? as usize,
-                arguments,
-                &[],
-            ),
+            } => match target {
+                SendTarget::SelfActor => {
+                    (wings_abi::EFFECT_SEND_AFTER_SELF, *handler, arguments, &[])
+                }
+                SendTarget::Pid(PidTarget::Local(_)) => {
+                    (wings_abi::EFFECT_SEND_AFTER, *handler, arguments, &[])
+                }
+                SendTarget::Pid(PidTarget::External { actor, .. }) => (
+                    wings_abi::EFFECT_SEND_AFTER_ACTOR,
+                    wings_abi::encode_actor_handler(*actor, *handler)? as usize,
+                    arguments,
+                    &[],
+                ),
+            },
             Operation::Monitor { handler, .. } => (wings_abi::EFFECT_MONITOR, *handler, &[], &[]),
             Operation::Hostcall { arguments, .. } => {
                 (wings_abi::EFFECT_HOSTCALL, 0, arguments, &[])
@@ -129,28 +100,27 @@ fn emit_effect_call(
             } => (wings_abi::EFFECT_ASYNC_HOSTCALL, 0, arguments, context),
             Operation::SelfPid => (wings_abi::EFFECT_SELF_PID, 0, &[], &[]),
             Operation::StopSelf => (wings_abi::EFFECT_STOP_SELF, 0, &[], &[]),
-            Operation::SpawnSelf { arguments } => (wings_abi::EFFECT_SPAWN_SELF, 0, arguments, &[]),
-            Operation::SpawnActor { actor, arguments } => {
-                (wings_abi::EFFECT_SPAWN_ACTOR, *actor, arguments, &[])
-            }
+            Operation::Spawn { target, arguments } => match target {
+                ActorTarget::Local => (wings_abi::EFFECT_SPAWN_SELF, 0, arguments, &[]),
+                ActorTarget::External(actor) => {
+                    (wings_abi::EFFECT_SPAWN_ACTOR, *actor, arguments, &[])
+                }
+            },
             Operation::Request {
+                target,
                 handler,
                 arguments,
                 context,
                 ..
-            } => (wings_abi::EFFECT_REQUEST, *handler, arguments, context),
-            Operation::RequestActor {
-                actor,
-                handler,
-                arguments,
-                context,
-                ..
-            } => (
-                wings_abi::EFFECT_REQUEST_ACTOR,
-                wings_abi::encode_actor_handler(*actor, *handler)? as usize,
-                arguments,
-                context,
-            ),
+            } => match target {
+                PidTarget::Local(_) => (wings_abi::EFFECT_REQUEST, *handler, arguments, context),
+                PidTarget::External { actor, .. } => (
+                    wings_abi::EFFECT_REQUEST_ACTOR,
+                    wings_abi::encode_actor_handler(*actor, *handler)? as usize,
+                    arguments,
+                    context,
+                ),
+            },
             Operation::CancelRequest(_) => (wings_abi::EFFECT_CANCEL_REQUEST, 0, &[], &[]),
             Operation::CancelTimer(_) => (wings_abi::EFFECT_CANCEL_TIMER, 0, &[], &[]),
             Operation::Demonitor(_) => (wings_abi::EFFECT_DEMONITOR, 0, &[], &[]),
@@ -277,14 +247,17 @@ fn emit_effect_call(
     let target = builder.ins().iconst(types::I32, handler as i64);
     let operation = builder.ins().iconst(types::I32, i64::from(operation));
     let pid = match operation_ir {
-        Operation::Send { target, .. }
-        | Operation::SendActor { target, .. }
-        | Operation::SendAfter { target, .. }
-        | Operation::SendAfterActor { target, .. }
-        | Operation::Monitor { target, .. }
-        | Operation::Request { target, .. }
-        | Operation::RequestActor { target, .. } => registers[*target],
-        Operation::CancelRequest(target)
+        Operation::Send {
+            target: SendTarget::Pid(target),
+            ..
+        }
+        | Operation::SendAfter {
+            target: SendTarget::Pid(target),
+            ..
+        }
+        | Operation::Request { target, .. } => registers[target.pid()],
+        Operation::Monitor { target, .. }
+        | Operation::CancelRequest(target)
         | Operation::CancelTimer(target)
         | Operation::Demonitor(target)
         | Operation::CompleteReply { handle: target, .. }
@@ -299,15 +272,10 @@ fn emit_effect_call(
         Operation::Request {
             callback, timeout, ..
         }
-        | Operation::RequestActor {
+        | Operation::AsyncHostcall {
             callback, timeout, ..
         } => (*callback, registers[*timeout]),
-        Operation::AsyncHostcall {
-            callback, timeout, ..
-        } => (*callback, registers[*timeout]),
-        Operation::SendAfterSelf { delay, .. }
-        | Operation::SendAfter { delay, .. }
-        | Operation::SendAfterActor { delay, .. } => (0, registers[*delay]),
+        Operation::SendAfter { delay, .. } => (0, registers[*delay]),
         Operation::Hostcall { timeout, .. } => (0, registers[*timeout]),
         _ => (0, builder.ins().iconst(types::I64, 0)),
     };

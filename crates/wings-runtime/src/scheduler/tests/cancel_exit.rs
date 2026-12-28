@@ -32,6 +32,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
         while !RECEIVER_RELEASE.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe {
             (*context).output = ScalarOutput { state, reply: 1 };
         }
@@ -47,6 +48,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         RECEIVER_DELIVERED.fetch_add(1, Ordering::AcqRel);
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe {
             (*context).output = ScalarOutput {
                 state: state + 1,
@@ -64,6 +66,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
         _arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         let Some(effect_call) = (unsafe { (*context).effect_call }) else {
             return wings_abi::STATUS_INVALID_CONTROL;
         };
@@ -81,27 +84,33 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
             string_mask: 0,
         };
         let mut out = 0i64;
+        // SAFETY: `effect_call` came from `context`; `req` (count 0) and `out` are valid on stack.
         let status = unsafe { effect_call(context, &req, &mut out) };
         if status != wings_abi::STATUS_OK {
             return status;
         }
         SENDER_SENT_AND_YIELDING.store(true, Ordering::Release);
+        // SAFETY: `context` remains valid and exclusively owned by this active handler.
         let Some(slow_path) = (unsafe { (*context).slow_path }) else {
             return wings_abi::STATUS_INVALID_CONTROL;
         };
         // Repeatedly exhaust slice and suspend via slow_path until cancelled or budget exhausted.
         loop {
+            // SAFETY: Scheduler populates `context.control` with a live `AtomicU32` control word.
             let flags = unsafe { &*(*context).control }.load(Ordering::Acquire);
             if (flags & wings_abi::CONTROL_CANCELLED) != 0 {
                 return wings_abi::STATUS_CANCELLED;
             }
+            // SAFETY: `context` remains valid and exclusively owned by this active handler.
             if unsafe { (*context).remaining_steps } == 0 {
                 return wings_abi::STATUS_BUDGET_EXHAUSTED;
             }
+            // SAFETY: `context` remains valid and exclusively owned by this active handler.
             unsafe {
                 (*context).remaining_steps -= 1;
                 (*context).slice_remaining = 0;
             }
+            // SAFETY: `slow_path` came from `context` and accepts the same valid `ScalarContext`.
             let s = unsafe { slow_path(context) };
             if s != wings_abi::STATUS_OK {
                 return s;
@@ -122,9 +131,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
         completion: None,
     };
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,
@@ -166,7 +173,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),
@@ -379,7 +386,10 @@ fn try_ask_rejection_leaves_no_request_slot_or_quota_reservation() {
     wait_for_actor_retirement(&handle, dead_target);
 
     let make_try_ask = |cap: i64, timeout_ms: i64| crate::execution::ProcessEffect {
-        operation: wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_TRY_FLAG,
+        operation: wings_abi::DecodedEffectOp::decode(
+            wings_abi::EFFECT_REQUEST | wings_abi::EFFECT_TRY_FLAG,
+        )
+        .unwrap(),
         target: cap,
         handler: 3,
         arguments: MessageArguments::default(),

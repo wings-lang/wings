@@ -24,6 +24,7 @@ fn all_admitted_requests_fail_with_terminating_actor() {
         while !RELEASE.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe {
             (*context).output = ScalarOutput {
                 state: 99,

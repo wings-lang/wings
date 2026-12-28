@@ -10,7 +10,7 @@ pub(crate) fn initialize_with_args(
     bytes: &BytePayload,
 ) -> Result<(u32, ScalarOutput, Option<Box<AotHeap>>), String> {
     let _charge = reserve_control(pool)?;
-    let mut bytes_copy = if bytes.is_trivially_empty() {
+    let bytes_copy = if bytes.is_trivially_empty() {
         BytePayload::default()
     } else {
         let account = heap
@@ -28,20 +28,22 @@ pub(crate) fn initialize_with_args(
         bp
     };
     let mut coroutine = new_coroutine(
-        module.inner.initializer,
-        0,
-        InvocationArgs::from_slice(arguments, false)?,
-        wings_abi::DEFAULT_MAX_STEPS,
+        abi::CoroutineSpec {
+            entry: module.inner.initializer,
+            state: 0,
+            arguments: InvocationArgs::from_slice(arguments, false)?,
+            max_steps: wings_abi::DEFAULT_MAX_STEPS,
+            effects_enabled: false,
+            lists: lists.clone(),
+            bytes: bytes_copy,
+            module: Some(module.clone()),
+            handler_index: None,
+            output_types: [wings_abi::ValueType::Unit; 2],
+        },
         &CancellationToken::default(),
         &PreemptionToken::default(),
         pool.acquire()?,
         &mut heap,
-        false,
-        lists.clone(),
-        &mut bytes_copy,
-        Some(module.clone()),
-        None,
-        [wings_abi::ValueType::Unit; 2],
     )?;
     match coroutine.resume(ResumeCommand::Run(u64::MAX)) {
         CoroutineResult::Return((status, output, heap, _, _, _, _, _)) => {
@@ -94,6 +96,7 @@ pub(crate) fn initialize_direct_with_args(
         output: ScalarOutput::default(),
         fault_stack: wings_abi::FaultStack::default(),
     };
+    // SAFETY: `context.heap_data` points to `heap` (if `Some`) and `owned_args` matches `init_parameters`.
     let imported = unsafe {
         crate::aot_heap::import_arguments_typed(
             &mut context,
@@ -105,17 +108,18 @@ pub(crate) fn initialize_direct_with_args(
     };
     let status = match imported {
         Ok(()) => {
-            unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-            let s = unsafe {
-                wings_abi::call_scalar_entry(
+            // SAFETY: `module.inner.initializer` is a trusted entry point and `context` is valid for this call.
+            unsafe {
+                AotHeap::sync_to_context_ptr(&mut context);
+                let s = wings_abi::call_scalar_entry(
                     module.inner.initializer,
                     0,
                     owned_args.as_mut_slice(),
                     &mut context,
-                )
-            };
-            unsafe { AotHeap::sync_from_context_ptr(&mut context) };
-            s
+                );
+                AotHeap::sync_from_context_ptr(&mut context);
+                s
+            }
         }
         Err(status) => status,
     };

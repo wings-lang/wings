@@ -22,15 +22,18 @@ impl FreeBits {
             let bitmap_words = capacity.div_ceil(64);
             let layout = std::alloc::Layout::array::<u64>(bitmap_words)
                 .map_err(|error| error.to_string())?;
+            // SAFETY: `capacity > 64` implies `bitmap_words >= 2`, so `layout` has non-zero size.
             let ptr = unsafe { std::alloc::alloc(layout) }.cast::<u64>();
             if ptr.is_null() {
                 return Err("record bitmap allocation failed".into());
             }
             for i in 0..bitmap_words {
+                // SAFETY: `ptr` is freshly allocated for `bitmap_words` `u64`s and `i < bitmap_words`.
                 unsafe { ptr.add(i).write(u64::MAX) };
             }
             let tail_bits = capacity & 63;
             if tail_bits != 0 {
+                // SAFETY: `bitmap_words >= 2`, so `bitmap_words - 1` is in bounds of `ptr`.
                 unsafe { ptr.add(bitmap_words - 1).write((1u64 << tail_bits) - 1) };
             }
             Ok(Self {
@@ -46,6 +49,7 @@ impl FreeBits {
             let bitmap_words = capacity.div_ceil(64);
             let layout = std::alloc::Layout::array::<u64>(bitmap_words)
                 .map_err(|error| error.to_string())?;
+            // SAFETY: `capacity > 64` implies `bitmap_words >= 2`, so `layout` has non-zero size.
             let ptr = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<u64>();
             if ptr.is_null() {
                 return Err("record bitmap allocation failed".into());
@@ -64,6 +68,7 @@ impl FreeBits {
             let ptr = self.word_or_ptr as usize as *mut u64;
             self.word_or_ptr = 0;
             let layout = std::alloc::Layout::array::<u64>(words).expect("valid bitmap layout");
+            // SAFETY: `ptr` was allocated with `Layout::array::<u64>(words)` and zeroed above.
             unsafe { std::alloc::dealloc(ptr.cast::<u8>(), layout) };
         } else {
             self.word_or_ptr = 0;
@@ -76,6 +81,8 @@ impl FreeBits {
             std::slice::from_ref(&self.word_or_ptr)
         } else {
             let words = capacity.div_ceil(64);
+            debug_assert!(self.word_or_ptr != 0);
+            // SAFETY: `capacity > 64` stores a live `u64`-aligned allocation of `words` initialized words.
             unsafe { std::slice::from_raw_parts(self.word_or_ptr as usize as *const u64, words) }
         }
     }
@@ -86,6 +93,8 @@ impl FreeBits {
             std::slice::from_mut(&mut self.word_or_ptr)
         } else {
             let words = capacity.div_ceil(64);
+            debug_assert!(self.word_or_ptr != 0);
+            // SAFETY: `&mut self` grants exclusive access to the `words`-word allocation.
             unsafe { std::slice::from_raw_parts_mut(self.word_or_ptr as usize as *mut u64, words) }
         }
     }

@@ -10,7 +10,7 @@ impl Lowerer<'_> {
             .iter()
             .map(|&reg| self.instructions[reg].ty)
             .collect::<Vec<_>>();
-        let schema = schema::tuple_schema(&types, &mut self.records)?;
+        let schema = schema::tuple_schema(&types, &mut self.schemas)?;
         self.push(
             ValueType::RecordRef(schema),
             Operation::RecordNew { schema, arguments },

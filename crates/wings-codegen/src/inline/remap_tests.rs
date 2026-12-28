@@ -1,5 +1,5 @@
 use super::remap_operation;
-use wings_ir::Operation;
+use wings_ir::{ActorTarget, Operation, PidTarget, SendTarget};
 
 const MAP: [usize; 8] = [11, 12, 13, 14, 15, 16, 17, 18];
 
@@ -169,22 +169,26 @@ fn remap_operation_covers_bytes_collection_and_pack_arms() {
 #[test]
 fn remap_operation_covers_send_monitor_and_hostcall_arms() {
     assert_remap(
-        Operation::SendSelf {
+        Operation::Send {
+            target: SendTarget::SelfActor,
             handler: 3,
             arguments: vec![0, 1],
         },
-        Operation::SendSelf {
+        Operation::Send {
+            target: SendTarget::SelfActor,
             handler: 3,
             arguments: vec![MAP[0], MAP[1]],
         },
     );
     assert_remap(
-        Operation::SendAfterSelf {
+        Operation::SendAfter {
+            target: SendTarget::SelfActor,
             handler: 2,
             delay: 4,
             arguments: vec![5],
         },
-        Operation::SendAfterSelf {
+        Operation::SendAfter {
+            target: SendTarget::SelfActor,
             handler: 2,
             delay: MAP[4],
             arguments: vec![MAP[5]],
@@ -192,55 +196,57 @@ fn remap_operation_covers_send_monitor_and_hostcall_arms() {
     );
     assert_remap(
         Operation::Send {
-            target: 0,
+            target: SendTarget::Pid(PidTarget::Local(0)),
             handler: 5,
             arguments: vec![1, 2],
         },
         Operation::Send {
-            target: MAP[0],
+            target: SendTarget::Pid(PidTarget::Local(MAP[0])),
             handler: 5,
             arguments: vec![MAP[1], MAP[2]],
         },
     );
     assert_remap(
-        Operation::SendActor {
-            target: 0,
-            actor: 9,
+        Operation::Send {
+            target: SendTarget::Pid(PidTarget::External { actor: 9, pid: 0 }),
             handler: 5,
             arguments: vec![1],
         },
-        Operation::SendActor {
-            target: MAP[0],
-            actor: 9,
+        Operation::Send {
+            target: SendTarget::Pid(PidTarget::External {
+                actor: 9,
+                pid: MAP[0],
+            }),
             handler: 5,
             arguments: vec![MAP[1]],
         },
     );
     assert_remap(
         Operation::SendAfter {
-            target: 0,
+            target: SendTarget::Pid(PidTarget::Local(0)),
             handler: 5,
             delay: 2,
             arguments: vec![1],
         },
         Operation::SendAfter {
-            target: MAP[0],
+            target: SendTarget::Pid(PidTarget::Local(MAP[0])),
             handler: 5,
             delay: MAP[2],
             arguments: vec![MAP[1]],
         },
     );
     assert_remap(
-        Operation::SendAfterActor {
-            target: 0,
-            actor: 9,
+        Operation::SendAfter {
+            target: SendTarget::Pid(PidTarget::External { actor: 9, pid: 0 }),
             handler: 5,
             delay: 2,
             arguments: vec![1],
         },
-        Operation::SendAfterActor {
-            target: MAP[0],
-            actor: 9,
+        Operation::SendAfter {
+            target: SendTarget::Pid(PidTarget::External {
+                actor: 9,
+                pid: MAP[0],
+            }),
             handler: 5,
             delay: MAP[2],
             arguments: vec![MAP[1]],
@@ -287,26 +293,28 @@ fn remap_operation_covers_send_monitor_and_hostcall_arms() {
 #[test]
 fn remap_operation_covers_spawn_request_and_supervision_arms() {
     assert_remap(
-        Operation::SpawnSelf {
+        Operation::Spawn {
+            target: ActorTarget::Local,
             arguments: vec![0, 1],
         },
-        Operation::SpawnSelf {
+        Operation::Spawn {
+            target: ActorTarget::Local,
             arguments: vec![MAP[0], MAP[1]],
         },
     );
     assert_remap(
-        Operation::SpawnActor {
-            actor: 2,
+        Operation::Spawn {
+            target: ActorTarget::External(2),
             arguments: vec![0],
         },
-        Operation::SpawnActor {
-            actor: 2,
+        Operation::Spawn {
+            target: ActorTarget::External(2),
             arguments: vec![MAP[0]],
         },
     );
     assert_remap(
         Operation::Request {
-            target: 0,
+            target: PidTarget::Local(0),
             handler: 4,
             callback: 5,
             timeout: 1,
@@ -314,7 +322,7 @@ fn remap_operation_covers_spawn_request_and_supervision_arms() {
             context: vec![3],
         },
         Operation::Request {
-            target: MAP[0],
+            target: PidTarget::Local(MAP[0]),
             handler: 4,
             callback: 5,
             timeout: MAP[1],
@@ -323,18 +331,19 @@ fn remap_operation_covers_spawn_request_and_supervision_arms() {
         },
     );
     assert_remap(
-        Operation::RequestActor {
-            target: 0,
-            actor: 8,
+        Operation::Request {
+            target: PidTarget::External { actor: 8, pid: 0 },
             handler: 4,
             callback: 5,
             timeout: 1,
             arguments: vec![2],
             context: vec![3],
         },
-        Operation::RequestActor {
-            target: MAP[0],
-            actor: 8,
+        Operation::Request {
+            target: PidTarget::External {
+                actor: 8,
+                pid: MAP[0],
+            },
             handler: 4,
             callback: 5,
             timeout: MAP[1],

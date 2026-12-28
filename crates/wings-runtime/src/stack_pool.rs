@@ -45,7 +45,9 @@ pub(super) fn reclaim_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
     if end <= start {
         return;
     }
-    if crate::native::memory::reclaim_pages(start as *mut u8, end - start) {
+    // SAFETY: `mapping` is an idle cached stack owned exclusively by the pool;
+    // `[start, end)` covers only its usable RW pages above the guard page.
+    if unsafe { crate::native::memory::reclaim_pages(start as *mut u8, end - start) } {
         #[cfg(feature = "transfer-probe")]
         probe::record_page_reclaim(end - start);
     }
@@ -59,7 +61,8 @@ pub(super) fn reuse_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
     let start = mapping.limit().get().saturating_add(page_bytes);
     let end = mapping.base().get();
     if end > start {
-        let _ = crate::native::memory::reuse_pages(start as *mut u8, end - start);
+        // SAFETY: `mapping` is an idle stack exclusively owned here and `[start, end)` is its RW range.
+        let _ = unsafe { crate::native::memory::reuse_pages(start as *mut u8, end - start) };
     }
 }
 
@@ -79,9 +82,9 @@ struct PoolInner {
     accounting: Option<PoolAccounting>,
 }
 
-// SAFETY: `mapping` points to an anonymous mmap region owned exclusively by
-// `PoolInner`, and all mutable slot/cache bookkeeping is guarded by `Mutex`.
+// SAFETY: `mapping` points to an anonymous mmap region exclusively owned by `PoolInner`.
 unsafe impl Send for PoolInner {}
+// SAFETY: Mutable slot/cache bookkeeping is guarded by `Mutex`, and `mapping` is immutable until `Drop`.
 unsafe impl Sync for PoolInner {}
 
 struct PoolState {
@@ -170,6 +173,7 @@ impl StackPool {
         if !(1..=MAX_POOL_SLOTS).contains(&capacity) || max_cached > capacity {
             return Err("stack pool requires 1..=2048 slots and max_cached <= capacity".into());
         }
+        // SAFETY: Querying `_SC_PAGESIZE` has no pointer arguments or preconditions.
         let page_bytes = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
             .map_err(|_| "failed to query OS page size")?;
         if !page_bytes.is_power_of_two() || page_bytes < STACK_ALIGNMENT {
@@ -224,6 +228,7 @@ impl StackPool {
         cached
             .try_reserve_exact(capacity)
             .map_err(|error| error.to_string())?;
+        // SAFETY: Reserves a fresh anonymous `PROT_NONE` region of nonzero page-aligned `mapping_bytes`.
         let mapping = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -241,6 +246,7 @@ impl StackPool {
             ));
         }
         let Some(mapping) = NonNull::new(mapping.cast::<u8>()) else {
+            // SAFETY: `mapping` was returned by `mmap` above with length `mapping_bytes`.
             unsafe { libc::munmap(mapping, mapping_bytes) };
             return Err("stack pool received a null mapping".into());
         };
@@ -344,8 +350,10 @@ impl StackPool {
                 .free
                 .pop()
                 .ok_or(crate::RuntimeError::StackPoolExhausted)?;
-            let usable = unsafe { self.inner.slot(index).add(self.inner.page_bytes) };
+            // SAFETY: `index < capacity` is exclusively popped from `free`; skipping `page_bytes`
+            // leaves the guard page `PROT_NONE` and activates the page-aligned usable stack pages.
             let status = unsafe {
+                let usable = self.inner.slot(index).add(self.inner.page_bytes);
                 libc::mprotect(
                     usable.cast(),
                     self.inner.slot_bytes - self.inner.page_bytes,
@@ -377,6 +385,8 @@ impl StackPool {
 
 impl PoolInner {
     fn slot(&self, index: usize) -> *mut u8 {
+        debug_assert!(index < self.capacity);
+        // SAFETY: `index < self.capacity`, so `index * self.slot_bytes < self.mapping_bytes`.
         unsafe {
             self.mapping
                 .expect("fixed pool mapping")
@@ -387,6 +397,8 @@ impl PoolInner {
 
     fn reset(&self, index: usize) -> Result<(), String> {
         let address = self.slot(index).cast();
+        // SAFETY: Caller holds `self.state` and `index` is inactive, so replacing its page-aligned
+        // `[address, address + slot_bytes)` subrange with `PROT_NONE` touches no live stack.
         let replacement = unsafe {
             libc::mmap(
                 address,
@@ -413,18 +425,22 @@ impl PoolInner {
 impl Drop for PoolInner {
     fn drop(&mut self) {
         if let Some(mapping) = self.mapping {
+            // SAFETY: Final `Arc<PoolInner>` drop guarantees no `PooledStack` still references this mapping.
             unsafe { libc::munmap(mapping.as_ptr().cast(), self.mapping_bytes) };
         }
     }
 }
 
+// SAFETY: `base()` and `limit()` bracket an exclusively owned, `STACK_ALIGNMENT`-aligned
+// stack slot (either a `DefaultStack` or an activated RW pool slot above its `PROT_NONE` guard page).
 unsafe impl Stack for PooledStack {
     fn base(&self) -> StackPointer {
         if let Some(mapping) = &self.mapping {
             return mapping.base();
         }
-        StackPointer::new(unsafe { self.pool.slot(self.index).add(self.pool.slot_bytes) } as usize)
-            .expect("nonzero stack base")
+        // SAFETY: `self.index < self.pool.capacity`, so `slot(index) + slot_bytes` is the one-past-end address of the slot.
+        let top = unsafe { self.pool.slot(self.index).add(self.pool.slot_bytes) } as usize;
+        StackPointer::new(top).expect("nonzero stack base")
     }
 
     fn limit(&self) -> StackPointer {

@@ -11,8 +11,8 @@ impl Lowerer<'_> {
             ValueType::BytesRef => Kind::Bytes,
             ValueType::JsonRef => Kind::Json,
             ValueType::MapRef(_) => Kind::Map,
-            ValueType::TypedListRef(index)
-                if self.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef) =>
+            ValueType::ListRef(index)
+                if self.schemas.as_ref().list_element(index) == Some(ValueType::StringRef) =>
             {
                 Kind::Items(&Kind::Str)
             }
@@ -31,15 +31,15 @@ impl Lowerer<'_> {
             Kind::Json => ValueType::JsonRef,
             Kind::Optional(inner) => {
                 let inner = self.builtin_result(*inner, span)?;
-                schema::ensure_opt_record(inner, &mut self.records, &mut self.opt_schemas)?
+                schema::ensure_opt_record(inner, &mut self.schemas, &mut self.opt_schemas)?
             }
             Kind::Items(inner) => {
                 let inner = self.builtin_result(*inner, span)?;
-                schema::ensure_list_schema(inner, &mut self.list_schemas)?
+                schema::ensure_list_schema(inner, &mut self.schemas)?
             }
             Kind::Map => {
                 let (k, v) = self.resolve_map_span(span)?;
-                schema::ensure_map_schema(k, v, &mut self.map_schemas)?
+                schema::ensure_map_schema(k, v, &mut self.schemas)?
             }
             Kind::Key => self.resolve_map_span(span)?.0,
             Kind::Value => self.resolve_map_span(span)?.1,
@@ -112,7 +112,7 @@ impl Lowerer<'_> {
             Static::JsonFloat => Operation::JsonFloat(args[0]),
             Static::JsonStr => Operation::JsonStr(args[0]),
             Static::JsonArray => {
-                let typed = schema::ensure_list_schema(ValueType::JsonRef, &mut self.list_schemas)?;
+                let typed = schema::ensure_list_schema(ValueType::JsonRef, &mut self.schemas)?;
                 Operation::JsonArray(self.coerce_value(args[0], typed)?)
             }
             Static::JsonObject => Operation::JsonObject,

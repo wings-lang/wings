@@ -130,10 +130,7 @@ fn op_tag(op: &Operation) -> &'static str {
         Operation::MapGet(..) | Operation::MapSet(_) | Operation::MapContains(..) => "MapOp",
         Operation::Stdlib { .. } => "Stdlib",
         Operation::Send { .. }
-        | Operation::SendSelf { .. }
-        | Operation::SendActor { .. }
         | Operation::Request { .. }
-        | Operation::RequestActor { .. }
         | Operation::Hostcall { .. }
         | Operation::AsyncHostcall { .. } => "EffectOp",
         _ => "Other",
@@ -170,14 +167,9 @@ fn op_side_allocs(op: &Operation) -> (usize, usize) {
         | Operation::While(_, v) => (usize::from(v.capacity() > 0), v.capacity() * reg_sz),
         Operation::RecordNew { arguments: v, .. }
         | Operation::Stdlib { arguments: v, .. }
-        | Operation::SendSelf { arguments: v, .. }
-        | Operation::SendAfterSelf { arguments: v, .. }
-        | Operation::SpawnSelf { arguments: v, .. }
-        | Operation::SpawnActor { arguments: v, .. }
+        | Operation::Spawn { arguments: v, .. }
         | Operation::Send { arguments: v, .. }
-        | Operation::SendActor { arguments: v, .. }
         | Operation::SendAfter { arguments: v, .. }
-        | Operation::SendAfterActor { arguments: v, .. }
         | Operation::Hostcall { arguments: v, .. }
         | Operation::SuperviseSpawn { arguments: v, .. }
         | Operation::Call { arguments: v, .. }
@@ -189,9 +181,6 @@ fn op_side_allocs(op: &Operation) -> (usize, usize) {
             arguments, context, ..
         }
         | Operation::Request {
-            arguments, context, ..
-        }
-        | Operation::RequestActor {
             arguments, context, ..
         } => (
             usize::from(arguments.capacity() > 0) + usize::from(context.capacity() > 0),

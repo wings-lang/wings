@@ -334,7 +334,7 @@ fn bytes_and_string_length_reads_are_deduplicated_in_straight_line_code() {
 fn is_empty_ints_reads_are_deduplicated() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::ListRef, Operation::EmptyInts),
+            inst(ValueType::ListRef(0), Operation::EmptyInts),
             inst(ValueType::Bool, Operation::IsEmptyInts(0)),
             inst(ValueType::Bool, Operation::IsEmptyInts(0)),
         ],
@@ -592,9 +592,9 @@ fn reads_identical_in_both_branch_arms_still_do_not_forward_at_merge() {
 fn rewrite_root_plan_is_a_no_op_without_forwarding_or_elision() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::ListRef, Operation::EmptyInts),
+            inst(ValueType::ListRef(0), Operation::EmptyInts),
             inst(ValueType::Int, Operation::Constant(3)),
-            inst(ValueType::ListRef, Operation::PrependInt(1, 0)),
+            inst(ValueType::ListRef(0), Operation::PrependInt(1, 0)),
         ],
         state: 2,
         reply: 2,

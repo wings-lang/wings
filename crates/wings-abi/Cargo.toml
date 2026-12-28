@@ -11,3 +11,6 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
+
+[lints]
+workspace = true

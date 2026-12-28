@@ -11,3 +11,6 @@ publish.workspace = true
 
 [dependencies]
 wings-source.workspace = true
+
+[lints]
+workspace = true

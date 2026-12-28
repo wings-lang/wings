@@ -11,6 +11,7 @@ pub(super) unsafe extern "C" fn record_initializer(
 ) -> u32 {
     let arguments = [0u64, 7];
     let mut reference = 0;
+    // SAFETY: Runtime provides a valid `ScalarContext` with `heap_call`; `arguments` matches schema 0.
     let status = unsafe {
         ((*context).heap_call.unwrap())(
             context,
@@ -20,6 +21,7 @@ pub(super) unsafe extern "C" fn record_initializer(
         )
     };
     if status == STATUS_OK {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe { ((*context).output).state = reference as i64 };
     }
     status
@@ -33,6 +35,7 @@ unsafe extern "C" fn invalid_record_initializer(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe { ((*context).output).state = 0 };
     STATUS_OK
 }
@@ -47,6 +50,7 @@ unsafe extern "C" fn candidate(
 ) -> u32 {
     let values = [0u64, 99];
     let mut reference = 0;
+    // SAFETY: Runtime provides a valid `ScalarContext` with `heap_call`; `values` matches schema 0.
     let status = unsafe {
         ((*context).heap_call.unwrap())(
             context,
@@ -56,6 +60,7 @@ unsafe extern "C" fn candidate(
         )
     };
     if status == STATUS_OK {
+        // SAFETY: `context` is writable and `arguments` has 1 element for the `"Bump"` handler.
         unsafe {
             (*context).output = ScalarOutput {
                 state: reference as i64,
@@ -74,11 +79,13 @@ unsafe extern "C" fn stale_candidate(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Forwards the runtime-provided ABI arguments and `ScalarContext` directly.
     let status = unsafe { candidate(state, a0, a1, a2, arguments, context) };
     if status != STATUS_OK {
         return status;
     }
     let mut ignored = 0;
+    // SAFETY: `context` is valid with `heap_call` set and `ignored` is a writable output slot.
     unsafe { ((*context).heap_call.unwrap())(context, HEAP_COLLECT, 0, &mut ignored) }
 }
 
@@ -90,6 +97,7 @@ unsafe extern "C" fn failed_candidate(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Forwards the runtime-provided ABI arguments and `ScalarContext` directly.
     let status = unsafe { candidate(state, a0, a1, a2, arguments, context) };
     if status == STATUS_OK {
         STATUS_DIVISION_BY_ZERO
@@ -108,7 +116,7 @@ pub(super) fn box_schema() -> Vec<wings_abi::RecordSchema> {
 fn record_module(entry: ScalarEntry) -> ScalarModule {
     let mut module = module();
     let data = Arc::get_mut(&mut module.inner).unwrap();
-    data.manifest.records = box_schema();
+    data.manifest.schemas.records = box_schema();
     data.manifest.state = ValueType::RecordRef(0);
     data.manifest.handlers[1].reply = Some(ValueType::Bool);
     data.initializer = record_initializer;
@@ -215,22 +223,23 @@ fn invalid_reply_stale_state_and_managed_failures_never_replace_committed_root()
         };
         let arguments = [0u64, committed as u64, 0];
         let mut ignored = 0;
-        assert_eq!(
-            unsafe { crate::aot_heap::heap_call(&mut context, HEAP_COLLECT, 0, &mut ignored) },
-            STATUS_OK
-        );
+        // SAFETY: `context` holds a live unaliased `heap_data` pointer and valid `control` flag.
+        let collect_status =
+            unsafe { crate::aot_heap::heap_call(&mut context, HEAP_COLLECT, 0, &mut ignored) };
+        assert_eq!(collect_status, STATUS_OK);
         assert_eq!(process.heap_stats().unwrap().allocated, 1);
-        assert_eq!(
-            unsafe {
-                crate::aot_heap::heap_call(
-                    &mut context,
-                    HEAP_RECORD_FIELD,
-                    arguments.as_ptr() as usize as u64,
-                    &mut ignored,
-                )
-            },
-            STATUS_OK
-        );
+        // Re-derive `heap_data` after `process.heap_stats()` borrowed `process.heap`.
+        context.heap_data = std::ptr::from_mut(&mut **process.heap.as_mut().unwrap()).cast();
+        // SAFETY: `context.heap_data` was refreshed from `process.heap` and `arguments` is `[u64; 3]`.
+        let field_status = unsafe {
+            crate::aot_heap::heap_call(
+                &mut context,
+                HEAP_RECORD_FIELD,
+                arguments.as_ptr() as usize as u64,
+                &mut ignored,
+            )
+        };
+        assert_eq!(field_status, STATUS_OK);
         assert_eq!(ignored, 7);
         drop(process);
         assert_eq!(runtime.used(), baseline);
@@ -249,6 +258,7 @@ unsafe extern "C" fn named_initializer(
 ) -> u32 {
     let arguments = [0u64, 7];
     let mut reference = 0;
+    // SAFETY: Runtime provides a valid `ScalarContext` with `heap_call`; `arguments` matches schema 0.
     let status = unsafe {
         ((*context).heap_call.unwrap())(
             context,
@@ -258,6 +268,7 @@ unsafe extern "C" fn named_initializer(
         )
     };
     if status == STATUS_OK {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state: reference as i64,
@@ -276,9 +287,11 @@ unsafe extern "C" fn named_candidate(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a 1-element `arguments` array matching the `"Bump"` manifest signature.
     let mode = unsafe { *arguments };
     let values = [u64::from(mode == 0), 99];
     let mut reference = 0;
+    // SAFETY: Runtime provides a valid `ScalarContext` with `heap_call`; `values` has 2 words.
     let status = unsafe {
         ((*context).heap_call.unwrap())(
             context,
@@ -290,6 +303,7 @@ unsafe extern "C" fn named_candidate(
     if status != STATUS_OK {
         return status;
     }
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: reference as i64,
@@ -311,7 +325,7 @@ fn named_state_rejects_nominal_mismatch_and_failed_candidates_without_losing_old
     let baseline = runtime.used();
     let mut module = record_module(named_candidate);
     let data = Arc::get_mut(&mut module.inner).unwrap();
-    data.manifest.records = ["First", "Second"]
+    data.manifest.schemas.records = ["First", "Second"]
         .map(|name| wings_abi::RecordSchema {
             name: name.into(),
             fields: vec![("value".into(), ValueType::Int)],
@@ -360,22 +374,23 @@ fn named_state_rejects_nominal_mismatch_and_failed_candidates_without_losing_old
         };
         let arguments = [0u64, committed as u64, 0];
         let mut value = 0;
-        assert_eq!(
-            unsafe { crate::aot_heap::heap_call(&mut context, HEAP_COLLECT, 0, &mut value) },
-            STATUS_OK
-        );
+        // SAFETY: `context` holds a live unaliased `heap_data` pointer and valid `control` flag.
+        let collect_status =
+            unsafe { crate::aot_heap::heap_call(&mut context, HEAP_COLLECT, 0, &mut value) };
+        assert_eq!(collect_status, STATUS_OK);
         assert_eq!(process.heap_stats().unwrap().allocated, 1);
-        assert_eq!(
-            unsafe {
-                crate::aot_heap::heap_call(
-                    &mut context,
-                    wings_abi::HEAP_RECORD_FIELD,
-                    arguments.as_ptr() as usize as u64,
-                    &mut value,
-                )
-            },
-            STATUS_OK
-        );
+        // Re-derive `heap_data` after `process.heap_stats()` borrowed `process.heap`.
+        context.heap_data = std::ptr::from_mut(&mut **process.heap.as_mut().unwrap()).cast();
+        // SAFETY: `context.heap_data` was refreshed from `process.heap` and `arguments` is `[u64; 3]`.
+        let field_status = unsafe {
+            crate::aot_heap::heap_call(
+                &mut context,
+                wings_abi::HEAP_RECORD_FIELD,
+                arguments.as_ptr() as usize as u64,
+                &mut value,
+            )
+        };
+        assert_eq!(field_status, STATUS_OK);
         assert_eq!(value, 7);
         drop(process);
         assert_eq!(runtime.used(), baseline);

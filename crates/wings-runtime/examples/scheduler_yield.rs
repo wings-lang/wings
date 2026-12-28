@@ -17,6 +17,8 @@ fn main() {
     assert!(arguments.len() == 2 && arguments[0] == "--trusted");
     let deadline = Instant::now() + Duration::from_secs(3);
     let runtime = ResourceAccount::runtime(limits());
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let module =
         unsafe { ScalarModule::load_accounted(Path::new(&arguments[1]), &runtime) }.unwrap();
     let tenant = runtime.tenant_accounted(limits()).unwrap();

@@ -100,19 +100,21 @@ impl InitHeapTemplate {
     ) -> Result<(RecordHeap, ShadowRoots, u64, u64), &'static str> {
         let identity = next_identity().map_err(|_| "record heap identities exhausted")?;
         restore_from_parts(
-            &self.words,
-            identity,
-            self.committed,
-            self.empty_list,
-            self.table_bytes,
-            0,
-            0,
-            max_capacity as u16,
-            self.free_hint,
-            self.old,
-            self.capacity,
-            self.map_flags,
-            self.flags,
+            DormantParts {
+                words: &self.words,
+                identity,
+                committed: self.committed,
+                empty_list: self.empty_list,
+                table_bytes: self.table_bytes,
+                collections: 0,
+                minor_collections: 0,
+                max_capacity: max_capacity as u16,
+                free_hint: self.free_hint,
+                old: self.old,
+                capacity: self.capacity,
+                map_flags: self.map_flags,
+                flags: self.flags,
+            },
             account,
             layouts,
         )
@@ -207,9 +209,8 @@ fn unpack_slots(
     Ok((slots, ov_words))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn restore_from_parts(
-    words: &[u64],
+struct DormantParts<'a> {
+    words: &'a [u64],
     identity: u64,
     committed: u64,
     empty_list: u64,
@@ -222,9 +223,28 @@ fn restore_from_parts(
     capacity: u8,
     map_flags: u8,
     flags: u8,
+}
+
+fn restore_from_parts(
+    parts: DormantParts<'_>,
     account: &ResourceAccount,
     layouts: &Arc<SharedAotLayouts>,
 ) -> Result<(RecordHeap, ShadowRoots, u64, u64), &'static str> {
+    let DormantParts {
+        words,
+        identity,
+        committed,
+        empty_list,
+        table_bytes,
+        collections,
+        minor_collections,
+        max_capacity,
+        free_hint,
+        old,
+        capacity,
+        map_flags,
+        flags,
+    } = parts;
     let cap = usize::from(capacity);
     let overflow_len = if (flags & FLAG_OVERFLOW_SMALL) != 0 {
         2
@@ -449,19 +469,21 @@ impl DormantHeap {
         layouts: &Arc<SharedAotLayouts>,
     ) -> Result<(RecordHeap, ShadowRoots, u64, u64), &'static str> {
         let restored = restore_from_parts(
-            &self.words,
-            self.identity,
-            self.committed,
-            self.empty_list,
-            self.table_bytes,
-            self.collections,
-            self.minor_collections,
-            self.max_capacity,
-            self.free_hint,
-            self.old,
-            self.capacity,
-            self.map_flags,
-            self.flags,
+            DormantParts {
+                words: &self.words,
+                identity: self.identity,
+                committed: self.committed,
+                empty_list: self.empty_list,
+                table_bytes: self.table_bytes,
+                collections: self.collections,
+                minor_collections: self.minor_collections,
+                max_capacity: self.max_capacity,
+                free_hint: self.free_hint,
+                old: self.old,
+                capacity: self.capacity,
+                map_flags: self.map_flags,
+                flags: self.flags,
+            },
             account,
             layouts,
         )?;

@@ -1,11 +1,13 @@
+//! Managed AOT heap bridge between compiled actor code and the per-process
+//! non-moving mark-sweep GC (`HeapContext`, records, lists, bytes, maps, JSON).
+
 use std::alloc::{Layout, alloc};
 use std::sync::Arc;
 
 use wings_abi::{
-    HEAP_COLLECT, HEAP_EMPTY_INTS, HEAP_HEAD_INT, HEAP_HEAD_REF, HEAP_IS_EMPTY_INTS,
-    HEAP_PREPEND_INT, HEAP_PREPEND_REF, HEAP_TAIL_INTS, HEAP_TAIL_REFS, MAX_RECORD_FIELDS,
-    MAX_SHADOW_ROOTS, STATUS_EMPTY_LIST, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_CONTROL,
-    STATUS_INVALID_ROOT, STATUS_OK, STATUS_REPLY_REJECTED, ScalarContext, ShadowFrame,
+    MAX_RECORD_FIELDS, MAX_SHADOW_ROOTS, STATUS_EMPTY_LIST, STATUS_HEAP_EXHAUSTED,
+    STATUS_INVALID_CONTROL, STATUS_INVALID_ROOT, STATUS_OK, STATUS_REPLY_REJECTED, ScalarContext,
+    ShadowFrame,
 };
 
 use crate::message_values::{BytePayload, ListPayload, MAX_MESSAGE_BYTES};
@@ -23,54 +25,42 @@ pub(crate) struct SharedAotLayouts {
 }
 
 impl SharedAotLayouts {
-    #[cfg(test)]
-    pub(crate) fn build(
-        records: &[wings_abi::RecordSchema],
-        list_schemas: &[wings_abi::ValueType],
-    ) -> Result<Arc<Self>, String> {
-        Self::build_with_maps(records, list_schemas, &[])
-    }
-
-    pub(crate) fn build_with_maps(
-        records: &[wings_abi::RecordSchema],
-        list_schemas: &[wings_abi::ValueType],
-        map_schemas: &[wings_abi::MapSchema],
-    ) -> Result<Arc<Self>, String> {
-        if records.len() > wings_abi::MAX_RECORD_SCHEMAS {
+    pub(crate) fn build(schemas: wings_abi::SchemaSet<'_>) -> Result<Arc<Self>, String> {
+        if schemas.records.len() > wings_abi::MAX_RECORD_SCHEMAS {
             return Err(format!(
                 "record schema count exceeds {}",
                 wings_abi::MAX_RECORD_SCHEMAS
             ));
         }
-        let mut schemas = Vec::new();
-        schemas
-            .try_reserve_exact(3 + records.len())
+        let mut heap_schemas = Vec::new();
+        heap_schemas
+            .try_reserve_exact(3 + schemas.records.len())
             .map_err(|_| "shared schema table allocation failed")?;
         let mut empty_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         empty_fields[0] = FieldType::Unit;
-        schemas.push(crate::heap::Schema {
+        heap_schemas.push(crate::heap::Schema {
             fields: empty_fields,
             count: 1,
         });
         let mut cons_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         cons_fields[0] = FieldType::Int;
         cons_fields[1] = FieldType::Ref;
-        schemas.push(crate::heap::Schema {
+        heap_schemas.push(crate::heap::Schema {
             fields: cons_fields,
             count: 2,
         });
         let mut cons_ref_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         cons_ref_fields[0] = FieldType::Ref;
         cons_ref_fields[1] = FieldType::Ref;
-        schemas.push(crate::heap::Schema {
+        heap_schemas.push(crate::heap::Schema {
             fields: cons_ref_fields,
             count: 2,
         });
         let mut named = Vec::new();
         named
-            .try_reserve_exact(records.len())
+            .try_reserve_exact(schemas.records.len())
             .map_err(|_| "named record layout allocation failed")?;
-        for record in records {
+        for record in schemas.records {
             let mut types = [wings_abi::ValueType::Unit; MAX_RECORD_FIELDS];
             let mut fields = [FieldType::Unit; MAX_RECORD_FIELDS];
             let allow_request_id = record.name == "$State" || record.name.starts_with("$Submit$");
@@ -97,8 +87,8 @@ impl SharedAotLayouts {
                     }
                 };
             }
-            let layout_index = schemas.len() as u16;
-            schemas.push(crate::heap::Schema {
+            let layout_index = heap_schemas.len() as u16;
+            heap_schemas.push(crate::heap::Schema {
                 fields,
                 count: record.fields.len(),
             });
@@ -109,10 +99,10 @@ impl SharedAotLayouts {
             });
         }
         Ok(Arc::new(Self {
-            schemas: schemas.into_boxed_slice(),
+            schemas: heap_schemas.into_boxed_slice(),
             named: Arc::from(named),
-            list_schemas: Arc::from(list_schemas),
-            map_schemas: Arc::from(map_schemas),
+            list_schemas: Arc::from(schemas.lists),
+            map_schemas: Arc::from(schemas.maps),
             init_template: std::sync::OnceLock::new(),
         }))
     }
@@ -201,6 +191,7 @@ impl Drop for AotHeap {
 
 mod bytes_ops;
 mod collect;
+mod context;
 mod encoding;
 mod format;
 mod hibernate;
@@ -223,9 +214,8 @@ mod typed_map;
 mod typed_transfer;
 
 pub(crate) use bytes_ops::allocate_host_bytes;
-use collect::{GcEscalation, collect_for_retry, collect_for_retry_recycling, collect_managed};
+use context::HeapContext;
 pub(crate) use ops::heap_call;
-use ops::string_literal;
 pub(crate) use record_transfer::export_record_reply;
 #[cfg(test)]
 pub(crate) use transfer::export_bytes;
@@ -307,6 +297,7 @@ impl AotHeap {
                     return Err(err);
                 }
             };
+        // SAFETY: `size_of::<AotHeap>() > 0`.
         let pointer = unsafe { alloc(Layout::new::<Self>()) }.cast::<Self>();
         if pointer.is_null() {
             drop(heap);
@@ -314,6 +305,7 @@ impl AotHeap {
             account.refund_bytes(Self::METADATA_BYTES);
             return Err("AOT heap control allocation failed");
         }
+        // SAFETY: `pointer` is non-null, aligned, and exclusively owned for `Layout::new::<Self>()`.
         unsafe {
             pointer.write(Self {
                 heap,
@@ -339,7 +331,7 @@ impl AotHeap {
     }
 
     #[inline]
-    fn list_schemas(&self) -> &[wings_abi::ValueType] {
+    pub(crate) fn list_schemas(&self) -> &[wings_abi::ValueType] {
         &self.heap.shared_layouts().list_schemas
     }
 
@@ -434,7 +426,7 @@ impl AotHeap {
         capacity: usize,
         records: &[wings_abi::RecordSchema],
     ) -> Result<Box<Self>, String> {
-        let shared = SharedAotLayouts::build(records, &[])?;
+        let shared = SharedAotLayouts::build(wings_abi::SchemaSet::records_only(records))?;
         Self::new_with_shared_layouts(account, capacity, &shared)
     }
 
@@ -451,11 +443,13 @@ impl AotHeap {
             ..Resources::default()
         })?;
         let roots = ShadowRoots::with_state_root(&heap)?;
+        // SAFETY: `size_of::<AotHeap>() > 0`.
         let pointer = unsafe { alloc(Layout::new::<Self>()) }.cast::<Self>();
         if pointer.is_null() {
             return Err("AOT heap control allocation failed".into());
         }
         let _ = metadata.into_raw_bytes();
+        // SAFETY: `pointer` is non-null, aligned, and exclusively owned for `Layout::new::<Self>()`.
         unsafe {
             pointer.write(Self {
                 heap,
@@ -465,9 +459,9 @@ impl AotHeap {
                 incoming_mask: 0,
                 single_incoming: 0,
                 cold: None,
-            })
-        };
-        Ok(unsafe { Box::from_raw(pointer) })
+            });
+            Ok(Box::from_raw(pointer))
+        }
     }
 
     pub(crate) fn ensure_incoming(&mut self) -> Result<&mut [u64; 64], u32> {
@@ -482,13 +476,18 @@ impl AotHeap {
                 .reserve_bytes(std::mem::size_of::<[u64; 64]>() as u64)
                 .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
             let layout = Layout::new::<[u64; 64]>();
+            // SAFETY: `Layout::new::<[u64; 64]>()` has non-zero size (512 B).
             let pointer = unsafe { alloc(layout) }.cast::<[u64; 64]>();
             if pointer.is_null() {
                 return Err(STATUS_HEAP_EXHAUSTED);
             }
-            unsafe { pointer.write([0; 64]) };
             let _ = charge.into_raw_bytes();
-            self.ensure_cold().incoming = Some(unsafe { Box::from_raw(pointer) });
+            // SAFETY: `pointer` is non-null, aligned, and uniquely owned for `Layout::new::<[u64; 64]>()`.
+            let boxed = unsafe {
+                pointer.write([0; 64]);
+                Box::from_raw(pointer)
+            };
+            self.ensure_cold().incoming = Some(boxed);
         }
         Ok(self
             .cold
@@ -554,13 +553,18 @@ impl AotHeap {
         let pending = context.heap_inline_allocs != 0 || context.heap_inline_reuses != 0;
         #[cfg(not(feature = "transfer-probe"))]
         let pending = context.heap_inline_allocs != 0;
-        if pending && let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() } {
+        if !pending {
+            return;
+        }
+        // SAFETY: Caller guarantees non-null `heap_data` points to an exclusively owned `AotHeap`.
+        if let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() } {
             heap.sync_from_context(context);
         }
     }
 
     #[inline]
     pub(crate) unsafe fn sync_to_context_ptr(context: &mut ScalarContext) {
+        // SAFETY: Caller guarantees non-null `heap_data` points to an exclusively owned `AotHeap`.
         if let Some(heap) = unsafe { context.heap_data.cast::<Self>().as_mut() } {
             heap.sync_to_context(context);
         }
@@ -663,7 +667,7 @@ impl AotHeap {
             .import_reference(encoded as u64)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         let valid = match ty {
-            wings_abi::ValueType::ListRef | wings_abi::ValueType::TypedListRef(_) => {
+            wings_abi::ValueType::ListRef(_) => {
                 return self
                     .list_reference(encoded as u64)
                     .map_err(|_| STATUS_INVALID_ROOT);
@@ -716,6 +720,7 @@ impl AotHeap {
         let mut slow = frame;
         let mut advance_slow = false;
         while !frame.is_null() {
+            // SAFETY: Caller guarantees `frame` is null or a valid `ShadowFrame` chain.
             let current = unsafe { &*frame };
             if current.count > MAX_SHADOW_ROOTS || (current.count != 0 && current.slots.is_null()) {
                 return Err(ShadowRootError::Invalid);
@@ -727,6 +732,7 @@ impl AotHeap {
                 return Err(ShadowRootError::Exhausted);
             }
             for index in 0..current.count {
+                // SAFETY: Non-null `current.slots` holds at least `current.count` initialized `u64`s.
                 let encoded = unsafe { *current.slots.add(index) };
                 self.heap
                     .import_reference(encoded)
@@ -737,6 +743,7 @@ impl AotHeap {
             depth += 1;
             frame = current.previous;
             if advance_slow {
+                // SAFETY: `slow` only visits non-null nodes previously validated by `frame`.
                 slow = unsafe { (*slow).previous };
                 if !frame.is_null() && slow == frame {
                     return Err(ShadowRootError::Invalid);
@@ -778,7 +785,9 @@ impl AotHeap {
     ) -> Result<(), ShadowRootError> {
         let mut references: [std::mem::MaybeUninit<u64>; MAX_SHADOW_ROOTS + 65] =
             [const { std::mem::MaybeUninit::uninit() }; MAX_SHADOW_ROOTS + 65];
+        // SAFETY: Caller passes null or a valid `ShadowFrame` chain.
         let count = unsafe { self.gather_roots_into(frame, &mut references) }?;
+        // SAFETY: `gather_roots_into` initialized `references[..count]`.
         let initialized =
             unsafe { std::slice::from_raw_parts(references.as_ptr().cast::<u64>(), count) };
         self.roots
@@ -792,6 +801,7 @@ impl AotHeap {
 
     #[cfg(test)]
     unsafe fn prepare_roots(&mut self, frame: *const ShadowFrame) -> Result<(), String> {
+        // SAFETY: Caller passes null or a valid `ShadowFrame` chain.
         match unsafe { self.prepare_roots_checked(frame) } {
             Ok(()) => Ok(()),
             Err(ShadowRootError::Exhausted) => {
@@ -804,6 +814,7 @@ impl AotHeap {
 
     #[cfg(test)]
     unsafe fn collect(&mut self, frame: *const ShadowFrame) -> Result<(), String> {
+        // SAFETY: Caller passes null or a valid `ShadowFrame` chain.
         unsafe { self.prepare_roots(frame) }?;
         self.heap.collect(&self.roots)?;
         self.refresh_cached_handles();
@@ -878,33 +889,5 @@ impl AotHeap {
         }
         crate::heap::decode_int_slice_all(bytes, start, len, out);
         Ok(Some(len))
-    }
-}
-
-pub(super) unsafe fn allocate_managed(
-    context: &mut ScalarContext,
-    layout: RecordLayout,
-    values: &[RecordValue],
-) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let mut gc = GcEscalation::None;
-    loop {
-        let mut cursor = 0;
-        loop {
-            if cursor != 0 {
-                crate::execution::runtime_checkpoint(context, false)?;
-            }
-            match unsafe { &mut *pointer }
-                .heap
-                .allocate_chunk(layout, values, &mut cursor)
-            {
-                Ok(Some(reference)) => return Ok(reference.encoded()),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if !unsafe { collect_for_retry(context, &mut gc) }? {
-            return Err(STATUS_HEAP_EXHAUSTED);
-        }
     }
 }

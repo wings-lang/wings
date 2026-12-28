@@ -301,7 +301,7 @@ fn build_app_compiles_exactly_thirty_two_actors() {
         analysis.diagnostics
     );
     build_app(&analysis, &directory.artifact()).unwrap();
-    let bundle = fs::read_to_string(directory.artifact().join("bundle.json")).unwrap();
+    let bundle = fs::read_to_string(directory.artifact().join("manifest.json")).unwrap();
     assert!(
         bundle.contains("\"A0\"") && bundle.contains("\"A31\""),
         "{bundle}"

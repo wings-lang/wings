@@ -245,7 +245,8 @@ impl HamtNodeRef {
                 let entry_bitmap = self.entry_bitmap();
                 if entry_bitmap & bit != 0 {
                     let index = (entry_bitmap & (bit - 1)).count_ones() as usize;
-                    let entry = self.branch_entry_mut(index);
+                    // SAFETY: `replace_exclusive_at` precondition guarantees `self.is_unique()` and `bit` is set.
+                    let entry = unsafe { self.branch_entry_mut(index) };
                     if entry.hash != replacement.hash || !eq(entry.key, replacement.key) {
                         return InplaceReplace::MissingKey;
                     }
@@ -254,7 +255,8 @@ impl HamtNodeRef {
                 }
                 let child_bitmap = bitmap & !entry_bitmap;
                 let index = (child_bitmap & (bit - 1)).count_ones() as usize;
-                let child = self.branch_child_mut(index);
+                // SAFETY: `replace_exclusive_at` precondition guarantees `self.is_unique()` and `bit` is a child.
+                let child = unsafe { self.branch_child_mut(index) };
                 if child.is_unique() {
                     return match child.replace_exclusive_at(
                         replacement,
@@ -322,7 +324,8 @@ impl HamtNodeRef {
                     };
                     index
                 };
-                self.entry_mut(index).value = replacement.value;
+                // SAFETY: `replace_exclusive_at` precondition guarantees `self.is_unique()` and `index` is in bounds.
+                unsafe { self.entry_mut(index) }.value = replacement.value;
                 InplaceReplace::Full
             }
         }

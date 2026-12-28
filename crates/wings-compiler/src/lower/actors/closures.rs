@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use wings_abi::{MapSchema, RecordSchema, ValueType};
+use wings_abi::{RecordSchema, TypeSchemas, ValueType};
 use wings_sema::{FunctionSignature, Type};
 use wings_syntax::ast::{Function, Handler, Name};
 
@@ -79,9 +79,7 @@ fn register_node(
 pub(crate) fn build(
     all_functions: &[(&Function, &FunctionSignature)],
     handlers: &[Handler],
-    records: &mut Vec<RecordSchema>,
-    list_schemas: &mut Vec<ValueType>,
-    map_schemas: &mut Vec<MapSchema>,
+    schemas: &mut TypeSchemas,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<ClosureTable, String> {
     let signatures: HashMap<&str, &FunctionSignature> = all_functions
@@ -170,12 +168,9 @@ pub(crate) fn build(
         };
         let parameters = parameters
             .iter()
-            .map(|(_, ty)| {
-                sema_type_to_value_type_mut(ty, records, list_schemas, map_schemas, opt_schemas)
-            })
+            .map(|(_, ty)| sema_type_to_value_type_mut(ty, schemas, opt_schemas))
             .collect::<Result<Vec<_>, _>>()?;
-        let result =
-            sema_type_to_value_type_mut(&result, records, list_schemas, map_schemas, opt_schemas)?;
+        let result = sema_type_to_value_type_mut(&result, schemas, opt_schemas)?;
         let key = dispatch::signature_key(&parameters, result);
         table
             .signatures
@@ -190,13 +185,7 @@ pub(crate) fn build(
             let mut used = vec![false; slots.len()];
             let mut captures = Vec::new();
             for ty in &raw.capture_types {
-                let vty = sema_type_to_value_type_mut(
-                    ty,
-                    records,
-                    list_schemas,
-                    map_schemas,
-                    opt_schemas,
-                )?;
+                let vty = sema_type_to_value_type_mut(ty, schemas, opt_schemas)?;
                 let slot = if let Some(pos) =
                     slots.iter().enumerate().find_map(|(index, &existing)| {
                         (existing == vty && !used[index]).then_some(index)
@@ -225,8 +214,9 @@ pub(crate) fn build(
                 .enumerate()
                 .map(|(index, ty)| (format!("$p{index}"), *ty)),
         );
-        let schema = u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
-        records.push(RecordSchema {
+        let schema =
+            u16::try_from(schemas.records.len()).map_err(|_| "record schema index overflow")?;
+        schemas.records.push(RecordSchema {
             name: format!("$Closure${key}"),
             fields,
         });
@@ -291,7 +281,7 @@ impl Lowerer<'_> {
             .cloned()
             .ok_or_else(|| format!("unknown function value '{}'", function.text))?;
         let schema = variant.schema;
-        let fields = self.records[usize::from(schema)].fields.clone();
+        let fields = self.schemas.records[usize::from(schema)].fields.clone();
         let mut arguments: Vec<Option<Register>> = vec![None; fields.len()];
         arguments[0] = Some(self.push(ValueType::Int, Operation::Constant(variant.tag))?);
         for (name, (slot, ty)) in captures.iter().zip(&variant.captures) {

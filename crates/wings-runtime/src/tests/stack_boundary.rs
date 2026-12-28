@@ -11,10 +11,12 @@ unsafe extern "C" fn check_stack(
 ) -> u32 {
     let marker = 0_u64;
     let address = std::ptr::addr_of!(marker) as usize;
+    // SAFETY: Runtime passes a valid `ScalarContext` for this invocation.
     let limit = unsafe { (*context).stack_limit };
     if limit == 0 || address <= limit || address - limit > 256 * 1024 {
         return STATUS_STACK_EXHAUSTED;
     }
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state,
@@ -32,6 +34,7 @@ unsafe extern "C" fn stack_failure(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: 99,
@@ -117,13 +120,15 @@ fn scalar_account_binding_rejects_other_process_and_tool_pools_before_admission(
     assert!(
         task.start_kind(
             &module.handler("Bump").unwrap(),
-            &[99],
-            128,
+            crate::execution::TaskCallInput {
+                arguments: &[99],
+                max_steps: 128,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut payload,
+            },
+            false,
             || panic!("foreign pool called token factory"),
             &foreign,
-            false,
-            &ListPayload::default(),
-            &mut payload,
         )
         .is_err()
     );
@@ -353,13 +358,15 @@ fn direct_initialization_and_calls_reject_each_control_quota_before_borrowing_a_
         assert!(
             task.start_kind(
                 &module.handler("Bump").unwrap(),
-                &[7],
-                128,
+                crate::execution::TaskCallInput {
+                    arguments: &[7],
+                    max_steps: 128,
+                    lists: ListPayload::empty_ref(),
+                    bytes: &mut BytePayload::default(),
+                },
+                false,
                 controls,
                 &bound,
-                false,
-                &ListPayload::default(),
-                &mut BytePayload::default(),
             )
             .is_err()
         );
@@ -373,13 +380,15 @@ fn direct_initialization_and_calls_reject_each_control_quota_before_borrowing_a_
         assert!(
             task.start_kind(
                 &module.handler("Bump").unwrap(),
-                &[7],
-                128,
+                crate::execution::TaskCallInput {
+                    arguments: &[7],
+                    max_steps: 128,
+                    lists: ListPayload::empty_ref(),
+                    bytes: &mut BytePayload::default(),
+                },
+                false,
                 controls,
                 &bound,
-                false,
-                &ListPayload::default(),
-                &mut BytePayload::default(),
             )
             .is_err()
         );
@@ -389,13 +398,15 @@ fn direct_initialization_and_calls_reject_each_control_quota_before_borrowing_a_
         drop(stack);
         task.start_kind(
             &module.handler("Bump").unwrap(),
-            &[7],
-            128,
+            crate::execution::TaskCallInput {
+                arguments: &[7],
+                max_steps: 128,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut BytePayload::default(),
+            },
+            false,
             controls,
             &bound,
-            false,
-            &ListPayload::default(),
-            &mut BytePayload::default(),
         )
         .unwrap();
         assert_eq!(control_creations.get(), 1);
@@ -452,6 +463,7 @@ unsafe extern "C" fn observed_control_account(
         let Some(account) = slot.as_ref() else {
             return STATUS_INVALID_CONTROL;
         };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state,

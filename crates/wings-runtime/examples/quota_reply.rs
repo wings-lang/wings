@@ -14,8 +14,11 @@ static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator;
 
+// SAFETY: Delegates directly to `std::alloc::System` with identical arguments
+// and lock-free atomic accounting, upholding the `GlobalAlloc` contract.
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Caller upholds `GlobalAlloc::alloc` preconditions for `layout`.
         let pointer = unsafe { System.alloc(layout) };
         if !pointer.is_null() {
             ALLOCATIONS.fetch_add(1, Ordering::SeqCst);
@@ -24,10 +27,13 @@ unsafe impl GlobalAlloc for Allocator {
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc` preconditions for
+        // `pointer` and `layout`, originally allocated by `System`.
         unsafe { System.dealloc(pointer, layout) };
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Caller upholds `GlobalAlloc::alloc_zeroed` preconditions for `layout`.
         let pointer = unsafe { System.alloc_zeroed(layout) };
         if !pointer.is_null() {
             ALLOCATIONS.fetch_add(1, Ordering::SeqCst);
@@ -36,6 +42,8 @@ unsafe impl GlobalAlloc for Allocator {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        // SAFETY: Caller upholds `GlobalAlloc::realloc` preconditions for
+        // `pointer`, `layout`, and `size`.
         let resized = unsafe { System.realloc(pointer, layout, size) };
         if !resized.is_null() {
             ALLOCATIONS.fetch_add(1, Ordering::SeqCst);
@@ -56,6 +64,8 @@ fn main() {
     assert!(arguments.len() == 2 && arguments[0] == "--trusted");
     let runtime = ResourceAccount::runtime_accounted(limits(16 << 20)).unwrap();
     let bootstrap = runtime.used();
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let module =
         unsafe { ScalarModule::load_accounted(Path::new(&arguments[1]), &runtime) }.unwrap();
     let tenant = runtime.tenant_accounted(limits(12 << 20)).unwrap();

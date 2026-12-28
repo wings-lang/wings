@@ -18,6 +18,8 @@ fn run(directory: &Path, count: usize) -> Result<(), String> {
         return Err("density probe requires 16/64/256 actors".into());
     }
     let runtime = ResourceAccount::runtime(limits());
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits())?;
     let scheduler = Scheduler::new(

@@ -52,23 +52,7 @@ impl Program {
                 if ext.name != spec.children[*child].actor {
                     return Err("SuperviseSpawn actor does not match child spec".into());
                 }
-                if ext.init_parameters.len() != arguments.len()
-                    || arguments
-                        .iter()
-                        .zip(&ext.init_parameters)
-                        .any(|(register, (_, ty))| {
-                            !wings_abi::equivalent_types_with_schemas(
-                                &self.records,
-                                &self.list_schemas,
-                                &self.map_schemas,
-                                handler.function.instructions[*register].ty,
-                                &ext.records,
-                                &ext.list_schemas,
-                                &ext.map_schemas,
-                                *ty,
-                            )
-                        })
-                {
+                if !self.args_match(handler, arguments, &ext.init_parameters, ext.schema_set()) {
                     return Err(
                         "SuperviseSpawn requires matching child initializer parameters".into(),
                     );
@@ -96,23 +80,7 @@ impl Program {
                 if ext.name != dyn_spec.actor {
                     return Err("SuperviseStartDynamic actor does not match dynamic spec".into());
                 }
-                if ext.init_parameters.len() != arguments.len()
-                    || arguments
-                        .iter()
-                        .zip(&ext.init_parameters)
-                        .any(|(register, (_, ty))| {
-                            !wings_abi::equivalent_types_with_schemas(
-                                &self.records,
-                                &self.list_schemas,
-                                &self.map_schemas,
-                                handler.function.instructions[*register].ty,
-                                &ext.records,
-                                &ext.list_schemas,
-                                &ext.map_schemas,
-                                *ty,
-                            )
-                        })
-                {
+                if !self.args_match(handler, arguments, &ext.init_parameters, ext.schema_set()) {
                     return Err(
                         "SuperviseStartDynamic requires matching child initializer parameters"
                             .into(),

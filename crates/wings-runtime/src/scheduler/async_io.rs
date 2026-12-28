@@ -111,17 +111,19 @@ impl Shared {
     /// early, and discard any late driver completion without re-running the
     /// handler. Actor exit and deadlines remain enforced alongside per-request
     /// cancellation.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn submit_async_io(
         self: &Arc<Self>,
         pid: SchedulerPid,
-        callback_handler: usize,
-        capability: &str,
-        payload: &[u8],
-        timeout: Duration,
-        max_steps: u64,
-        completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
+        submission: AsyncIoSubmission<'_>,
     ) -> Result<i64, crate::HostcallError> {
+        let AsyncIoSubmission {
+            callback_handler,
+            capability,
+            payload,
+            timeout,
+            max_steps,
+            completion_ctx,
+        } = submission;
         let (module, account, grant, cancellation) = {
             let state = self.lock();
             if state.closed {
@@ -319,8 +321,8 @@ impl Shared {
         let completion_account = account.clone();
         let callback: crate::host::async_driver::AsyncCompletion =
             Box::new(move |_job_id, status, response| {
-                let outcome = match status {
-                    wings_abi::STATUS_OK => match response {
+                let outcome = match wings_abi::StatusCode::try_from(status) {
+                    Ok(wings_abi::StatusCode::Ok) => match response {
                         Some(response) => {
                             let (data, charge) = response.into_parts();
                             match crate::BytesReply::from_owned(&completion_account, data, charge) {
@@ -330,8 +332,8 @@ impl Shared {
                         }
                         None => crate::RequestOutcome::Failed,
                     },
-                    wings_abi::STATUS_TIMEOUT => crate::RequestOutcome::TimedOut,
-                    wings_abi::STATUS_CANCELLED => crate::RequestOutcome::Cancelled,
+                    Ok(wings_abi::StatusCode::Timeout) => crate::RequestOutcome::TimedOut,
+                    Ok(wings_abi::StatusCode::Cancelled) => crate::RequestOutcome::Cancelled,
                     _ => crate::RequestOutcome::Failed,
                 };
                 shared.complete_async_io(req_index, req_gen, outcome);
@@ -346,16 +348,18 @@ impl Shared {
                 callback,
             ),
             other => self.async_driver.submit(
-                &grant,
-                &account,
-                match &other {
-                    Some(requests::RequestCancel::Port(request)) => &request.token,
-                    Some(requests::RequestCancel::Async(token)) => token,
-                    _ => &cancellation,
+                crate::host::async_driver::AsyncJobRequest {
+                    grant: &grant,
+                    account: &account,
+                    cancellation: match &other {
+                        Some(requests::RequestCancel::Port(request)) => &request.token,
+                        Some(requests::RequestCancel::Async(token)) => token,
+                        _ => &cancellation,
+                    },
+                    timeout,
+                    capability,
+                    payload,
                 },
-                timeout,
-                capability,
-                payload,
                 callback,
             ),
         };
@@ -426,16 +430,18 @@ impl Shared {
         let Ok(capability) = std::str::from_utf8(cap_raw) else {
             return (wings_abi::STATUS_INVALID_STRING, 0);
         };
-        let is_try = wings_abi::effect_is_try(effect.operation);
+        let is_try = effect.operation.is_try;
         let timeout = Duration::from_millis(effect.timeout_ms as u64);
         match self.submit_async_io(
             pid,
-            effect.callback,
-            capability,
-            payload,
-            timeout,
-            max_steps,
-            effect.context,
+            AsyncIoSubmission {
+                callback_handler: effect.callback,
+                capability,
+                payload,
+                timeout,
+                max_steps,
+                completion_ctx: effect.context,
+            },
         ) {
             Ok(req_id) => (wings_abi::STATUS_OK, req_id),
             Err(crate::HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, 0),
@@ -458,3 +464,12 @@ impl Shared {
 }
 
 const MAX_ASYNC_HOSTCALL_TIMEOUT_MS: i64 = 86_400_000;
+
+pub(super) struct AsyncIoSubmission<'a> {
+    pub callback_handler: usize,
+    pub capability: &'a str,
+    pub payload: &'a [u8],
+    pub timeout: Duration,
+    pub max_steps: u64,
+    pub completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
+}

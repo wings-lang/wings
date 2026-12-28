@@ -124,7 +124,7 @@ fn scheduler_byte_envelopes_validate_mixed_masks_transfer_and_rollback_before_pu
         ("first".into(), ValueType::BytesRef),
         ("flag".into(), ValueType::Bool),
         ("scalar".into(), ValueType::Int),
-        ("list".into(), ValueType::ListRef),
+        ("list".into(), ValueType::ListRef(0)),
         ("last".into(), ValueType::BytesRef),
     ];
     let store = module.handler("Store").unwrap();
@@ -174,7 +174,6 @@ fn scheduler_byte_envelopes_validate_mixed_masks_transfer_and_rollback_before_pu
             4096,
             lists.clone(),
             bytes,
-            false,
             Reply::NONE
         )
         .is_err()
@@ -193,7 +192,6 @@ fn scheduler_byte_envelopes_validate_mixed_masks_transfer_and_rollback_before_pu
         4096,
         lists.clone(),
         bytes,
-        false,
         Reply::NONE,
     )
     .unwrap();
@@ -209,19 +207,7 @@ fn scheduler_byte_envelopes_validate_mixed_masks_transfer_and_rollback_before_pu
     let baseline = root.used();
     let mut bytes = BytePayload::new(&source, 17, 8).unwrap();
     bytes.data.extend_from_slice(b"ijklmnop");
-    assert!(
-        envelope(
-            actor,
-            &store,
-            &arguments,
-            4096,
-            lists,
-            bytes,
-            false,
-            Reply::NONE
-        )
-        .is_err()
-    );
+    assert!(envelope(actor, &store, &arguments, 4096, lists, bytes, Reply::NONE).is_err());
     assert_eq!(root.used(), baseline);
     assert_eq!(
         actor.mailbox.with_slot0_bytes(|data| data.to_vec()),
@@ -373,7 +359,6 @@ fn envelope_creation_stops_at_the_process_message_quota() {
                 100,
                 ListPayload::default(),
                 BytePayload::default(),
-                false,
                 Reply::NONE,
             )
         };

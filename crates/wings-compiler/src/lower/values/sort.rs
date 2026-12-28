@@ -8,7 +8,7 @@ impl Lowerer<'_> {
         item: ValueType,
     ) -> Result<Register, String> {
         let list = self.instructions[input].ty;
-        let runs = schema::ensure_list_schema(list, &mut self.list_schemas)?;
+        let runs = schema::ensure_list_schema(list, &mut self.schemas)?;
         let empty = self.push(list, Operation::EmptyInts)?;
         let none = self.push(runs, Operation::EmptyInts)?;
         let zero = self.push(ValueType::Int, Operation::Constant(0))?;

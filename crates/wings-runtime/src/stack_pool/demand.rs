@@ -75,6 +75,7 @@ impl FiberStack {
     }
 }
 
+// SAFETY: Delegates directly to `corosensei::stack::DefaultStack`, which satisfies `Stack`.
 unsafe impl Stack for FiberStack {
     fn base(&self) -> StackPointer {
         self.mapping.base()
@@ -100,6 +101,7 @@ impl StackPool {
                 "on-demand stacks require a tenant, 1..={MAX_STACK_POOL_SLOTS} slots and bounded cache"
             ));
         }
+        // SAFETY: Querying `_SC_PAGESIZE` has no pointer arguments or preconditions.
         let page_bytes = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
             .map_err(|_| "failed to query OS page size")?;
         if !page_bytes.is_power_of_two() || page_bytes < STACK_ALIGNMENT {

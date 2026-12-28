@@ -8,6 +8,9 @@ unsafe extern "C" fn return_list(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid `ScalarContext` and 1-element `arguments` array for `"Get"`;
+    // `root` and `next` are disjoint so `ShadowFrame.slots` never aliases `heap_call`'s output ptr,
+    // and `roots` is restored before `frame` leaves scope.
     unsafe {
         let Some(heap_call) = (*context).heap_call else {
             return STATUS_INVALID_CONTROL;
@@ -19,22 +22,25 @@ unsafe extern "C" fn return_list(
             return status;
         }
         for value in 0..count {
+            let root = encoded;
             let frame = wings_abi::ShadowFrame {
                 previous: (*context).roots,
-                slots: &encoded,
+                slots: &root,
                 count: 1,
             };
             (*context).roots = &frame;
+            let mut next = encoded;
             let status = heap_call(
                 context,
                 wings_abi::HEAP_PREPEND_INT,
                 value as u64,
-                &mut encoded,
+                &mut next,
             );
             (*context).roots = frame.previous;
             if status != STATUS_OK {
                 return status;
             }
+            encoded = next;
         }
         (*context).output = ScalarOutput {
             state: 77,
@@ -63,13 +69,14 @@ fn fixture(
         .unwrap();
     let mut module = module();
     let data = Arc::get_mut(&mut module.inner).unwrap();
+    data.manifest.schemas.lists = vec![ValueType::StringRef, ValueType::Int];
     data.manifest.handlers = vec![Handler {
         public: true,
         source_line: None,
         name: "Get".into(),
         kind: wings_abi::HandlerKind::Request,
         parameters: vec![("count".into(), ValueType::Int)],
-        reply: Some(ValueType::ListRef),
+        reply: Some(ValueType::ListRef(1)),
         source_parameters: None,
         context: Vec::new(),
         completion: None,

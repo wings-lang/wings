@@ -20,8 +20,7 @@ pub(super) fn value_type_key(ty: ValueType) -> String {
         ValueType::Float => "float".into(),
         ValueType::Bool => "bool".into(),
         ValueType::Unit => "unit".into(),
-        ValueType::ListRef => "list".into(),
-        ValueType::TypedListRef(idx) => format!("tlist{idx}"),
+        ValueType::ListRef(idx) => format!("list{idx}"),
         ValueType::BytesRef => "bytes".into(),
         ValueType::StringRef => "str".into(),
         ValueType::Pid => "pid".into(),
@@ -35,52 +34,50 @@ pub(super) fn value_type_key(ty: ValueType) -> String {
 pub(super) fn ensure_map_schema(
     key: ValueType,
     value: ValueType,
-    map_schemas: &mut Vec<wings_abi::MapSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
 ) -> Result<ValueType, String> {
     let schema = wings_abi::MapSchema { key, value };
-    if let Some(pos) = map_schemas.iter().position(|&existing| existing == schema) {
+    if let Some(pos) = schemas.maps.iter().position(|&existing| existing == schema) {
         return Ok(ValueType::MapRef(pos as u16));
     }
-    if map_schemas.len() >= wings_abi::MAX_MAP_SCHEMAS {
+    if schemas.maps.len() >= wings_abi::MAX_MAP_SCHEMAS {
         return Err(format!(
             "map schema count exceeds {}",
             wings_abi::MAX_MAP_SCHEMAS
         ));
     }
-    let idx = u16::try_from(map_schemas.len()).map_err(|_| "map schema index overflow")?;
-    map_schemas.push(schema);
+    let idx = u16::try_from(schemas.maps.len()).map_err(|_| "map schema index overflow")?;
+    schemas.maps.push(schema);
     Ok(ValueType::MapRef(idx))
 }
 
 pub(super) fn ensure_list_schema(
     elem: ValueType,
-    list_schemas: &mut Vec<ValueType>,
+    schemas: &mut wings_abi::TypeSchemas,
 ) -> Result<ValueType, String> {
-    if elem == ValueType::Int {
-        return Ok(ValueType::ListRef);
+    if let Some(pos) = schemas.lists.iter().position(|&ty| ty == elem) {
+        return Ok(ValueType::ListRef(pos as u16));
     }
-    if let Some(pos) = list_schemas.iter().position(|&ty| ty == elem) {
-        return Ok(ValueType::TypedListRef(pos as u16));
-    }
-    if list_schemas.len() >= wings_abi::MAX_LIST_SCHEMAS {
+    if schemas.lists.len() >= wings_abi::MAX_LIST_SCHEMAS {
         return Err(format!(
             "list schema count exceeds {}",
             wings_abi::MAX_LIST_SCHEMAS
         ));
     }
-    let idx = u16::try_from(list_schemas.len()).map_err(|_| "list schema index overflow")?;
-    list_schemas.push(elem);
-    Ok(ValueType::TypedListRef(idx))
+    let idx = u16::try_from(schemas.lists.len()).map_err(|_| "list schema index overflow")?;
+    schemas.lists.push(elem);
+    Ok(ValueType::ListRef(idx))
 }
 
 pub(super) fn ensure_service_pid_record(
-    records: &mut Vec<wings_abi::RecordSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
 ) -> Result<u16, String> {
-    if let Some(pos) = records.iter().position(|r| r.name == "$ServicePid") {
+    if let Some(pos) = schemas.records.iter().position(|r| r.name == "$ServicePid") {
         return Ok(pos as u16);
     }
-    let schema = u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
-    records.push(wings_abi::RecordSchema {
+    let schema =
+        u16::try_from(schemas.records.len()).map_err(|_| "record schema index overflow")?;
+    schemas.records.push(wings_abi::RecordSchema {
         name: "$ServicePid".into(),
         fields: vec![
             ("$pid".to_owned(), ValueType::Pid),
@@ -91,13 +88,14 @@ pub(super) fn ensure_service_pid_record(
 }
 
 pub(super) fn ensure_exit_reason_record(
-    records: &mut Vec<wings_abi::RecordSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
 ) -> Result<u16, String> {
-    if let Some(pos) = records.iter().position(|r| r.name == "ExitReason") {
+    if let Some(pos) = schemas.records.iter().position(|r| r.name == "ExitReason") {
         return Ok(pos as u16);
     }
-    let schema = u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
-    records.push(wings_abi::RecordSchema {
+    let schema =
+        u16::try_from(schemas.records.len()).map_err(|_| "record schema index overflow")?;
+    schemas.records.push(wings_abi::RecordSchema {
         name: "ExitReason".into(),
         fields: vec![
             ("$tag".to_owned(), ValueType::Int),
@@ -109,15 +107,16 @@ pub(super) fn ensure_exit_reason_record(
 
 pub(super) fn ensure_reply_record(
     inner: ValueType,
-    records: &mut Vec<wings_abi::RecordSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
 ) -> Result<u16, String> {
-    let exit_schema = ensure_exit_reason_record(records)?;
+    let exit_schema = ensure_exit_reason_record(schemas)?;
     let name = format!("$Reply${}", value_type_key(inner));
-    if let Some(pos) = records.iter().position(|r| r.name == name) {
+    if let Some(pos) = schemas.records.iter().position(|r| r.name == name) {
         return Ok(pos as u16);
     }
-    let schema = u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
-    records.push(wings_abi::RecordSchema {
+    let schema =
+        u16::try_from(schemas.records.len()).map_err(|_| "record schema index overflow")?;
+    schemas.records.push(wings_abi::RecordSchema {
         name,
         fields: vec![
             ("$tag".to_owned(), ValueType::Int),
@@ -130,14 +129,15 @@ pub(super) fn ensure_reply_record(
 
 pub(super) fn ensure_submit_record(
     inner: ValueType,
-    records: &mut Vec<wings_abi::RecordSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
 ) -> Result<u16, String> {
     let name = format!("$Submit${}", value_type_key(inner));
-    if let Some(pos) = records.iter().position(|r| r.name == name) {
+    if let Some(pos) = schemas.records.iter().position(|r| r.name == name) {
         return Ok(pos as u16);
     }
-    let schema = u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
-    records.push(wings_abi::RecordSchema {
+    let schema =
+        u16::try_from(schemas.records.len()).map_err(|_| "record schema index overflow")?;
+    schemas.records.push(wings_abi::RecordSchema {
         name,
         fields: vec![
             ("$tag".to_owned(), ValueType::Int),
@@ -158,7 +158,7 @@ pub(super) fn abi_handler_kind(kind: wings_sema::HandlerKind) -> wings_abi::Hand
 
 pub(super) fn ensure_opt_record(
     inner: ValueType,
-    records: &mut Vec<wings_abi::RecordSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<ValueType, String> {
     if inner == ValueType::Pid || inner == ValueType::RequestId {
@@ -167,8 +167,9 @@ pub(super) fn ensure_opt_record(
     if let Some(&(_, schema)) = opt_schemas.iter().find(|(t, _)| *t == inner) {
         return Ok(ValueType::RecordRef(schema));
     }
-    let schema = u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
-    records.push(wings_abi::RecordSchema {
+    let schema =
+        u16::try_from(schemas.records.len()).map_err(|_| "record schema index overflow")?;
+    schemas.records.push(wings_abi::RecordSchema {
         name: format!("$Opt${}", value_type_key(inner)),
         fields: vec![
             ("$present".to_owned(), ValueType::Bool),
@@ -180,9 +181,7 @@ pub(super) fn ensure_opt_record(
 }
 
 pub(super) type CollectedActorTypes = (
-    Vec<wings_abi::RecordSchema>,
-    Vec<ValueType>,
-    Vec<wings_abi::MapSchema>,
+    wings_abi::TypeSchemas,
     HashMap<String, EnumLayout>,
     Vec<(ValueType, u16)>,
 );
@@ -198,9 +197,7 @@ pub(super) fn collect_type_tables(
     enum_decls: &[wings_sema::EnumSchema],
     type_order: &[wings_sema::TypeDeclKind],
 ) -> Result<CollectedActorTypes, String> {
-    let mut records = Vec::new();
-    let mut list_schemas = Vec::new();
-    let mut map_schemas = Vec::new();
+    let mut schemas = wings_abi::TypeSchemas::default();
     let mut enums = HashMap::new();
     let mut opt_schemas = Vec::new();
     for kind in type_order {
@@ -213,17 +210,11 @@ pub(super) fn collect_type_tables(
                     .map(|(name, ty)| {
                         Ok((
                             name.clone(),
-                            sema_type_to_value_type_mut(
-                                ty,
-                                &mut records,
-                                &mut list_schemas,
-                                &mut map_schemas,
-                                &mut opt_schemas,
-                            )?,
+                            sema_type_to_value_type_mut(ty, &mut schemas, &mut opt_schemas)?,
                         ))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                records.push(wings_abi::RecordSchema {
+                schemas.records.push(wings_abi::RecordSchema {
                     name: decl.name.clone(),
                     fields,
                 });
@@ -246,13 +237,7 @@ pub(super) fn collect_type_tables(
                     };
                     let mut mapped_fields = Vec::with_capacity(source_fields.len());
                     for (opt_name, ty) in source_fields {
-                        let vty = sema_type_to_value_type_mut(
-                            ty,
-                            &mut records,
-                            &mut list_schemas,
-                            &mut map_schemas,
-                            &mut opt_schemas,
-                        )?;
+                        let vty = sema_type_to_value_type_mut(ty, &mut schemas, &mut opt_schemas)?;
                         let slot = if let Some(pos) = payload_slots
                             .iter()
                             .enumerate()
@@ -275,9 +260,9 @@ pub(super) fn collect_type_tables(
                         fields: mapped_fields,
                     });
                 }
-                let schema =
-                    u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
-                records.push(wings_abi::RecordSchema {
+                let schema = u16::try_from(schemas.records.len())
+                    .map_err(|_| "record schema index overflow")?;
+                schemas.records.push(wings_abi::RecordSchema {
                     name: decl.name.clone(),
                     fields: record_fields,
                 });
@@ -292,12 +277,12 @@ pub(super) fn collect_type_tables(
             }
         }
     }
-    Ok((records, list_schemas, map_schemas, enums, opt_schemas))
+    Ok((schemas, enums, opt_schemas))
 }
 
 pub(super) fn tuple_schema(
     types: &[ValueType],
-    records: &mut Vec<wings_abi::RecordSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
 ) -> Result<u16, String> {
     let name = format!(
         "$Tuple${}",
@@ -308,24 +293,28 @@ pub(super) fn tuple_schema(
             .collect::<Vec<_>>()
             .join("$")
     );
-    if let Some(index) = records.iter().position(|record| record.name == name) {
+    if let Some(index) = schemas
+        .records
+        .iter()
+        .position(|record| record.name == name)
+    {
         return Ok(index as u16);
     }
-    let schema = u16::try_from(records.len()).map_err(|_| "too many tuple schemas")?;
+    let schema = u16::try_from(schemas.records.len()).map_err(|_| "too many tuple schemas")?;
     let fields = types
         .iter()
         .enumerate()
         .map(|(index, ty)| (format!("${}_{index}", types.len()), *ty))
         .collect();
-    records.push(wings_abi::RecordSchema { name, fields });
+    schemas
+        .records
+        .push(wings_abi::RecordSchema { name, fields });
     Ok(schema)
 }
 
 pub(super) fn sema_type_to_value_type_mut(
     ty: &Type,
-    records: &mut Vec<wings_abi::RecordSchema>,
-    list_schemas: &mut Vec<ValueType>,
-    map_schemas: &mut Vec<wings_abi::MapSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<ValueType, String> {
     match ty {
@@ -338,71 +327,51 @@ pub(super) fn sema_type_to_value_type_mut(
         Type::Tuple(items) => {
             let types = items
                 .iter()
-                .map(|item| {
-                    sema_type_to_value_type_mut(
-                        item,
-                        records,
-                        list_schemas,
-                        map_schemas,
-                        opt_schemas,
-                    )
-                })
+                .map(|item| sema_type_to_value_type_mut(item, schemas, opt_schemas))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(ValueType::RecordRef(tuple_schema(&types, records)?))
+            Ok(ValueType::RecordRef(tuple_schema(&types, schemas)?))
         }
-        Type::EmptyList => Ok(ValueType::ListRef),
-        Type::EmptyMap => ensure_map_schema(ValueType::Int, ValueType::Int, map_schemas),
+        Type::EmptyList => ensure_list_schema(ValueType::Int, schemas),
+        Type::EmptyMap => ensure_map_schema(ValueType::Int, ValueType::Int, schemas),
         Type::Map(k, v) => {
-            let k_vty =
-                sema_type_to_value_type_mut(k, records, list_schemas, map_schemas, opt_schemas)?;
-            let v_vty =
-                sema_type_to_value_type_mut(v, records, list_schemas, map_schemas, opt_schemas)?;
-            ensure_map_schema(k_vty, v_vty, map_schemas)
+            let k_vty = sema_type_to_value_type_mut(k, schemas, opt_schemas)?;
+            let v_vty = sema_type_to_value_type_mut(v, schemas, opt_schemas)?;
+            ensure_map_schema(k_vty, v_vty, schemas)
         }
         Type::List(inner) => {
-            if matches!(inner.as_ref(), Type::Int | Type::Unknown) {
-                Ok(ValueType::ListRef)
+            let elem_vty = if matches!(inner.as_ref(), Type::Unknown) {
+                ValueType::Int
             } else {
-                let elem_vty = sema_type_to_value_type_mut(
-                    inner,
-                    records,
-                    list_schemas,
-                    map_schemas,
-                    opt_schemas,
-                )?;
-                ensure_list_schema(elem_vty, list_schemas)
-            }
+                sema_type_to_value_type_mut(inner, schemas, opt_schemas)?
+            };
+            ensure_list_schema(elem_vty, schemas)
         }
         Type::Bytes => Ok(ValueType::BytesRef),
         Type::String | Type::Opaque(_, wings_sema::OpaqueRepr::String) => Ok(ValueType::StringRef),
         Type::Json => Ok(ValueType::JsonRef),
         Type::Pid | Type::ActorPid(_) | Type::Null => Ok(ValueType::Pid),
-        Type::ServicePid(_) => Ok(ValueType::RecordRef(ensure_service_pid_record(records)?)),
+        Type::ServicePid(_) => Ok(ValueType::RecordRef(ensure_service_pid_record(schemas)?)),
         Type::RequestId | Type::Timer | Type::Monitor | Type::ReplyTo(_) => {
             Ok(ValueType::RequestId)
         }
         Type::Function { parameters, result } => {
             let parameters = parameters
                 .iter()
-                .map(|(_, ty)| {
-                    sema_type_to_value_type_mut(ty, records, list_schemas, map_schemas, opt_schemas)
-                })
+                .map(|(_, ty)| sema_type_to_value_type_mut(ty, schemas, opt_schemas))
                 .collect::<Result<Vec<_>, _>>()?;
-            let result = sema_type_to_value_type_mut(
-                result,
-                records,
-                list_schemas,
-                map_schemas,
-                opt_schemas,
-            )?;
+            let result = sema_type_to_value_type_mut(result, schemas, opt_schemas)?;
             let key = crate::lower::actors::dispatch::signature_key(&parameters, result);
             let name = format!("$Closure${key}");
-            let index = if let Some(index) = records.iter().position(|record| record.name == name) {
+            let index = if let Some(index) = schemas
+                .records
+                .iter()
+                .position(|record| record.name == name)
+            {
                 index
             } else {
-                let index =
-                    u16::try_from(records.len()).map_err(|_| "record schema index overflow")?;
-                records.push(wings_abi::RecordSchema {
+                let index = u16::try_from(schemas.records.len())
+                    .map_err(|_| "record schema index overflow")?;
+                schemas.records.push(wings_abi::RecordSchema {
                     name,
                     fields: vec![("$tag".to_owned(), ValueType::Int)],
                 });
@@ -410,29 +379,17 @@ pub(super) fn sema_type_to_value_type_mut(
             };
             Ok(ValueType::RecordRef(index as u16))
         }
-        Type::ExitReason => Ok(ValueType::RecordRef(ensure_exit_reason_record(records)?)),
+        Type::ExitReason => Ok(ValueType::RecordRef(ensure_exit_reason_record(schemas)?)),
         Type::Reply(inner) => {
-            let inner_vty = sema_type_to_value_type_mut(
-                inner,
-                records,
-                list_schemas,
-                map_schemas,
-                opt_schemas,
-            )?;
+            let inner_vty = sema_type_to_value_type_mut(inner, schemas, opt_schemas)?;
             Ok(ValueType::RecordRef(ensure_reply_record(
-                inner_vty, records,
+                inner_vty, schemas,
             )?))
         }
         Type::Submit(inner) => {
-            let inner_vty = sema_type_to_value_type_mut(
-                inner,
-                records,
-                list_schemas,
-                map_schemas,
-                opt_schemas,
-            )?;
+            let inner_vty = sema_type_to_value_type_mut(inner, schemas, opt_schemas)?;
             Ok(ValueType::RecordRef(ensure_submit_record(
-                inner_vty, records,
+                inner_vty, schemas,
             )?))
         }
         Type::Optional(inner) => {
@@ -444,17 +401,12 @@ pub(super) fn sema_type_to_value_type_mut(
             ) {
                 Ok(ValueType::RequestId)
             } else {
-                let inner_vty = sema_type_to_value_type_mut(
-                    inner,
-                    records,
-                    list_schemas,
-                    map_schemas,
-                    opt_schemas,
-                )?;
-                ensure_opt_record(inner_vty, records, opt_schemas)
+                let inner_vty = sema_type_to_value_type_mut(inner, schemas, opt_schemas)?;
+                ensure_opt_record(inner_vty, schemas, opt_schemas)
             }
         }
-        Type::Struct(name) | Type::Enum(name) => records
+        Type::Struct(name) | Type::Enum(name) => schemas
+            .records
             .iter()
             .position(|r| &r.name == name)
             .map(|idx| ValueType::RecordRef(idx as u16))

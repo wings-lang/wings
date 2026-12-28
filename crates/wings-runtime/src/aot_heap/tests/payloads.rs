@@ -46,6 +46,7 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
     s_ctx.roots = &s_frame;
     s_ctx.slow_path = Some(collect_on_resume);
 
+    // SAFETY: `s_ctx` is bound to `sender`; `text1` bytes stay live for the call and `s_frame` is valid.
     let (_, s1) = unsafe {
         bytes(
             &mut s_ctx,
@@ -54,7 +55,10 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
         )
     };
     s_roots[0] = s1;
+    s_frame.slots = s_roots.as_ptr();
     s_frame.count = 1;
+    s_ctx.roots = &s_frame;
+    // SAFETY: `s_ctx` is bound to `sender`; `small` bytes stay live and `s_frame` is freshly rebound.
     let (_, sm) = unsafe {
         bytes(
             &mut s_ctx,
@@ -63,7 +67,10 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
         )
     };
     s_roots[1] = sm;
+    s_frame.slots = s_roots.as_ptr();
     s_frame.count = 2;
+    s_ctx.roots = &s_frame;
+    // SAFETY: `s_ctx` is bound to `sender` with freshly rebound `s_frame` roots.
     let (_, b1) = unsafe {
         bytes(
             &mut s_ctx,
@@ -72,7 +79,10 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
         )
     };
     s_roots[2] = b1;
+    s_frame.slots = s_roots.as_ptr();
     s_frame.count = 3;
+    s_ctx.roots = &s_frame;
+    // SAFETY: `s_ctx` is bound to `sender`; `text2` bytes stay live and `s_frame` is freshly rebound.
     let (_, s2) = unsafe {
         bytes(
             &mut s_ctx,
@@ -81,10 +91,13 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
         )
     };
     s_roots[3] = s2;
+    s_frame.slots = s_roots.as_ptr();
     s_frame.count = 4;
+    s_ctx.roots = &s_frame;
 
     // 1. Multi-argument actor message export + import shares all 3 >=1KB buffers zero-copy.
     let mut msg_args = [s1 as i64, sm as i64, b1 as i64, s2 as i64];
+    // SAFETY: `s_ctx` is bound to `sender` with valid `s_frame`; `msg_args` holds 4 rooted handles.
     let msg_payload = unsafe { export_buffers(&mut s_ctx, &mut msg_args, 0b0100, 0b1011) }.unwrap();
     assert_eq!(msg_payload.shared_mask, 0b1101);
     assert_eq!(msg_payload.validated_utf8_mask, 0b1011);
@@ -105,6 +118,7 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
         .unwrap()
         .as_ptr();
 
+    // SAFETY: `r_ctx` is bound to `receiver` with null roots; `msg_payload` matches `msg_args`.
     unsafe {
         import_arguments(
             &mut r_ctx,
@@ -127,9 +141,11 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
     assert_eq!(receiver.heap.string_view(r_s2).unwrap().1, 500);
 
     // 2. Multi-field RecordReply export + completion import also shares all 3 >=1KB buffers zero-copy.
+    rebind_heap(&mut s_ctx, &mut sender);
     let rec_args = [0u64, s1, sm, b1, s2];
     let mut rec_handle = 0u64;
     assert_eq!(
+        // SAFETY: `s_ctx` is freshly bound to `sender`; `rec_args` matches `Bundle` schema and `rec_handle` is writable.
         unsafe {
             heap_call(
                 &mut s_ctx,
@@ -144,8 +160,19 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
     s_frame.count = 5;
     s_frame.slots = s_roots.as_ptr();
     s_ctx.roots = &s_frame;
+    let type_schemas = std::sync::Arc::new(wings_abi::TypeSchemas {
+        records: schemas.to_vec(),
+        lists: Vec::new(),
+        maps: Vec::new(),
+    });
+    // SAFETY: `s_ctx` is bound to `sender` with `rec_handle` rooted in `s_frame`.
     let rec_reply = unsafe {
-        export_record_reply(&mut s_ctx, rec_handle as i64, 0, Arc::from(schemas.clone()))
+        export_record_reply(
+            &mut s_ctx,
+            rec_handle as i64,
+            0,
+            std::sync::Arc::clone(&type_schemas),
+        )
     }
     .unwrap();
     assert_eq!(rec_reply.shared_mask(), 0b1101);
@@ -161,10 +188,12 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
     );
 
     let mut completion =
-        crate::RecordReply::completion(Some(&rec_reply), 0, &schemas, 77, 0).unwrap();
+        crate::RecordReply::completion(Some(&rec_reply), 0, (*type_schemas).as_ref(), 77, 0)
+            .unwrap();
     receiver.clear_incoming();
     let mut r_ctx = context(&mut receiver, &flag);
     r_ctx.slow_path = Some(resume_one_step);
+    // SAFETY: `r_ctx` is freshly bound to `receiver`; `completion` arguments and payloads are aligned.
     unsafe {
         import_arguments(
             &mut r_ctx,
@@ -199,6 +228,7 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
 
     // 3. Single-value StringReply completion also shares Arc<[u8]> zero-copy with cached char_len.
     let mut single_arg = [s1 as i64];
+    // SAFETY: `s_ctx` is still bound to `sender` with `s1` rooted in `s_frame`.
     let single_payload = unsafe { export_buffers(&mut s_ctx, &mut single_arg, 0, 1) }.unwrap();
     let str_reply = crate::StringReply::from_validated_payload(&s_acc, single_payload).unwrap();
     let single_comp = BytePayload::string_completion(Some(str_reply));
@@ -206,6 +236,7 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
     receiver.clear_incoming();
     let mut r_ctx = context(&mut receiver, &flag);
     r_ctx.slow_path = Some(resume_one_step);
+    // SAFETY: `r_ctx` is freshly bound to `receiver`; `single_comp` matches `comp_args[2]`.
     unsafe {
         import_arguments(
             &mut r_ctx,

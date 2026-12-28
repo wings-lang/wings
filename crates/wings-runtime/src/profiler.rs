@@ -137,6 +137,7 @@ mod platform {
 
     #[inline]
     pub(super) fn begin(kind: SpanKind) {
+        // SAFETY: `kdebug_signpost_start` accepts integer codes/args with no pointer arguments.
         unsafe {
             let _ = kdebug_signpost_start(SIGNPOST_BASE + kind as u32, 0, 0, 0, 0);
         }
@@ -144,6 +145,7 @@ mod platform {
 
     #[inline]
     pub(super) fn end(kind: SpanKind) {
+        // SAFETY: `kdebug_signpost_end` accepts integer codes/args with no pointer arguments.
         unsafe {
             let _ = kdebug_signpost_end(SIGNPOST_BASE + kind as u32, 0, 0, 0, 0);
         }
@@ -163,6 +165,7 @@ mod platform {
                 c"/sys/kernel/tracing/trace_marker",
                 c"/sys/kernel/debug/tracing/trace_marker",
             ] {
+                // SAFETY: `path` is a static NUL-terminated `CStr`; flags require no mode argument.
                 let fd = unsafe {
                     libc::open(
                         path.as_ptr(),
@@ -178,6 +181,7 @@ mod platform {
     }
 
     fn write_pid(buf: &mut [u8], mut offset: usize) -> usize {
+        // SAFETY: `getpid()` has no pointer arguments or preconditions.
         let mut pid = unsafe { libc::getpid() } as u64;
         let mut digits = [0u8; 20];
         let mut count = 0usize;
@@ -213,6 +217,7 @@ mod platform {
         let end = (len + name.len()).min(buf.len() - 1);
         buf[len..end].copy_from_slice(&name[..end - len]);
         buf[end] = b'\n';
+        // SAFETY: `fd` is the process-lifetime `trace_marker` fd and `end + 1 <= buf.len()`.
         let _ = unsafe { libc::write(fd, buf.as_ptr().cast(), end + 1) };
     }
 
@@ -226,6 +231,7 @@ mod platform {
         buf[1] = b'|';
         let len = write_pid(&mut buf, 2);
         buf[len] = b'\n';
+        // SAFETY: `fd` is the process-lifetime `trace_marker` fd and `len + 1 <= buf.len()`.
         let _ = unsafe { libc::write(fd, buf.as_ptr().cast(), len + 1) };
     }
 }

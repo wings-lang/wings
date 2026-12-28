@@ -32,13 +32,13 @@ impl Lowerer<'_> {
             ValueType::MapRef(_) => {
                 let (_, value) = self.resolve_map_span(span)?;
                 let optional =
-                    schema::ensure_opt_record(value, &mut self.records, &mut self.opt_schemas)?;
+                    schema::ensure_opt_record(value, &mut self.schemas, &mut self.opt_schemas)?;
                 self.lower_map_get(receiver, key, span, optional)
             }
             ValueType::JsonRef => {
                 let optional = schema::ensure_opt_record(
                     ValueType::JsonRef,
-                    &mut self.records,
+                    &mut self.schemas,
                     &mut self.opt_schemas,
                 )?;
                 let ValueType::RecordRef(schema) = optional else {
@@ -59,9 +59,13 @@ impl Lowerer<'_> {
                 };
                 self.push(optional, operation)
             }
-            ValueType::ListRef => self.list_at(receiver, key, ValueType::Int),
-            ValueType::TypedListRef(schema) => {
-                self.list_at(receiver, key, self.list_schemas[usize::from(schema)])
+            ValueType::ListRef(schema) => {
+                let elem = self
+                    .schemas
+                    .as_ref()
+                    .list_element(schema)
+                    .ok_or_else(|| "invalid list schema index".to_string())?;
+                self.list_at(receiver, key, elem)
             }
             _ => Err("invalid subscript receiver".into()),
         }
@@ -76,7 +80,7 @@ impl Lowerer<'_> {
         let optional = if self.opt_inner_type(element).is_some() {
             element
         } else {
-            schema::ensure_opt_record(element, &mut self.records, &mut self.opt_schemas)?
+            schema::ensure_opt_record(element, &mut self.schemas, &mut self.opt_schemas)?
         };
         let position = self.fresh_temp("position");
         let item = self.fresh_temp("item");
@@ -145,7 +149,11 @@ impl Lowerer<'_> {
         {
             let list = self.expression(receiver)?;
             let index_reg = self.expression(index)?;
-            if self.instructions[list].ty == ValueType::ListRef {
+            if self
+                .schemas
+                .as_ref()
+                .is_int_list(self.instructions[list].ty)
+            {
                 let (found, item) = self.lower_int_list_index_probe(list, index_reg)?;
                 return Ok(DirectListIndex::Int { found, item });
             }
@@ -171,10 +179,11 @@ impl Lowerer<'_> {
         // A negative index walks an empty list, so the single miss branch
         // serves both negative and out-of-range misses without duplicating
         // fallback code.
+        let list_ty = self.instructions[list].ty;
         let cursor = self.lower_branch_with(
             negative,
             &[],
-            |this| this.push(ValueType::ListRef, Operation::EmptyInts),
+            |this| this.push(list_ty, Operation::EmptyInts),
             |_| Ok(list),
         )?;
         let absent_item = self.push(ValueType::Int, Operation::Constant(0))?;
@@ -354,7 +363,7 @@ impl Lowerer<'_> {
     ) -> Result<Register, String> {
         let list_reg = self.expression(list)?;
         let out_elem_vty = self.resolve_list_elem_span(span)?;
-        let out_list_ty = schema::ensure_list_schema(out_elem_vty, &mut self.list_schemas)?;
+        let out_list_ty = schema::ensure_list_schema(out_elem_vty, &mut self.schemas)?;
         let rev_key = self.fresh_temp("comp_rev");
         let empty_rev = self.push(out_list_ty, Operation::EmptyInts)?;
         self.bindings.insert(rev_key.clone(), empty_rev);

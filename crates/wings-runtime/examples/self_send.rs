@@ -67,7 +67,9 @@ fn wait_exit(handle: &SchedulerHandle, pid: SchedulerPid) -> wings_runtime::Sche
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     assert!(arguments.len() == 3 && arguments[0] == "--trusted");
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`.
     let module = unsafe { ScalarModule::load_trusted(Path::new(&arguments[1])) }.unwrap();
+    // SAFETY: `arguments[2]` is a trusted Wings roots artifact passed via `--trusted`.
     let roots = unsafe { ScalarModule::load_trusted(Path::new(&arguments[2])) }.unwrap();
     let runtime = ResourceAccount::runtime(limits());
     let tenant = runtime.tenant(limits()).unwrap();

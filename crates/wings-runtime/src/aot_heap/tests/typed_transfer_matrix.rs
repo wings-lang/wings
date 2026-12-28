@@ -4,7 +4,7 @@ use super::*;
 use crate::message_values::{TypedBuffer, TypedValue};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
-use wings_abi::{MAX_LIST_DEPTH, RecordSchema, ValueType};
+use wings_abi::{MAX_LIST_DEPTH, RecordSchema, SchemaSet, ValueType};
 
 fn shared_fixture_with(
     records: &[RecordSchema],
@@ -18,7 +18,9 @@ fn shared_fixture_with(
     let runtime = ResourceAccount::runtime(limits);
     let tenant = runtime.tenant(limits).unwrap();
     let account = tenant.process(limits).unwrap();
-    let shared = crate::aot_heap::SharedAotLayouts::build(records, list_schemas).unwrap();
+    let shared =
+        crate::aot_heap::SharedAotLayouts::build(SchemaSet::new(records, list_schemas, &[]))
+            .unwrap();
     (
         runtime,
         AotHeap::new_with_shared_layouts(&account, capacity, &shared).unwrap(),
@@ -54,6 +56,7 @@ fn typed_scalar_import_matrix_accepts_and_rejects_each_variant() {
     ];
     for (ty, value, expected) in accepted {
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
             unsafe { typed_transfer::import_typed_value(&mut context, &value, ty, 0) },
             Ok(expected),
             "{ty:?} {value:?}"
@@ -72,6 +75,7 @@ fn typed_scalar_import_matrix_accepts_and_rejects_each_variant() {
     ];
     for (ty, value) in rejected {
         assert_eq!(
+            // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
             unsafe { typed_transfer::import_typed_value(&mut context, &value, ty, 0) },
             Err(STATUS_INVALID_CONTROL),
             "{ty:?} {value:?}"
@@ -79,6 +83,7 @@ fn typed_scalar_import_matrix_accepts_and_rejects_each_variant() {
     }
 
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` with live `flag`; depth overflow fails cleanly.
         unsafe {
             typed_transfer::import_typed_value(
                 &mut context,
@@ -102,24 +107,28 @@ fn typed_buffer_imports_cover_owned_shared_and_mismatched_forms() {
     context.slice_remaining = 4096;
 
     let owned_bytes = TypedValue::Buffer(TypedBuffer::Bytes(vec![1, 2, 3]));
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let encoded = unsafe {
         typed_transfer::import_typed_value(&mut context, &owned_bytes, ValueType::BytesRef, 0)
     }
     .unwrap();
     assert!(encoded > 0);
     let owned_string = TypedValue::Buffer(TypedBuffer::String("hi".into()));
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let encoded = unsafe {
         typed_transfer::import_typed_value(&mut context, &owned_string, ValueType::StringRef, 0)
     }
     .unwrap();
     assert!(encoded > 0);
     let shared_bytes = TypedValue::Buffer(TypedBuffer::Shared(Arc::from(&[9u8, 8][..]), None));
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let encoded = unsafe {
         typed_transfer::import_typed_value(&mut context, &shared_bytes, ValueType::BytesRef, 0)
     }
     .unwrap();
     assert!(encoded > 0);
     let shared_string = TypedValue::Buffer(TypedBuffer::Shared(Arc::from(&b"ab"[..]), Some(2)));
+    // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let encoded = unsafe {
         typed_transfer::import_typed_value(&mut context, &shared_string, ValueType::StringRef, 0)
     }
@@ -134,6 +143,7 @@ fn typed_buffer_imports_cover_owned_shared_and_mismatched_forms() {
     ];
     for (ty, value) in mismatched {
         assert_eq!(
+            // SAFETY: `context` is bound to `heap`; mismatched buffer tags fail validation.
             unsafe { typed_transfer::import_typed_value(&mut context, &value, ty, 0) },
             Err(STATUS_INVALID_CONTROL)
         );
@@ -150,8 +160,8 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         fields: vec![("value".into(), ValueType::Int)],
     }];
     let list_schemas = [
-        ValueType::Int,
         ValueType::StringRef,
+        ValueType::Int,
         ValueType::RecordRef(0),
     ];
     let (runtime, mut heap) = shared_fixture(&records, &list_schemas);
@@ -161,8 +171,10 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
 
     let round_trip =
         |context: &mut ScalarContext, value: &TypedValue, ty: ValueType| -> TypedValue {
+            // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
             let encoded =
                 unsafe { typed_transfer::import_typed_value(context, value, ty, 0) }.unwrap();
+            // SAFETY: `context` is bound to `heap` and `encoded` is a freshly imported list root.
             unsafe { export_typed_list_root(context, encoded, STATUS_INVALID_ROOT) }.unwrap()
         };
 
@@ -170,7 +182,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::IntList(vec![1, 2, 3]),
-            ValueType::ListRef
+            ValueType::ListRef(1)
         ),
         TypedValue::IntList(vec![1, 2, 3])
     );
@@ -178,7 +190,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::IntList(vec![-7]),
-            ValueType::TypedListRef(0)
+            ValueType::ListRef(1)
         ),
         TypedValue::IntList(vec![-7])
     );
@@ -186,7 +198,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::IntList(vec![]),
-            ValueType::TypedListRef(1)
+            ValueType::ListRef(0)
         ),
         TypedValue::IntList(vec![])
     );
@@ -194,7 +206,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::List(vec![TypedValue::Int(4), TypedValue::Int(5)]),
-            ValueType::ListRef
+            ValueType::ListRef(1)
         ),
         TypedValue::IntList(vec![4, 5])
     );
@@ -202,7 +214,7 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::List(vec![TypedValue::Buffer(TypedBuffer::String("x".into()))]),
-            ValueType::TypedListRef(1)
+            ValueType::ListRef(0)
         ),
         TypedValue::List(vec![TypedValue::Buffer(TypedBuffer::String("x".into()))])
     );
@@ -210,28 +222,30 @@ fn typed_list_import_export_round_trips_scalar_and_reference_elements() {
         round_trip(
             &mut context,
             &TypedValue::List(vec![TypedValue::Record(vec![TypedValue::Int(8)])]),
-            ValueType::TypedListRef(2)
+            ValueType::ListRef(2)
         ),
         TypedValue::List(vec![TypedValue::Record(vec![TypedValue::Int(8)])])
     );
 
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; mismatched element schema fails validation.
         unsafe {
             typed_transfer::import_typed_value(
                 &mut context,
                 &TypedValue::IntList(vec![1]),
-                ValueType::TypedListRef(1),
+                ValueType::ListRef(0),
                 0,
             )
         },
         Err(STATUS_INVALID_CONTROL)
     );
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; out-of-range schema index fails validation.
         unsafe {
             typed_transfer::import_typed_value(
                 &mut context,
                 &TypedValue::IntList(vec![1]),
-                ValueType::TypedListRef(9),
+                ValueType::ListRef(9),
                 0,
             )
         },
@@ -270,6 +284,7 @@ fn typed_record_import_export_covers_scalar_and_reference_fields() {
         TypedValue::Buffer(TypedBuffer::String("hi".into())),
     ]);
     assert!(
+        // SAFETY: `context` is bound to `heap` with matching `Point` record schema.
         unsafe {
             typed_transfer::import_typed_value(&mut context, &point, ValueType::RecordRef(0), 0)
         }
@@ -278,27 +293,32 @@ fn typed_record_import_export_covers_scalar_and_reference_fields() {
 
     // A typed list whose element is a named record exercises the record export path.
     let list = TypedValue::List(vec![point.clone(), point.clone()]);
+    // SAFETY: `context` is bound to `heap` with matching typed list schema 0.
     let encoded = unsafe {
-        typed_transfer::import_typed_value(&mut context, &list, ValueType::TypedListRef(0), 0)
+        typed_transfer::import_typed_value(&mut context, &list, ValueType::ListRef(0), 0)
     }
     .unwrap();
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` and `encoded` is a live typed list root.
         unsafe { export_typed_list_root(&mut context, encoded, STATUS_INVALID_ROOT) }.unwrap(),
         list
     );
 
     let unit = TypedValue::Record(vec![TypedValue::Unit]);
     let unit_list = TypedValue::List(vec![unit.clone()]);
+    // SAFETY: `context` is bound to `heap` with matching typed list schema 1.
     let encoded = unsafe {
-        typed_transfer::import_typed_value(&mut context, &unit_list, ValueType::TypedListRef(1), 0)
+        typed_transfer::import_typed_value(&mut context, &unit_list, ValueType::ListRef(1), 0)
     }
     .unwrap();
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` and `encoded` is a live typed list root.
         unsafe { export_typed_list_root(&mut context, encoded, STATUS_INVALID_ROOT) }.unwrap(),
         unit_list
     );
 
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; field count mismatch fails validation.
         unsafe {
             typed_transfer::import_typed_value(
                 &mut context,
@@ -310,6 +330,7 @@ fn typed_record_import_export_covers_scalar_and_reference_fields() {
         Err(STATUS_INVALID_CONTROL)
     );
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; out-of-range record schema fails validation.
         unsafe {
             typed_transfer::import_typed_value(
                 &mut context,
@@ -344,6 +365,7 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
     };
     let mut arguments = [0i64; 2];
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; `arguments` has slot 1 matching `shared.arg_index`.
         unsafe {
             crate::aot_heap::import_single_shared_int_list(&mut context, &mut arguments, &shared)
         },
@@ -351,11 +373,13 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
     );
     assert_ne!(arguments[1], 0);
     assert_eq!(
+        // SAFETY: `context` is bound to `heap` and `arguments[1]` holds a live shared int list.
         unsafe { export_typed_list_root(&mut context, arguments[1], STATUS_INVALID_ROOT) }.unwrap(),
         TypedValue::IntList(vec![4, 5, 6])
     );
     let mut short = [0i64; 1];
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; out-of-range `arg_index` fails validation.
         unsafe {
             crate::aot_heap::import_single_shared_int_list(&mut context, &mut short, &shared)
         },
@@ -372,6 +396,7 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
     };
     let mut arguments = [0i64; 1];
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; `arguments` has slot 0 matching `payload.mask`.
         unsafe {
             crate::aot_heap::import_single_shared_bytes(&mut context, &mut arguments, &payload)
         },
@@ -389,7 +414,9 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
         _charge: None,
     };
     let mut arguments = [0i64; 1];
+    rebind_heap(&mut context, &mut heap);
     assert_eq!(
+        // SAFETY: `context` is freshly bound to `heap`; `string_payload` matches `arguments[0]`.
         unsafe {
             crate::aot_heap::import_single_shared_bytes(
                 &mut context,
@@ -411,7 +438,9 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
         _charge: None,
     };
     let mut arguments = [0i64; 1];
+    rebind_heap(&mut context, &mut heap);
     assert_eq!(
+        // SAFETY: `context` is freshly bound to `heap`; `empty_string_payload` matches `arguments[0]`.
         unsafe {
             crate::aot_heap::import_single_shared_bytes(
                 &mut context,
@@ -424,6 +453,7 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
 
     let mut empty_arguments: [i64; 0] = [];
     assert_eq!(
+        // SAFETY: `context` is bound to `heap`; missing argument slot fails validation.
         unsafe {
             crate::aot_heap::import_single_shared_bytes(
                 &mut context,
@@ -464,8 +494,8 @@ fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
     let runtime = ResourceAccount::runtime(limits);
     let tenant = runtime.tenant(limits).unwrap();
     let account = tenant.process(limits).unwrap();
-    let shared =
-        crate::aot_heap::SharedAotLayouts::build_with_maps(&records, &[], &map_schemas).unwrap();
+    let schemas = SchemaSet::new(&records, &[], &map_schemas);
+    let shared = crate::aot_heap::SharedAotLayouts::build(schemas).unwrap();
     let mut heap = AotHeap::new_with_shared_layouts(&account, 64, &shared).unwrap();
     let flag = AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
@@ -487,21 +517,15 @@ fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
     let mut bytes = 0;
     assert!(
         input
-            .validate_against(
-                ValueType::MapRef(0),
-                &records,
-                &[],
-                &map_schemas,
-                0,
-                &mut nodes,
-                &mut bytes
-            )
+            .validate_against(ValueType::MapRef(0), schemas, 0, &mut nodes, &mut bytes)
             .is_ok()
     );
+    // SAFETY: `context` is bound to `heap` with validated `input` matching `MapRef(0)`.
     let encoded = unsafe {
         typed_transfer::import_typed_value(&mut context, &input, ValueType::MapRef(0), 0)
     }
     .unwrap();
+    // SAFETY: `context` is bound to `heap` and `encoded` is a live typed map root.
     let exported = unsafe {
         crate::aot_heap::export_typed_map_root(&mut context, encoded, STATUS_INVALID_ROOT)
     }
@@ -520,10 +544,12 @@ fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
         (TypedValue::Int(1), TypedValue::Int(100)),
         (TypedValue::Int(2), TypedValue::Int(200)),
     ]);
+    // SAFETY: `context` is bound to `heap` with `int_map` matching `MapRef(1)`.
     let enc2 = unsafe {
         typed_transfer::import_typed_value(&mut context, &int_map, ValueType::MapRef(1), 0)
     }
     .unwrap();
+    // SAFETY: `context` is bound to `heap` and `enc2` is a live typed map root.
     let exp2 =
         unsafe { crate::aot_heap::export_typed_map_root(&mut context, enc2, STATUS_INVALID_ROOT) }
             .unwrap();
@@ -542,7 +568,7 @@ fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
 
 #[test]
 fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop() {
-    let list_schemas = [ValueType::ListRef];
+    let list_schemas = [ValueType::Int, ValueType::ListRef(0)];
     let (runtime_s, mut sender) = shared_fixture_with(&[], &list_schemas, 256);
     let (runtime_r, mut receiver) = shared_fixture_with(&[], &list_schemas, 256);
     let flag = AtomicU32::new(0);
@@ -556,13 +582,16 @@ fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop(
         TypedValue::IntList(long_vals.clone()),
         TypedValue::IntList(short_vals.clone()),
     ]);
+    // SAFETY: `s_ctx` is bound to `sender` with valid `flag` and null roots.
     let s_encoded = unsafe {
-        typed_transfer::import_typed_value(&mut s_ctx, &nested_input, ValueType::TypedListRef(0), 0)
+        typed_transfer::import_typed_value(&mut s_ctx, &nested_input, ValueType::ListRef(1), 0)
     }
     .unwrap();
 
+    // SAFETY: `s_ctx` is bound to `sender` and `s_encoded` is a live nested list root.
     let first_export =
         unsafe { export_typed_list_root(&mut s_ctx, s_encoded, STATUS_INVALID_ROOT) }.unwrap();
+    // SAFETY: `s_ctx` is bound to `sender` and `s_encoded` remains live across exports.
     let second_export =
         unsafe { export_typed_list_root(&mut s_ctx, s_encoded, STATUS_INVALID_ROOT) }.unwrap();
 
@@ -587,15 +616,12 @@ fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop(
 
     let mut r_ctx = context(&mut receiver, &flag);
     r_ctx.slice_remaining = 8192;
+    // SAFETY: `r_ctx` is bound to `receiver` with valid `flag` and null roots.
     let r_encoded = unsafe {
-        typed_transfer::import_typed_value(
-            &mut r_ctx,
-            &second_export,
-            ValueType::TypedListRef(0),
-            0,
-        )
+        typed_transfer::import_typed_value(&mut r_ctx, &second_export, ValueType::ListRef(1), 0)
     }
     .unwrap();
+    // SAFETY: `r_ctx` is bound to `receiver` and `r_encoded` is a live nested list root.
     let r_exported =
         unsafe { export_typed_list_root(&mut r_ctx, r_encoded, STATUS_INVALID_ROOT) }.unwrap();
     assert_eq!(r_exported, nested_input);
@@ -606,10 +632,12 @@ fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop(
         start: 48,
         len: 16,
     });
+    // SAFETY: `r_ctx` is bound to `receiver` with valid `flag` and null roots.
     let r_tail = unsafe {
-        typed_transfer::import_typed_value(&mut r_ctx, &small_tail, ValueType::ListRef, 0)
+        typed_transfer::import_typed_value(&mut r_ctx, &small_tail, ValueType::ListRef(0), 0)
     }
     .unwrap();
+    // SAFETY: `r_ctx` is bound to `receiver` and `r_tail` is a live list root.
     let tail_exported =
         unsafe { export_typed_list_root(&mut r_ctx, r_tail, STATUS_INVALID_ROOT) }.unwrap();
     assert!(matches!(tail_exported, TypedValue::IntList(ref v) if v.len() == 16 && v[0] == 48));

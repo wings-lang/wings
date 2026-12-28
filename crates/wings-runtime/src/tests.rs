@@ -17,6 +17,7 @@ pub(crate) mod async_io;
 mod async_io_cancel;
 mod batch7_runtime;
 mod bytes_replies;
+mod cross_actor_schemas;
 mod direct_inline_effect;
 mod list_replies;
 mod map_transfers;
@@ -58,15 +59,19 @@ unsafe extern "C" fn initialize(
     _args: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this initializer invocation.
     unsafe { (*context).output = ScalarOutput { state: 0, reply: 0 } };
     STATUS_OK
 }
 
 // Keep all failure paths non-panicking: unwinding across ScalarEntry is forbidden.
 unsafe fn checkpoint(context: *mut ScalarContext) -> u32 {
+    // SAFETY: Caller passes the runtime's valid, unaliased `ScalarContext` for this invocation.
     let context = unsafe { &mut *context };
     loop {
-        let flags = unsafe { &*context.control }.load(Ordering::SeqCst);
+        // SAFETY: Runtime populates `context.control` with a live `AtomicU32` for this execution.
+        let control = unsafe { &*context.control };
+        let flags = control.load(Ordering::SeqCst);
         if (flags & wings_abi::CONTROL_CANCELLED) != 0 {
             return STATUS_CANCELLED;
         }
@@ -77,6 +82,7 @@ unsafe fn checkpoint(context: *mut ScalarContext) -> u32 {
             let Some(slow_path) = context.slow_path else {
                 return STATUS_INVALID_CONTROL;
             };
+            // SAFETY: Reborrowing `context` as `*mut ScalarContext` yields exclusive access to `slow_path`.
             let status = unsafe { slow_path(context) };
             if status != STATUS_OK {
                 return status;
@@ -98,14 +104,18 @@ unsafe extern "C" fn increment(
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
     for _ in 0..4 {
+        // SAFETY: `context` is the runtime's live `ScalarContext` for this handler invocation.
         let status = unsafe { checkpoint(context) };
         if status != STATUS_OK {
             return status;
         }
     }
-    let Some(next) = state.checked_add(unsafe { *args }) else {
+    // SAFETY: Runtime passes a 1-element `args` array matching `"Bump"`/`"Add"` manifest parameters.
+    let delta = unsafe { *args };
+    let Some(next) = state.checked_add(delta) else {
         return STATUS_OVERFLOW;
     };
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: next,
@@ -123,8 +133,10 @@ unsafe extern "C" fn add(
     args: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Forwards the runtime-provided ABI arguments and `ScalarContext` to `increment`.
     let status = unsafe { increment(state, a0, a1, a2, args, context) };
     if status == STATUS_OK {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe { ((*context).output).reply = 0 };
     }
     status
@@ -138,8 +150,10 @@ unsafe extern "C" fn get(
     _args: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: `context` is the runtime's live `ScalarContext` for this handler invocation.
     let status = unsafe { checkpoint(context) };
     if status == STATUS_OK {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state,
@@ -158,8 +172,10 @@ unsafe extern "C" fn unit(
     _args: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: `context` is the runtime's live `ScalarContext` for this handler invocation.
     let status = unsafe { checkpoint(context) };
     if status == STATUS_OK {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
     }
     status
@@ -174,6 +190,7 @@ unsafe extern "C" fn fail(
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
     // Even candidate output from a failed trusted entry must not be committed.
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: 99,
@@ -191,6 +208,7 @@ unsafe extern "C" fn invalid_output(
     _args: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe { (*context).output = ScalarOutput { state: 2, reply: 2 } };
     STATUS_OK
 }
@@ -203,6 +221,7 @@ pub(crate) unsafe extern "C" fn list_reply(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext`; `encoded` is a writable output slot.
     unsafe {
         let Some(heap_call) = (*context).heap_call else {
             return STATUS_INVALID_CONTROL;
@@ -228,6 +247,7 @@ pub(crate) unsafe extern "C" fn list_completion(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid `ScalarContext` and 3-word reply completion `arguments`.
     unsafe {
         let Some(heap_call) = (*context).heap_call else {
             return STATUS_INVALID_CONTROL;
@@ -258,11 +278,13 @@ pub(crate) unsafe extern "C" fn bytes_reply(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
     let Some(call) = (unsafe { (*context).heap_call }) else {
         return STATUS_INVALID_CONTROL;
     };
     let scratch = [0i64; 3];
     let mut reference = 0;
+    // SAFETY: `context` is valid, `scratch` is a stack `[i64; 3]`, and `reference` is writable.
     let status = unsafe {
         call(
             context,
@@ -272,6 +294,7 @@ pub(crate) unsafe extern "C" fn bytes_reply(
         )
     };
     if status == STATUS_OK {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state,
@@ -290,11 +313,13 @@ pub(crate) unsafe extern "C" fn string_reply(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
     let Some(call) = (unsafe { (*context).heap_call }) else {
         return STATUS_INVALID_CONTROL;
     };
     let scratch = [b"".as_ptr() as usize as i64, 0, 0];
     let mut reference = 0;
+    // SAFETY: `context` is valid, `scratch` holds an empty static UTF-8 slice, and `reference` is writable.
     let status = unsafe {
         call(
             context,
@@ -304,6 +329,7 @@ pub(crate) unsafe extern "C" fn string_reply(
         )
     };
     if status == STATUS_OK {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state,
@@ -322,11 +348,15 @@ pub(crate) unsafe extern "C" fn string_completion(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
     let Some(call) = (unsafe { (*context).heap_call }) else {
         return STATUS_INVALID_CONTROL;
     };
-    let scratch = [unsafe { *arguments.add(2) }, 0, 0];
+    // SAFETY: Reply completion handlers always receive 3 words `(id, status, value)`.
+    let value = unsafe { *arguments.add(2) };
+    let scratch = [value, 0, 0];
     let mut length = 0;
+    // SAFETY: `context` is valid, `scratch` is a stack `[i64; 3]`, and `length` is writable.
     let status = unsafe {
         call(
             context,
@@ -336,6 +366,7 @@ pub(crate) unsafe extern "C" fn string_completion(
         )
     };
     if status == STATUS_OK {
+        // SAFETY: `context` is writable and `arguments[1]` is the completion status word.
         unsafe {
             (*context).output = ScalarOutput {
                 state: *arguments.add(1) * 100 + length as i64,
@@ -384,11 +415,15 @@ pub(crate) unsafe extern "C" fn bytes_completion(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
     let Some(call) = (unsafe { (*context).heap_call }) else {
         return STATUS_INVALID_CONTROL;
     };
-    let scratch = [unsafe { *arguments.add(2) }, 0, 0];
+    // SAFETY: Reply completion handlers always receive 3 words `(id, status, value)`.
+    let value = unsafe { *arguments.add(2) };
+    let scratch = [value, 0, 0];
     let mut length = 0;
+    // SAFETY: `context` is valid, `scratch` is a stack `[i64; 3]`, and `length` is writable.
     let status = unsafe {
         call(
             context,
@@ -398,6 +433,7 @@ pub(crate) unsafe extern "C" fn bytes_completion(
         )
     };
     if status == STATUS_OK {
+        // SAFETY: `context` is writable and `arguments[1]` is the completion status word.
         unsafe {
             (*context).output = ScalarOutput {
                 state: *arguments.add(1) * 100 + length as i64,
@@ -431,9 +467,7 @@ pub(crate) fn module() -> ScalarModule {
         ("Unit", p(ValueType::Unit), None, unit as ScalarEntry),
     ];
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: FORMAT_VERSION,
@@ -472,7 +506,7 @@ pub(crate) fn module() -> ScalarModule {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),

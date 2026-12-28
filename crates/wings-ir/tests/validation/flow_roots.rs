@@ -3,13 +3,14 @@ use super::*;
 #[test]
 fn list_operations_root_graph_handles_and_reject_record_type_confusion() {
     let mut program = valid_program();
+    program.schemas.lists = vec![ValueType::Int];
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
         instruction(ValueType::Int, Operation::State),
-        instruction(ValueType::ListRef, Operation::EmptyInts),
-        instruction(ValueType::ListRef, Operation::PrependInt(0, 1)),
+        instruction(ValueType::ListRef(0), Operation::EmptyInts),
+        instruction(ValueType::ListRef(0), Operation::PrependInt(0, 1)),
         instruction(ValueType::Unit, Operation::Collect),
-        instruction(ValueType::ListRef, Operation::TailInts(2)),
+        instruction(ValueType::ListRef(0), Operation::TailInts(2)),
         instruction(ValueType::Bool, Operation::IsEmptyInts(4)),
         instruction(ValueType::Int, Operation::HeadInt(2)),
     ];
@@ -21,16 +22,22 @@ fn list_operations_root_graph_handles_and_reject_record_type_confusion() {
     assert_eq!(plan.at[3], vec![2]);
     assert_eq!(plan.at[5], vec![2, 4]);
     for (index, replacement) in [
-        (1, instruction(ValueType::ListRef, Operation::Constant(0))),
+        (
+            1,
+            instruction(ValueType::ListRef(0), Operation::Constant(0)),
+        ),
         (
             1,
             instruction(ValueType::RecordRef(0), Operation::EmptyInts),
         ),
         (
             2,
-            instruction(ValueType::ListRef, Operation::PrependInt(1, 0)),
+            instruction(ValueType::ListRef(0), Operation::PrependInt(1, 0)),
         ),
-        (4, instruction(ValueType::ListRef, Operation::TailInts(0))),
+        (
+            4,
+            instruction(ValueType::ListRef(0), Operation::TailInts(0)),
+        ),
         (5, instruction(ValueType::Int, Operation::IsEmptyInts(2))),
         (6, instruction(ValueType::Int, Operation::HeadInt(0))),
     ] {

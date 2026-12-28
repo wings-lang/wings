@@ -28,10 +28,10 @@ pub(super) struct LazyTable<T, const LEN: usize = LAZY_SEGMENT_LEN> {
     charged: AtomicU64,
 }
 
-// Safety: the table owns its segments; shared access hands out `&T` only, so
-// it is `Sync` exactly when `T` is, and `Send` when `T` is `Send`.
+// SAFETY: The table exclusively owns its segments, which are `Send` when `T: Send`.
 unsafe impl<T: Send, const LEN: usize> Send for LazyTable<T, LEN> {}
-unsafe impl<T: Sync, const LEN: usize> Sync for LazyTable<T, LEN> {}
+// SAFETY: `ensure(&self)` publishes `T` from any thread (dropped on owner) and readers share `&T`.
+unsafe impl<T: Send + Sync, const LEN: usize> Sync for LazyTable<T, LEN> {}
 
 impl<T, const LEN: usize> LazyTable<T, LEN> {
     /// Bytes charged up front for a table of `len` entries (the directory).

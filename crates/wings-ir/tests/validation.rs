@@ -36,12 +36,13 @@ fn read_int(value: usize) -> Operation {
 fn valid_program() -> Program {
     Program {
         source_files: Vec::new(),
-        records: vec![wings_abi::RecordSchema {
-            name: "Boxed".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        }],
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            records: vec![wings_abi::RecordSchema {
+                name: "Boxed".into(),
+                fields: vec![("value".into(), ValueType::Int)],
+            }],
+            ..Default::default()
+        },
         init_parameters: Vec::new(),
         init_source_parameters: None,
         native: vec![],

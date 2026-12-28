@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 use wings_abi::{HandlerKind, SCALAR_ABI_VERSION, ValueType, host_target};
 use wings_artifact::{
-    FORMAT_VERSION, FunctionInfo, Handler, INITIALIZER_SYMBOL, MAX_MANIFEST_BYTES, Manifest,
-    handler_symbol, library_name,
+    ArtifactManifest, FORMAT_VERSION, FunctionInfo, Handler, MAX_MANIFEST_BYTES, Manifest,
+    handler_symbol, initializer_symbol, library_name,
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -46,7 +46,7 @@ fn public_name_rule_matches_manifest_utf8_boundaries_and_controls() {
 #[test]
 fn named_record_manifest_checks_schema_identity_and_blocks_external_handles() {
     let mut value = manifest();
-    value.records = vec![wings_abi::RecordSchema {
+    value.schemas.records = vec![wings_abi::RecordSchema {
         name: "A".into(),
         fields: vec![("text".into(), ValueType::StringRef)],
     }];
@@ -54,7 +54,10 @@ fn named_record_manifest_checks_schema_identity_and_blocks_external_handles() {
     value.validate().unwrap();
     let directory = Directory::new();
     let encoded = serde_json::to_value(&value).unwrap();
-    assert_eq!(directory.read_json(&encoded).unwrap().records.len(), 1);
+    assert_eq!(
+        directory.read_json(&encoded).unwrap().schemas.records.len(),
+        1
+    );
     for state in [ValueType::RecordRef(1), ValueType::RecordRef(u16::MAX)] {
         value.state = state;
         assert!(value.validate().is_err());
@@ -72,7 +75,7 @@ fn named_record_manifest_checks_schema_identity_and_blocks_external_handles() {
 #[test]
 fn source_parameter_types_must_match_the_flattened_abi_signature() {
     let mut value = manifest();
-    value.records.push(wings_abi::RecordSchema {
+    value.schemas.records.push(wings_abi::RecordSchema {
         name: "Pair".into(),
         fields: vec![
             ("left".into(), ValueType::Int),
@@ -101,7 +104,7 @@ fn source_parameter_types_must_match_the_flattened_abi_signature() {
 #[test]
 fn named_record_reply_and_flattened_completion_metadata_round_trip() {
     let mut value = manifest();
-    value.records = vec![wings_abi::RecordSchema {
+    value.schemas.records = vec![wings_abi::RecordSchema {
         name: "Result".into(),
         fields: vec![("value".into(), ValueType::Int)],
     }];
@@ -152,12 +155,24 @@ impl Directory {
     }
 
     fn read_json(&self, value: &Value) -> Result<Manifest, String> {
+        let entry = value
+            .get("process")
+            .and_then(Value::as_str)
+            .unwrap_or("Counter");
+        let wrapped = json!({
+            "format": FORMAT_VERSION,
+            "abi": SCALAR_ABI_VERSION,
+            "target": host_target().unwrap(),
+            "entry": entry,
+            "exports": [[entry, entry]],
+            "actors": [value],
+        });
         fs::write(
             self.path().join("manifest.json"),
-            serde_json::to_vec(value).unwrap(),
+            serde_json::to_vec(&wrapped).unwrap(),
         )
         .unwrap();
-        Manifest::read(self.path())
+        ArtifactManifest::read(self.path()).map(|mut artifact| artifact.actors.remove(0))
     }
 }
 
@@ -169,9 +184,7 @@ impl Drop for Directory {
 
 fn manifest() -> Manifest {
     Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
@@ -238,11 +251,19 @@ fn function_source_lines_round_trip_and_frame_ids_resolve_in_order() {
     assert_eq!(decoded.frame(2), Some(("helper", Some(20))));
     assert_eq!(decoded.frame(3), Some(("nested", Some(31))));
     assert_eq!(decoded.frame(4), None);
-    let mut legacy = encoded.clone();
-    legacy.as_object_mut().unwrap().remove("functions");
-    let decoded = Directory::new().read_json(&legacy).unwrap();
-    assert!(decoded.functions.is_empty());
-    assert_eq!(decoded.frame(2), None);
+    let empty_encoded: Value = serde_json::from_slice(&manifest().encode().unwrap()).unwrap();
+    assert_eq!(empty_encoded["functions"], json!([]));
+    let mut missing_functions = encoded.clone();
+    missing_functions
+        .as_object_mut()
+        .unwrap()
+        .remove("functions");
+    assert!(
+        Directory::new()
+            .read_json(&missing_functions)
+            .unwrap_err()
+            .contains("missing field `functions`")
+    );
 }
 
 #[test]
@@ -270,6 +291,7 @@ fn string_state_parameters_replies_and_completions_round_trip() {
                 invalid.handlers[0].kind = HandlerKind::Reply;
                 invalid.handlers[0].public = false;
                 invalid.handlers[0].reply = None;
+                invalid.handlers[0].completion = Some(ValueType::StringRef);
                 invalid.handlers[0].parameters = vec![
                     ("id".into(), ValueType::RequestId),
                     ("status".into(), ValueType::Int),
@@ -321,10 +343,9 @@ fn rejects(manifest: &Manifest, message: &str) {
 #[test]
 fn encoded_manifest_round_trips_through_disk() {
     let directory = Directory::new();
-    let manifest = manifest();
-    let encoded = manifest.encode().unwrap();
+    let encoded = ArtifactManifest::single(manifest()).encode().unwrap();
     fs::write(directory.path().join("manifest.json"), &encoded).unwrap();
-    let decoded = Manifest::read(directory.path()).unwrap();
+    let decoded = ArtifactManifest::read(directory.path()).unwrap();
     assert_eq!(decoded.encode().unwrap(), encoded);
 }
 
@@ -388,13 +409,15 @@ fn rejects_unknown_format_and_old_or_future_scalar_abi_versions() {
 
 #[test]
 fn accepts_copied_list_replies_and_parameters() {
-    for ty in [ValueType::ListRef] {
+    for ty in [ValueType::ListRef(0)] {
         let mut with_state = manifest();
+        with_state.schemas.lists = vec![ValueType::Int];
         with_state.state = ty;
         with_state.validate().unwrap();
         with_state.encode().unwrap();
         for boundary in 1..3 {
             let mut manifest = manifest();
+            manifest.schemas.lists = vec![ValueType::Int];
             match boundary {
                 1 => manifest.handlers[0]
                     .parameters
@@ -430,6 +453,7 @@ fn request_ids_only_enter_exact_one_way_completion_signatures() {
     let mut manifest = manifest();
     manifest.handlers[0].kind = HandlerKind::Reply;
     manifest.handlers[0].public = false;
+    manifest.handlers[0].completion = Some(ValueType::Int);
     manifest.handlers[0].parameters = vec![
         ("id".into(), ValueType::RequestId),
         ("status".into(), ValueType::Int),
@@ -438,8 +462,11 @@ fn request_ids_only_enter_exact_one_way_completion_signatures() {
     manifest.handlers[0].reply = None;
     assert!(manifest.handlers[0].is_completion());
     manifest.validate().unwrap();
-    manifest.handlers[0].reply = Some(ValueType::Unit);
+    manifest.handlers[0].completion = None;
     assert_eq!(manifest.handlers[0].completion_reply(), None);
+    assert!(manifest.validate().is_err());
+    manifest.handlers[0].completion = Some(ValueType::Int);
+    manifest.handlers[0].reply = Some(ValueType::Unit);
     assert!(manifest.validate().is_err());
     manifest.handlers[0].reply = None;
     manifest.handlers[0].parameters.pop();
@@ -452,13 +479,15 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
         ValueType::Int,
         ValueType::Bool,
         ValueType::Unit,
-        ValueType::ListRef,
+        ValueType::ListRef(0),
         ValueType::BytesRef,
         ValueType::Pid,
     ] {
         let mut manifest = manifest();
+        manifest.schemas.lists = vec![ValueType::Int];
         manifest.handlers[0].kind = HandlerKind::Reply;
         manifest.handlers[0].public = false;
+        manifest.handlers[0].completion = Some(ty);
         manifest.handlers[0].parameters = vec![
             ("id".into(), ValueType::RequestId),
             ("status".into(), ValueType::Int),
@@ -473,17 +502,16 @@ fn completion_signatures_round_trip_copyable_values_and_reject_other_types() {
         for wrong in [
             ValueType::Bool,
             ValueType::Unit,
-            ValueType::ListRef,
+            ValueType::ListRef(0),
             ValueType::RequestId,
         ] {
             let mut invalid = manifest.clone();
             invalid.handlers[0].parameters[1].1 = wrong;
-            assert_eq!(invalid.handlers[0].completion_reply(), None);
             assert!(invalid.validate().is_err());
         }
         let mut invalid = manifest.clone();
+        invalid.handlers[0].completion = Some(ValueType::RequestId);
         invalid.handlers[0].parameters[2].1 = ValueType::RequestId;
-        assert_eq!(invalid.handlers[0].completion_reply(), None);
         assert!(invalid.validate().is_err());
     }
 }
@@ -689,16 +717,16 @@ fn read_applies_semantic_validation_after_json_parsing() {
 #[test]
 fn reader_accepts_exact_byte_limit_and_rejects_one_extra_byte() {
     let directory = Directory::new();
-    let mut bytes = manifest().encode().unwrap();
+    let mut bytes = ArtifactManifest::single(manifest()).encode().unwrap();
     bytes.resize(MAX_MANIFEST_BYTES as usize, b' ');
     fs::write(directory.path().join("manifest.json"), &bytes).unwrap();
-    Manifest::read(directory.path()).unwrap();
+    ArtifactManifest::read(directory.path()).unwrap();
     bytes.push(b' ');
     fs::write(directory.path().join("manifest.json"), bytes).unwrap();
     assert!(
-        Manifest::read(directory.path())
+        ArtifactManifest::read(directory.path())
             .unwrap_err()
-            .contains("exceeds 64 KiB")
+            .contains("exceeds 512 KiB")
     );
 }
 
@@ -708,13 +736,13 @@ fn reader_rejects_directories_and_unix_sockets_before_reading() {
     let path = directory.path().join("manifest.json");
     fs::create_dir(&path).unwrap();
     assert_eq!(
-        Manifest::read(directory.path()).unwrap_err(),
+        ArtifactManifest::read(directory.path()).unwrap_err(),
         "artifact manifest must be a regular file"
     );
     fs::remove_dir(&path).unwrap();
     let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     assert_eq!(
-        Manifest::read(directory.path()).unwrap_err(),
+        ArtifactManifest::read(directory.path()).unwrap_err(),
         "artifact manifest must be a regular file"
     );
 }
@@ -724,14 +752,18 @@ fn reader_follows_regular_file_symlinks_but_rejects_special_targets() {
     let directory = Directory::new();
     let target = directory.path().join("target.json");
     let path = directory.path().join("manifest.json");
-    fs::write(&target, manifest().encode().unwrap()).unwrap();
+    fs::write(
+        &target,
+        ArtifactManifest::single(manifest()).encode().unwrap(),
+    )
+    .unwrap();
     std::os::unix::fs::symlink("target.json", &path).unwrap();
-    Manifest::read(directory.path()).unwrap();
+    ArtifactManifest::read(directory.path()).unwrap();
     fs::remove_file(&target).unwrap();
-    assert!(Manifest::read(directory.path()).is_err());
+    assert!(ArtifactManifest::read(directory.path()).is_err());
     fs::create_dir(&target).unwrap();
     assert_eq!(
-        Manifest::read(directory.path()).unwrap_err(),
+        ArtifactManifest::read(directory.path()).unwrap_err(),
         "artifact manifest must be a regular file"
     );
 }
@@ -746,7 +778,7 @@ fn encoding_rejects_structurally_valid_but_oversized_metadata() {
             name: format!("handler{index}"),
             kind: wings_abi::HandlerKind::Message,
             parameters: (0..64)
-                .map(|parameter| (format!("p{parameter}"), ValueType::Int))
+                .map(|parameter| (format!("param_{:048}_{parameter}", index), ValueType::Int))
                 .collect(),
             reply: None,
             source_parameters: None,
@@ -755,22 +787,27 @@ fn encoding_rejects_structurally_valid_but_oversized_metadata() {
         })
         .collect();
     manifest.validate().unwrap();
-    assert!(manifest.encode().unwrap_err().contains("exceeds 64 KiB"));
+    assert!(
+        ArtifactManifest::single(manifest)
+            .encode()
+            .unwrap_err()
+            .contains("exceeds 512 KiB")
+    );
 }
 
 #[test]
 fn reader_rejects_missing_truncated_nonutf8_and_trailing_data() {
     let directory = Directory::new();
-    assert!(Manifest::read(directory.path()).is_err());
+    assert!(ArtifactManifest::read(directory.path()).is_err());
     for bytes in [vec![], b"{".to_vec(), vec![0xff], b"null".to_vec()] {
         fs::write(directory.path().join("manifest.json"), bytes).unwrap();
-        assert!(Manifest::read(directory.path()).is_err());
+        assert!(ArtifactManifest::read(directory.path()).is_err());
     }
-    let mut bytes = manifest().encode().unwrap();
+    let mut bytes = ArtifactManifest::single(manifest()).encode().unwrap();
     bytes.extend_from_slice(b" {}");
     fs::write(directory.path().join("manifest.json"), bytes).unwrap();
     assert!(
-        Manifest::read(directory.path())
+        ArtifactManifest::read(directory.path())
             .unwrap_err()
             .contains("trailing")
     );
@@ -779,7 +816,7 @@ fn reader_rejects_missing_truncated_nonutf8_and_trailing_data() {
 #[test]
 fn rejects_duplicate_json_fields_in_manifest_and_handler() {
     let directory = Directory::new();
-    let manifest = manifest();
+    let manifest = ArtifactManifest::single(manifest());
     let bytes = String::from_utf8(manifest.encode().unwrap()).unwrap();
     let format = format!("\"format\": {FORMAT_VERSION}");
     let duplicate_format = format!("{format}, {format}");
@@ -793,7 +830,7 @@ fn rejects_duplicate_json_fields_in_manifest_and_handler() {
         let duplicate = bytes.replacen(old, new, 1);
         assert_ne!(duplicate, bytes);
         fs::write(directory.path().join("manifest.json"), duplicate).unwrap();
-        let error = Manifest::read(directory.path()).unwrap_err();
+        let error = ArtifactManifest::read(directory.path()).unwrap_err();
         assert!(error.contains("duplicate field"), "{error}");
     }
 }
@@ -805,18 +842,17 @@ fn reader_uses_only_manifest_json_under_the_requested_directory() {
     fs::create_dir(&nested).unwrap();
     fs::write(
         directory.path().join("manifest.json"),
-        manifest().encode().unwrap(),
+        ArtifactManifest::single(manifest()).encode().unwrap(),
     )
     .unwrap();
-    // It must not walk up to a parent manifest or accept an arbitrary filename.
-    assert!(Manifest::read(&nested).is_err());
+    assert!(ArtifactManifest::read(&nested).is_err());
     fs::rename(
         directory.path().join("manifest.json"),
         nested.join("other.json"),
     )
     .unwrap();
-    assert!(Manifest::read(&nested).is_err());
-    assert!(Manifest::read(&nested.join("other.json")).is_err());
+    assert!(ArtifactManifest::read(&nested).is_err());
+    assert!(ArtifactManifest::read(&nested.join("other.json")).is_err());
 }
 
 #[test]
@@ -886,10 +922,10 @@ fn reader_preserves_utf8_name_boundaries_and_bounds_short_type_errors() {
 }
 
 #[test]
-fn reader_preserves_existing_serde_sequence_and_unit_enum_representations() {
+fn reader_preserves_existing_serde_sequence_and_requires_handler_kind() {
     let directory = Directory::new();
     let value = json!([[[ "clock.now_ms", false]], FORMAT_VERSION, SCALAR_ABI_VERSION, host_target().unwrap(), "Counter", {"Int": null}, [], null,
-                       [["Add", true, "Request", [["amount", {"Int": null}]], {"Int": null}]]]);
+                       [["Add", true, "Request", [["amount", {"Int": null}]], {"Int": null}]], []]);
     let expected: Manifest = serde_json::from_value(value.clone()).unwrap();
     let decoded = directory.read_json(&value).unwrap();
     assert_eq!(decoded.encode().unwrap(), expected.encode().unwrap());
@@ -903,9 +939,10 @@ fn reader_preserves_existing_serde_sequence_and_unit_enum_representations() {
         .unwrap()
         .remove("kind");
     assert!(
-        directory.read_json(&object).unwrap().handlers[0]
-            .reply
-            .is_none()
+        directory
+            .read_json(&object)
+            .unwrap_err()
+            .contains("missing field `kind`")
     );
 }
 
@@ -920,15 +957,15 @@ fn reader_preflight_retains_syntax_recursion_and_trailing_data_checks() {
         "[1e9999]".into(),
     ] {
         fs::write(directory.path().join("manifest.json"), text).unwrap();
-        assert!(Manifest::read(directory.path()).unwrap_err().len() <= 2048);
+        assert!(ArtifactManifest::read(directory.path()).unwrap_err().len() <= 2048);
     }
 }
 
 #[test]
 fn library_and_symbols_are_fixed_independently_of_source_names() {
-    assert_eq!(INITIALIZER_SYMBOL, "wings_scalar_init");
-    assert_eq!(handler_symbol(0), "wings_scalar_handler_0");
-    assert_eq!(handler_symbol(127), "wings_scalar_handler_127");
+    assert_eq!(initializer_symbol(0), "wings_actor_0_init");
+    assert_eq!(handler_symbol(0, 0), "wings_actor_0_handler_0");
+    assert_eq!(handler_symbol(0, 127), "wings_actor_0_handler_127");
     assert_eq!(library_name(), "program.o");
     assert_eq!(Path::new(library_name()).components().count(), 1);
 }

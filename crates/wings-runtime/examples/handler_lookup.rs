@@ -11,23 +11,31 @@ static MAX_ALLOCATION: AtomicUsize = AtomicUsize::new(0);
 #[global_allocator]
 static ALLOCATOR: Allocator = Allocator;
 
+// SAFETY: Delegates directly to `std::alloc::System` with identical arguments
+// and lock-free atomic accounting, upholding the `GlobalAlloc` contract.
 unsafe impl GlobalAlloc for Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         MAX_ALLOCATION.fetch_max(layout.size(), Ordering::SeqCst);
+        // SAFETY: Caller upholds `GlobalAlloc::alloc` preconditions for `layout`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        // SAFETY: Caller upholds `GlobalAlloc::dealloc` preconditions for
+        // `pointer` and `layout`, originally allocated by `System`.
         unsafe { System.dealloc(pointer, layout) };
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         MAX_ALLOCATION.fetch_max(layout.size(), Ordering::SeqCst);
+        // SAFETY: Caller upholds `GlobalAlloc::alloc_zeroed` preconditions for `layout`.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         MAX_ALLOCATION.fetch_max(size, Ordering::SeqCst);
+        // SAFETY: Caller upholds `GlobalAlloc::realloc` preconditions for
+        // `pointer`, `layout`, and `size`.
         unsafe { System.realloc(pointer, layout, size) }
     }
 }
@@ -43,6 +51,8 @@ fn main() {
     };
     let runtime = ResourceAccount::runtime_accounted(limits).unwrap();
     let bootstrap = runtime.used();
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let module =
         unsafe { ScalarModule::load_accounted(Path::new(&arguments[1]), &runtime) }.unwrap();
     let tenant = runtime

@@ -8,6 +8,7 @@ pub(super) struct Arguments<'argument> {
 
 pub(super) fn native() -> Result<Arguments<'static>, String> {
     let (count, pointers) = os::raw();
+    // SAFETY: `os::raw()` returns process-lifetime `(argc, argv)` from OS startup.
     unsafe { Arguments::from_raw(count, pointers) }
 }
 
@@ -28,6 +29,7 @@ impl<'argument> Arguments<'argument> {
         };
         let mut remaining = MAX_BYTES;
         for index in 0..arguments.length {
+            // SAFETY: Caller guarantees `pointers` is valid for `count` entries (`index + 1 < count`).
             let pointer = unsafe { pointers.add(index + 1).read() };
             if pointer.is_null() {
                 return Err("CLI argument pointer unavailable".into());
@@ -37,11 +39,13 @@ impl<'argument> Arguments<'argument> {
                 if length == remaining {
                     return Err("CLI arguments exceed 16 KiB".into());
                 }
+                // SAFETY: Caller guarantees `pointer` is a NUL-terminated C string; we stop at NUL or `remaining`.
                 if unsafe { pointer.add(length).read() } == 0 {
                     break;
                 }
                 length += 1;
             }
+            // SAFETY: `pointer` points to `length` valid initialized bytes living for `'argument`.
             arguments.values[index] = unsafe { std::slice::from_raw_parts(pointer.cast(), length) };
             remaining -= length + 1;
         }
@@ -52,6 +56,7 @@ impl<'argument> Arguments<'argument> {
 #[cfg(target_os = "macos")]
 mod os {
     pub fn raw() -> (libc::c_int, *const *const libc::c_char) {
+        // SAFETY: macOS crt/dyld guarantees `_NSGetArgc()` and `_NSGetArgv()` return valid pointers.
         unsafe { (libc::_NSGetArgc().read(), libc::_NSGetArgv().read().cast()) }
     }
 }

@@ -6,7 +6,7 @@ pub use worker::LocalWorker;
 use worker::{Turn, Worker};
 
 use fast::run_fast_claim;
-use lifecycle::{finish, finish_claimed_process, finish_process, start};
+use lifecycle::{FinishContext, finish, finish_claimed_process, finish_process, start};
 use rollback::rollback_failed_start;
 
 use super::locks::LockPhase;
@@ -311,27 +311,192 @@ pub(super) fn worker(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Per-worker mutable execution context passed into active-slice and
+/// fast-claim runners to avoid repeating worker-local references.
+pub(super) struct WorkerRunCtx<'a> {
+    pub(super) shared: &'a Arc<Shared>,
+    pub(super) index: usize,
+    pub(super) pool: &'a StackPool,
+    pub(super) timer: &'a SharedTimerHandle,
+    pub(super) fibers: &'a mut WorkerFibers,
+    pub(super) local: &'a mut VecDeque<Running>,
+    pub(super) sampler: &'a mut SliceSampler,
+}
+
+/// Actor metadata needed to dispatch a suspended task's pending effect.
+pub(super) struct SuspendedEffectTarget<'a> {
+    pub(super) pid: SchedulerPid,
+    pub(super) mailbox: &'a SharedMailbox,
+    pub(super) handler: usize,
+    pub(super) max_steps: u64,
+    pub(super) reply: &'a mut Reply,
+}
+
+pub(super) struct SuspendedFastStep {
+    pub(super) pid: SchedulerPid,
+    pub(super) mailbox: SharedMailbox,
+    pub(super) handler: usize,
+    pub(super) max_steps: u64,
+    pub(super) reply: Reply,
+    pub(super) raw_charge: (u32, u64, bool),
+    pub(super) started_at: Option<Instant>,
+    pub(super) returned_at: Option<Instant>,
+}
+
+pub(super) fn park_suspended_fast_step(
+    ctx: &mut WorkerRunCtx<'_>,
+    mut task: ScalarTask,
+    step: SuspendedFastStep,
+) {
+    let SuspendedFastStep {
+        pid,
+        mailbox,
+        handler,
+        max_steps,
+        mut reply,
+        raw_charge,
+        started_at,
+        returned_at,
+    } = step;
+    if let (Some(started_at), Some(returned_at)) = (started_at, returned_at) {
+        let suspended_status = Ok(ExecutionStatus::Suspended);
+        ctx.shared.slice_observations[ctx.index].record(
+            pid,
+            ctx.index,
+            started_at,
+            returned_at,
+            &suspended_status,
+        );
+    }
+    if let Some(observer) = ctx.shared.observations.get(ctx.index) {
+        observer.record(pid, ctx.index);
+    }
+    dispatch_suspended_effect(
+        ctx,
+        SuspendedEffectTarget {
+            pid,
+            mailbox: &mailbox,
+            handler,
+            max_steps,
+            reply: &mut reply,
+        },
+        &mut task,
+    );
+    let snapshot = task.snapshot();
+    mailbox.set_live_execution(snapshot);
+    mailbox.exec_lock().set_execution(snapshot);
+    let charge = crate::resources::EnvelopeCharge::from_raw(
+        &mailbox.inner.account,
+        raw_charge.0,
+        raw_charge.1 != 0,
+        raw_charge.2,
+    );
+    ctx.local.push_back(Running {
+        pid,
+        task,
+        mailbox,
+        handler,
+        max_steps,
+        reply,
+        snapshot_published: true,
+        _charge: charge,
+    });
+}
+
+/// Dispatches a suspended task's pending effect (if any) and acknowledges the
+/// result back onto `task`. Shared between `run_active_slice` and `run_fast_claim`.
+pub(super) fn dispatch_suspended_effect(
+    ctx: &WorkerRunCtx<'_>,
+    target: SuspendedEffectTarget<'_>,
+    task: &mut ScalarTask,
+) {
+    let SuspendedEffectTarget {
+        pid,
+        mailbox,
+        handler,
+        max_steps,
+        reply,
+    } = target;
+    let shared = ctx.shared;
+    if let Some(effect) = task.take_effect() {
+        #[cfg(feature = "transfer-probe")]
+        crate::stack_pool::probe::record_effect_suspend();
+        match effect.operation.op {
+            wings_abi::EffectOp::Hostcall => match shared.execute_hostcall(pid, effect) {
+                Ok(bytes) => {
+                    task.acknowledge_effect_bytes(wings_abi::STATUS_OK, bytes);
+                }
+                Err(status) => task.acknowledge_effect(status, 0),
+            },
+            wings_abi::EffectOp::AsyncHostcall => {
+                let (status, req_id) = shared.execute_async_hostcall(pid, effect, max_steps);
+                task.acknowledge_effect(status, req_id);
+            }
+            wings_abi::EffectOp::DeferReply => {
+                let (status, cap) = shared.defer_active_reply(pid, mailbox, handler, reply);
+                task.acknowledge_effect(status, cap);
+            }
+            wings_abi::EffectOp::CompleteReply => {
+                let (status, ok) = shared.complete_deferred_reply(
+                    pid,
+                    mailbox,
+                    Some(ctx.index),
+                    effect.target,
+                    deferred_replies::DeferredReplyPayload {
+                        arguments: effect.arguments.as_slice(),
+                        lists: effect.lists,
+                        bytes: effect.bytes,
+                    },
+                );
+                task.acknowledge_effect(status, ok);
+            }
+            wings_abi::EffectOp::SendSelf
+            | wings_abi::EffectOp::SelfPid
+            | wings_abi::EffectOp::SpawnSelf
+            | wings_abi::EffectOp::Send
+            | wings_abi::EffectOp::Request
+            | wings_abi::EffectOp::CancelRequest
+            | wings_abi::EffectOp::SpawnActor
+            | wings_abi::EffectOp::SendActor
+            | wings_abi::EffectOp::RequestActor
+            | wings_abi::EffectOp::SendAfterSelf
+            | wings_abi::EffectOp::SendAfter
+            | wings_abi::EffectOp::SendAfterActor
+            | wings_abi::EffectOp::Monitor
+            | wings_abi::EffectOp::SuperviseSpawn
+            | wings_abi::EffectOp::SuperviseChildPid
+            | wings_abi::EffectOp::StopSelf
+            | wings_abi::EffectOp::SuperviseStartDynamic
+            | wings_abi::EffectOp::SuperviseStopDynamic
+            | wings_abi::EffectOp::SuperviseDynamicCount
+            | wings_abi::EffectOp::CancelTimer
+            | wings_abi::EffectOp::Demonitor => {
+                let (status, value) = shared.effect(pid, effect, max_steps, ctx.pool);
+                task.acknowledge_effect(status, value);
+            }
+        }
+    } else {
+        #[cfg(feature = "transfer-probe")]
+        crate::stack_pool::probe::record_preemption_suspend();
+    }
+}
+
 fn run_active_slice(
-    shared: &Arc<Shared>,
-    index: usize,
+    ctx: &mut WorkerRunCtx<'_>,
     mut active: Running,
-    pool: &StackPool,
-    timer: &SharedTimerHandle,
-    fibers: &mut WorkerFibers,
-    local: &mut VecDeque<Running>,
-    sampler: &mut SliceSampler,
     allow_continue: bool,
 ) -> Option<Claim> {
-    match timer.arm_after(shared.config.quantum) {
+    let shared = ctx.shared;
+    let index = ctx.index;
+    match ctx.timer.arm_after(shared.config.quantum) {
         Ok(()) => {
-            let sampled = sampler.sample().then(Instant::now);
+            let sampled = ctx.sampler.sample().then(Instant::now);
             let started_at = shared.slice_observations.get(index).map(|_| Instant::now());
             #[cfg(feature = "transfer-probe")]
             crate::stack_pool::probe::record_fiber_resume();
             let result = active
                 .task
-                .resume_with_fibers(shared.config.slice_steps, fibers);
+                .resume_with_fibers(shared.config.slice_steps, ctx.fibers);
             if let Some(sampled) = sampled {
                 let elapsed = sampled.elapsed();
                 shared.run_queues.observe_slice(index, elapsed);
@@ -355,64 +520,29 @@ fn run_active_slice(
             if let Some(observer) = shared.observations.get(index) {
                 observer.record(active.pid, index);
             }
-            timer.disarm();
+            ctx.timer.disarm();
             if matches!(result, Ok(ExecutionStatus::Suspended)) {
-                if let Some(effect) = active.task.take_effect() {
-                    #[cfg(feature = "transfer-probe")]
-                    crate::stack_pool::probe::record_effect_suspend();
-                    if effect.operation == wings_abi::EFFECT_HOSTCALL {
-                        match shared.execute_hostcall(active.pid, effect) {
-                            Ok(bytes) => {
-                                active
-                                    .task
-                                    .acknowledge_effect_bytes(wings_abi::STATUS_OK, bytes);
-                            }
-                            Err(status) => active.task.acknowledge_effect(status, 0),
-                        }
-                    } else if wings_abi::effect_base_op(effect.operation)
-                        == wings_abi::EFFECT_ASYNC_HOSTCALL
-                    {
-                        let (status, req_id) =
-                            shared.execute_async_hostcall(active.pid, effect, active.max_steps);
-                        active.task.acknowledge_effect(status, req_id);
-                    } else if effect.operation == wings_abi::EFFECT_DEFER_REPLY {
-                        let (status, cap) = shared.defer_active_reply(
-                            active.pid,
-                            &active.mailbox,
-                            active.handler,
-                            &mut active.reply,
-                        );
-                        active.task.acknowledge_effect(status, cap);
-                    } else if effect.operation == wings_abi::EFFECT_COMPLETE_REPLY {
-                        let (status, ok) = shared.complete_deferred_reply(
-                            active.pid,
-                            &active.mailbox,
-                            Some(index),
-                            effect.target,
-                            effect.arguments.as_slice(),
-                            effect.lists,
-                            effect.bytes,
-                        );
-                        active.task.acknowledge_effect(status, ok);
-                    } else {
-                        let (status, value) =
-                            shared.effect(active.pid, effect, active.max_steps, pool);
-                        active.task.acknowledge_effect(status, value);
-                    }
-                } else {
-                    #[cfg(feature = "transfer-probe")]
-                    crate::stack_pool::probe::record_preemption_suspend();
-                }
+                dispatch_suspended_effect(
+                    ctx,
+                    SuspendedEffectTarget {
+                        pid: active.pid,
+                        mailbox: &active.mailbox,
+                        handler: active.handler,
+                        max_steps: active.max_steps,
+                        reply: &mut active.reply,
+                    },
+                    &mut active.task,
+                );
                 let snapshot = active.task.snapshot();
                 active.mailbox.set_live_execution(snapshot);
                 if !active.snapshot_published {
                     active.mailbox.exec_lock().set_execution(snapshot);
                     active.snapshot_published = true;
                 }
-                if shared.config.workers > 1 && !local.is_empty() {
+                if shared.config.workers > 1 && !ctx.local.is_empty() {
                     shared.push_stealable_suspended(active, index);
                 } else {
-                    local.push_back(active);
+                    ctx.local.push_back(active);
                 }
                 None
             } else {

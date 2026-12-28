@@ -21,7 +21,9 @@ fn cpu_ns() -> Result<u64, String> {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    if unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut clock) } != 0 {
+    // SAFETY: `clock` is a valid, aligned, writable `libc::timespec`.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut clock) };
+    if status != 0 {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(clock.tv_sec as u64 * 1_000_000_000 + clock.tv_nsec as u64)
@@ -183,6 +185,8 @@ fn measure(
         requests: 32,
     };
     let runtime = ResourceAccount::runtime(limits);
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits)?;
     let scheduler = Scheduler::new(
@@ -274,7 +278,7 @@ fn measure(
     #[cfg(feature = "transfer-probe")]
     let slot_new_by_layout_per_op: Option<serde_json::Map<String, serde_json::Value>> = slot_delta
         .map(|delta| {
-            let records = &module.manifest().records;
+            let records = &module.manifest().schemas.records;
             let mut output = serde_json::Map::new();
             for (bucket, &count) in delta.new_slots_by_layout.iter().enumerate() {
                 if count != 0 {

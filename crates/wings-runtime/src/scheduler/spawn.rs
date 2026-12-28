@@ -27,6 +27,33 @@ impl ActorSpawnPolicy {
     }
 }
 
+/// Initializer argument slices passed when spawning an actor.
+#[derive(Clone, Copy)]
+pub(super) struct SpawnInitArgs<'a> {
+    pub(super) arguments: &'a [i64],
+    pub(super) lists: &'a ListPayload,
+    pub(super) bytes: &'a BytePayload,
+}
+
+impl SpawnInitArgs<'static> {
+    pub(super) fn empty(bytes: &BytePayload) -> SpawnInitArgs<'_> {
+        SpawnInitArgs {
+            arguments: &[],
+            lists: ListPayload::empty_ref(),
+            bytes,
+        }
+    }
+}
+
+/// Resource, stack-pool, supervision, and nesting options for actor spawn.
+pub(super) struct SpawnOptions<'a> {
+    pub(super) limits: Resources,
+    pub(super) heap_records: Option<usize>,
+    pub(super) pool: Option<&'a StackPool>,
+    pub(super) termination: Option<supervisor::ExitPublisher>,
+    pub(super) depth: usize,
+}
+
 impl Shared {
     pub(super) fn module_grant(
         &self,
@@ -112,17 +139,23 @@ impl Shared {
         lists: &ListPayload,
         bytes: &BytePayload,
     ) -> Result<(SchedulerPid, i64), String> {
-        self.spawn_child_with_args_at_depth(target, parent, arguments, lists, bytes, 0)
+        self.spawn_child_with_args_at_depth(
+            target,
+            parent,
+            SpawnInitArgs {
+                arguments,
+                lists,
+                bytes,
+            },
+            0,
+        )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_child_with_args_at_depth(
         &self,
         target: &ScalarModule,
         parent: &SharedMailbox,
-        arguments: &[i64],
-        lists: &ListPayload,
-        bytes: &BytePayload,
+        init: SpawnInitArgs<'_>,
         depth: usize,
     ) -> Result<(SchedulerPid, i64), String> {
         let policy = self.actor_policy(target);
@@ -154,20 +187,19 @@ impl Shared {
         } else {
             ActorSpawnPolicy::bounded_child_limits(parent.inner.account.limit())
         };
-        self.spawn_actor_with_args_at_depth(
+        self.spawn_actor_with_options(
             target,
-            limits,
-            heap_records,
-            None,
-            None,
-            arguments,
-            lists,
-            bytes,
-            depth,
+            SpawnOptions {
+                limits,
+                heap_records,
+                pool: None,
+                termination: None,
+                depth,
+            },
+            init,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn spawn_actor(
         &self,
         module: &ScalarModule,
@@ -176,56 +208,38 @@ impl Shared {
         pool: Option<&StackPool>,
         termination: Option<supervisor::ExitPublisher>,
     ) -> Result<(SchedulerPid, i64), String> {
-        self.spawn_actor_with_args(
+        let empty_bytes = BytePayload::default();
+        self.spawn_actor_with_options(
             module,
-            limits,
-            heap_records,
-            pool,
-            termination,
-            &[],
-            ListPayload::empty_ref(),
-            &BytePayload::default(),
+            SpawnOptions {
+                limits,
+                heap_records,
+                pool,
+                termination,
+                depth: 0,
+            },
+            SpawnInitArgs::empty(&empty_bytes),
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn spawn_actor_with_args(
+    pub(super) fn spawn_actor_with_options(
         &self,
         module: &ScalarModule,
-        limits: Resources,
-        heap_records: Option<usize>,
-        pool: Option<&StackPool>,
-        termination: Option<supervisor::ExitPublisher>,
-        arguments: &[i64],
-        lists: &ListPayload,
-        bytes: &BytePayload,
+        options: SpawnOptions<'_>,
+        init: SpawnInitArgs<'_>,
     ) -> Result<(SchedulerPid, i64), String> {
-        self.spawn_actor_with_args_at_depth(
-            module,
+        let SpawnOptions {
             limits,
             heap_records,
             pool,
             termination,
+            depth,
+        } = options;
+        let SpawnInitArgs {
             arguments,
             lists,
             bytes,
-            0,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn spawn_actor_with_args_at_depth(
-        &self,
-        module: &ScalarModule,
-        limits: Resources,
-        heap_records: Option<usize>,
-        pool: Option<&StackPool>,
-        termination: Option<supervisor::ExitPublisher>,
-        arguments: &[i64],
-        lists: &ListPayload,
-        bytes: &BytePayload,
-        depth: usize,
-    ) -> Result<(SchedulerPid, i64), String> {
+        } = init;
         if limits.messages == 0 {
             return Err("scheduler actor requires a message quota of at least 1".into());
         }
@@ -319,12 +333,14 @@ impl Shared {
                 module.clone(),
                 account.clone(),
                 self.mailbox_shared.clone(),
-                image,
-                template_state,
-                committed_state,
-                prefetch_limit,
-                heap_records_nz,
-                charge_bytes,
+                mailbox::MailboxInit {
+                    image,
+                    template_state,
+                    committed_state,
+                    prefetch_limit,
+                    heap_records: heap_records_nz,
+                    actor_charge_bytes: charge_bytes,
+                },
             );
             let sup_node = module
                 .manifest()

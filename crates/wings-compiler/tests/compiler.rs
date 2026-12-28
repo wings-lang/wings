@@ -219,7 +219,7 @@ fn sixteen_field_state_struct_and_tuple_build_cleanly() {
     build(&analysis, &directory.artifact()).unwrap();
     let manifest = fs::read_to_string(directory.artifact().join("manifest.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    let records = json["records"].as_array().unwrap();
+    let records = json["actors"][0]["schemas"]["records"].as_array().unwrap();
     assert!(records.iter().any(
         |record| record["name"] == "$State" && record["fields"].as_array().unwrap().len() == 16
     ));
@@ -302,10 +302,10 @@ fn multi_actor_bundle_and_recursive_functions_build_via_cli() {
         bundle.as_os_str(),
     ]);
     assert_exit(&output, 0);
-    assert!(bundle.join("bundle.json").is_file());
+    assert!(bundle.join("manifest.json").is_file());
     assert!(bundle.join("program.o").is_file());
     assert!(!bundle.join("actors").exists());
-    let manifest = fs::read_to_string(bundle.join("bundle.json")).unwrap();
+    let manifest = fs::read_to_string(bundle.join("manifest.json")).unwrap();
     assert!(manifest.contains("\"Worker\"") && manifest.contains("\"Main\""));
 }
 

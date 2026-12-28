@@ -164,6 +164,8 @@ fn sample_phase(
 fn run(directory: &Path, count: usize, burst_items: usize, cycles: usize) -> Result<(), String> {
     let runtime_limits = limits(count);
     let runtime = ResourceAccount::runtime(runtime_limits);
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let uses_heap = module.manifest().uses_heap;
     let tenant = runtime.tenant_accounted(runtime_limits)?;

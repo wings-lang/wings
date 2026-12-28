@@ -14,3 +14,6 @@ wings-source.workspace = true
 wings-syntax.workspace = true
 wings-sema.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -2,13 +2,23 @@ use super::*;
 
 pub(super) unsafe extern "C" fn suspend_reusable(context: *mut ScalarContext) -> u32 {
     let _span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::SafepointPreempt);
-    let context = unsafe { &mut *context };
-    unsafe { AotHeap::sync_from_context_ptr(context) };
-    let control = unsafe { &*context.data.cast::<ReusableControl<'_>>() };
+    // SAFETY: Invoked via the managed slow-path ABI with the active reusable fiber's
+    // valid `ScalarContext`, whose `data` points to its stack-pinned `ReusableControl`.
+    let (context, control, heap) = unsafe {
+        let context = &mut *context;
+        AotHeap::sync_from_context_ptr(context);
+        let control = &*context.data.cast::<ReusableControl<'_>>();
+        let heap = context
+            .heap_data
+            .cast::<AotHeap>()
+            .as_ref()
+            .map(AotHeap::stats);
+        (context, control, heap)
+    };
     let yield_requested = control.preemption.take_request();
     let checkpoint = Checkpoint {
         remaining_steps: context.remaining_steps,
-        heap: unsafe { context.heap_data.cast::<AotHeap>().as_ref() }.map(AotHeap::stats),
+        heap,
         effect: None,
         yield_requested,
     };
@@ -23,13 +33,23 @@ pub(super) unsafe extern "C" fn suspend_reusable(context: *mut ScalarContext) ->
 
 pub(super) unsafe extern "C" fn suspend_scalar(context: *mut ScalarContext) -> u32 {
     let _span = crate::profiler::SpanGuard::enter(crate::profiler::SpanKind::SafepointPreempt);
-    let context = unsafe { &mut *context };
-    unsafe { AotHeap::sync_from_context_ptr(context) };
-    let control = unsafe { &*context.data.cast::<InvocationControl<'_>>() };
+    // SAFETY: Invoked via the managed slow-path ABI with the active one-shot coroutine's
+    // valid `ScalarContext`, whose `data` points to its stack-pinned `InvocationControl`.
+    let (context, control, heap) = unsafe {
+        let context = &mut *context;
+        AotHeap::sync_from_context_ptr(context);
+        let control = &*context.data.cast::<InvocationControl<'_>>();
+        let heap = context
+            .heap_data
+            .cast::<AotHeap>()
+            .as_ref()
+            .map(AotHeap::stats);
+        (context, control, heap)
+    };
     let yield_requested = control.preemption.take_request();
     let checkpoint = Checkpoint {
         remaining_steps: context.remaining_steps,
-        heap: unsafe { context.heap_data.cast::<AotHeap>().as_ref() }.map(AotHeap::stats),
+        heap,
         effect: None,
         yield_requested,
     };
@@ -47,6 +67,7 @@ pub(crate) fn runtime_checkpoint(context: &mut ScalarContext, consume: bool) -> 
         return Err(wings_abi::STATUS_INVALID_CONTROL);
     }
     loop {
+        // SAFETY: `context.control` is non-null (checked above) and points to a live `AtomicU32`.
         let flags = unsafe { &*context.control }.load(Ordering::Acquire);
         if (flags & wings_abi::CONTROL_CANCELLED) != 0 {
             return Err(STATUS_CANCELLED);
@@ -56,6 +77,7 @@ pub(crate) fn runtime_checkpoint(context: &mut ScalarContext, consume: bool) -> 
         }
         if context.slice_remaining == 0 || (flags & wings_abi::CONTROL_YIELD_REQUESTED) != 0 {
             let callback = context.slow_path.ok_or(wings_abi::STATUS_INVALID_CONTROL)?;
+            // SAFETY: `callback` is the runtime-installed slow-path function matching `context.data`.
             let status = unsafe { callback(context) };
             if status != STATUS_OK {
                 return Err(status);
@@ -77,6 +99,7 @@ pub(crate) fn runtime_checkpoint_batch(
     if context.control.is_null() {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
     }
+    // SAFETY: `context.control` is non-null (checked above) and points to a live `AtomicU32`.
     if unsafe { &*context.control }.load(Ordering::Acquire) == 0
         && context.remaining_steps > 0
         && context.slice_remaining > 0
@@ -106,40 +129,40 @@ pub(crate) type CopiedEffectPayload = (
 /// perform the same validations so either path returns identical statuses.
 pub(crate) unsafe fn copy_effect_payload(
     context: &mut ScalarContext,
+    decoded: wings_abi::DecodedEffectOp,
     request: &wings_abi::EffectRequest,
 ) -> Result<CopiedEffectPayload, u32> {
+    use wings_abi::EffectOp;
     let count = request.count;
     let context_count = request.context_count;
     let arguments = request.arguments;
-    let base_op = wings_abi::effect_base_op(request.operation);
+    let base_op = decoded.op;
     if count > 64
         || context_count > count
         || (context_count != 0
             && !matches!(
                 base_op,
-                wings_abi::EFFECT_REQUEST
-                    | wings_abi::EFFECT_REQUEST_ACTOR
-                    | wings_abi::EFFECT_ASYNC_HOSTCALL
+                EffectOp::Request | EffectOp::RequestActor | EffectOp::AsyncHostcall
             ))
         || (count != 0 && arguments.is_null())
         || ((request.list_mask | request.bytes_mask | request.string_mask) != 0
             && !matches!(
                 base_op,
-                wings_abi::EFFECT_SEND_SELF
-                    | wings_abi::EFFECT_SEND_AFTER_SELF
-                    | wings_abi::EFFECT_SEND
-                    | wings_abi::EFFECT_SEND_ACTOR
-                    | wings_abi::EFFECT_SEND_AFTER
-                    | wings_abi::EFFECT_SEND_AFTER_ACTOR
-                    | wings_abi::EFFECT_REQUEST
-                    | wings_abi::EFFECT_REQUEST_ACTOR
-                    | wings_abi::EFFECT_SPAWN_SELF
-                    | wings_abi::EFFECT_SPAWN_ACTOR
-                    | wings_abi::EFFECT_SUPERVISE_SPAWN
-                    | wings_abi::EFFECT_SUPERVISE_START_DYNAMIC
-                    | wings_abi::EFFECT_COMPLETE_REPLY
-                    | wings_abi::EFFECT_HOSTCALL
-                    | wings_abi::EFFECT_ASYNC_HOSTCALL
+                EffectOp::SendSelf
+                    | EffectOp::SendAfterSelf
+                    | EffectOp::Send
+                    | EffectOp::SendActor
+                    | EffectOp::SendAfter
+                    | EffectOp::SendAfterActor
+                    | EffectOp::Request
+                    | EffectOp::RequestActor
+                    | EffectOp::SpawnSelf
+                    | EffectOp::SpawnActor
+                    | EffectOp::SuperviseSpawn
+                    | EffectOp::SuperviseStartDynamic
+                    | EffectOp::CompleteReply
+                    | EffectOp::Hostcall
+                    | EffectOp::AsyncHostcall
             ))
     {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
@@ -158,6 +181,7 @@ pub(crate) unsafe fn copy_effect_payload(
     let raw_args = if count == 0 {
         &[]
     } else {
+        // SAFETY: Caller guarantees `arguments` is valid and aligned for `count` `i64` reads.
         unsafe { std::slice::from_raw_parts(arguments, count) }
     };
     let mut copied = if msg_count == 0 {
@@ -171,9 +195,11 @@ pub(crate) unsafe fn copy_effect_payload(
     } else {
         (1u64 << msg_count) - 1
     };
+    // SAFETY: `context` holds a synced `AotHeap` pointer and `list_mask` was bounds-checked above.
     let lists = unsafe {
         crate::aot_heap::export_lists(context, copied.as_mut_slice(), request.list_mask)
     }?;
+    // SAFETY: `context` holds a synced `AotHeap` pointer and buffer masks were validated above.
     let bytes = unsafe {
         crate::aot_heap::export_buffers(
             context,
@@ -195,6 +221,7 @@ pub(crate) unsafe fn copy_effect_payload(
         } else {
             0
         };
+        // SAFETY: `context` holds a synced `AotHeap` pointer and shifted masks fit `ctx_args`.
         let ctx_bytes = unsafe {
             crate::aot_heap::export_buffers(
                 context,
@@ -218,24 +245,33 @@ unsafe fn prepare_effect_checkpoint(
     request: *const wings_abi::EffectRequest,
     output: *mut i64,
 ) -> Result<Checkpoint, u32> {
+    // SAFETY: Caller passes either null or a valid `EffectRequest` pointer from the effect ABI.
     let Some(request) = (unsafe { request.as_ref() }) else {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
     };
     if output.is_null() {
         return Err(wings_abi::STATUS_INVALID_CONTROL);
     }
-    let context = unsafe { &mut *context };
-    unsafe { AotHeap::sync_from_context_ptr(context) };
-    let (copied, lists, bytes, completion_ctx) = unsafe { copy_effect_payload(context, request) }?;
+    let decoded = wings_abi::DecodedEffectOp::try_from(request.operation)
+        .map_err(|_| wings_abi::STATUS_INVALID_CONTROL)?;
+    // SAFETY: `context` is the active handler's valid `ScalarContext`; `request` was validated non-null.
+    let (context, (copied, lists, bytes, completion_ctx)) = unsafe {
+        let context = &mut *context;
+        AotHeap::sync_from_context_ptr(context);
+        let payload = copy_effect_payload(context, decoded, request)?;
+        (context, payload)
+    };
     let boxed_effect = {
         let layout = std::alloc::Layout::new::<ProcessEffect>();
+        // SAFETY: `ProcessEffect` is non-zero-sized so `layout.size() > 0`.
         let pointer = unsafe { std::alloc::alloc(layout) }.cast::<ProcessEffect>();
         if pointer.is_null() {
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         }
+        // SAFETY: `pointer` is a freshly allocated, aligned block for `ProcessEffect`.
         unsafe {
             pointer.write(ProcessEffect {
-                operation: request.operation,
+                operation: decoded,
                 target: request.target,
                 handler: request.handler as usize,
                 arguments: copied,
@@ -248,9 +284,11 @@ unsafe fn prepare_effect_checkpoint(
             Box::from_raw(pointer)
         }
     };
+    // SAFETY: `context.heap_data` is either null or points to the coroutine's live `AotHeap`.
+    let heap = unsafe { context.heap_data.cast::<AotHeap>().as_ref() }.map(AotHeap::stats);
     Ok(Checkpoint {
         remaining_steps: context.remaining_steps,
-        heap: unsafe { context.heap_data.cast::<AotHeap>().as_ref() }.map(AotHeap::stats),
+        heap,
         effect: Some(boxed_effect),
         yield_requested: None,
     })
@@ -261,17 +299,23 @@ pub(super) unsafe extern "C" fn send_self(
     request: *const wings_abi::EffectRequest,
     output: *mut i64,
 ) -> u32 {
+    // SAFETY: Invoked via the effect ABI with valid `context`, `request`, and `output` pointers.
     let checkpoint = match unsafe { prepare_effect_checkpoint(context, request, output) } {
         Ok(checkpoint) => checkpoint,
         Err(status) => return status,
     };
-    let context = unsafe { &mut *context };
-    let control = unsafe { &*context.data.cast::<InvocationControl<'_>>() };
+    // SAFETY: `context` is valid for this callback and `context.data` points to `InvocationControl`.
+    let (context, control) = unsafe {
+        let context = &mut *context;
+        let control = &*context.data.cast::<InvocationControl<'_>>();
+        (context, control)
+    };
     match control.yielder.suspend(checkpoint) {
         ResumeCommand::Effect(status, value, host_bytes, steps) => {
             context.slice_remaining = steps;
             if status == STATUS_OK {
                 let resolved = if let Some(bytes) = host_bytes {
+                    // SAFETY: `context` holds the active coroutine's valid `AotHeap` pointer.
                     match unsafe { crate::aot_heap::allocate_host_bytes(context, &bytes) } {
                         Ok(encoded) => encoded as i64,
                         Err(err_status) => return err_status,
@@ -279,6 +323,7 @@ pub(super) unsafe extern "C" fn send_self(
                 } else {
                     value
                 };
+                // SAFETY: `output` was checked non-null in `prepare_effect_checkpoint` and is writable.
                 unsafe {
                     output.write(resolved);
                 }
@@ -294,32 +339,39 @@ pub(super) unsafe extern "C" fn send_self_reusable(
     request: *const wings_abi::EffectRequest,
     output: *mut i64,
 ) -> u32 {
+    // SAFETY: Invoked via the effect ABI with the active reusable fiber's valid `ScalarContext`.
     let context = unsafe { &mut *context };
     if output.is_null() {
         return wings_abi::STATUS_INVALID_CONTROL;
     }
+    // SAFETY: `request` is either null or points to a valid `EffectRequest` from compiled code.
     if let Some(request) = unsafe { request.as_ref() } {
         let (inline, budget) = {
+            // SAFETY: `context.data` points to the reusable fiber's stack-pinned `ReusableControl`.
             let control = unsafe { &*context.data.cast::<ReusableControl<'_>>() };
             (control.inline, control.budget)
         };
-        if let Some(inline) = inline
-            && let Some(status) =
-                unsafe { inline.try_effect(context, request, output, budget, false) }
-        {
-            return status;
+        if let Some(inline) = inline {
+            // SAFETY: `context`, `request`, and non-null `output` satisfy the effect ABI contract.
+            let status = unsafe { inline.try_effect(context, request, output, budget, false) };
+            if let Some(status) = status {
+                return status;
+            }
         }
     }
+    // SAFETY: `context`, `request`, and `output` come from the effect ABI call.
     let checkpoint = match unsafe { prepare_effect_checkpoint(context, request, output) } {
         Ok(checkpoint) => checkpoint,
         Err(status) => return status,
     };
+    // SAFETY: `context.data` points to the reusable fiber's stack-pinned `ReusableControl`.
     let control = unsafe { &*context.data.cast::<ReusableControl<'_>>() };
     match control.yielder.suspend(FiberEvent::Suspended(checkpoint)) {
         FiberCommand::Effect(status, value, host_bytes, steps) => {
             context.slice_remaining = steps;
             if status == STATUS_OK {
                 let resolved = if let Some(bytes) = host_bytes {
+                    // SAFETY: `context` holds the active fiber's valid `AotHeap` pointer.
                     match unsafe { crate::aot_heap::allocate_host_bytes(context, &bytes) } {
                         Ok(encoded) => encoded as i64,
                         Err(err_status) => return err_status,
@@ -327,6 +379,7 @@ pub(super) unsafe extern "C" fn send_self_reusable(
                 } else {
                     value
                 };
+                // SAFETY: `output` was checked non-null above and is writable per the effect ABI.
                 unsafe {
                     output.write(resolved);
                 }

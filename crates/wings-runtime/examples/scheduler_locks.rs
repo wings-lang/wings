@@ -61,6 +61,8 @@ fn run(directory: &Path, workers: usize, enabled: bool) -> Result<Value, String>
     };
     let runtime = ResourceAccount::runtime_accounted(limits())?;
     let baseline = runtime.used();
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits())?;
     let scheduler = Scheduler::new(

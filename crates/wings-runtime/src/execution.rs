@@ -1,10 +1,4 @@
-use std::sync::atomic::Ordering;
-use std::time::Instant;
-
-use corosensei::{Coroutine, CoroutineResult, Yielder};
-use wings_abi::{
-    FaultStack, STATUS_CANCELLED, STATUS_OK, ScalarContext, ScalarEntry, ScalarOutput,
-};
+//! Coroutine-backed native actor execution, stack pooling, preemption, and ABI marshaling.
 
 use crate::aot_heap::AotHeap;
 use crate::message_values::{BytePayload, CompletionContext, ListPayload, MessageArguments};
@@ -13,6 +7,12 @@ use crate::stack_pool::{FiberStack, PooledStack};
 use crate::{
     BytesReply, CancellationToken, HandlerId, HeapStats, IntListReply, PreemptionToken, ReplyValue,
     Reservation, ResourceAccount, ResourceLevel, Resources, ScalarModule, ScalarProcess, StackPool,
+};
+use corosensei::{Coroutine, CoroutineResult, Yielder};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+use wings_abi::{
+    FaultStack, STATUS_CANCELLED, STATUS_OK, ScalarContext, ScalarEntry, ScalarOutput,
 };
 
 thread_local! {
@@ -65,12 +65,8 @@ enum InvocationBackend {
     Reusable(ActiveReusableFiber),
 }
 
-// SAFETY: Every value captured by `ExecutionCoroutine` and `ReusableCoroutine`
-// (`PooledStack`, `FiberStack`, `StackPool`, `AotHeap`, `ScalarModule`,
-// `CancellationToken`, `PreemptionToken`, `EffectSendTarget`) is `Send`, and
-// managed handlers never touch thread-local state across suspension points.
-// A suspended coroutine is exclusively owned by one `Invocation` at a time and
-// may therefore be migrated to and resumed on another worker thread.
+// SAFETY: All captured values are `Send`, managed handlers hold no TLS across yields,
+// and each suspended coroutine is exclusively owned by one `Invocation`.
 unsafe impl Send for InvocationBackend {}
 
 struct Checkpoint {
@@ -86,7 +82,7 @@ struct InvocationControl<'scope> {
 }
 
 pub(crate) struct ProcessEffect {
-    pub operation: u32,
+    pub operation: wings_abi::DecodedEffectOp,
     pub target: i64,
     pub handler: usize,
     pub arguments: MessageArguments,
@@ -97,107 +93,9 @@ pub(crate) struct ProcessEffect {
     pub bytes: BytePayload,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExecutionPhase {
-    Ready,
-    Suspended,
-    Complete,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExecutionFault {
-    Overflow,
-    DivisionByZero,
-    Cancelled,
-    BudgetExhausted,
-    InvalidControl,
-    StackExhausted,
-    HeapExhausted,
-    InvalidRoot,
-    InvalidOutput,
-    EmptyList,
-    InvalidBytes,
-    InvalidString,
-    InvalidStringIndex,
-    ReplyRejected,
-    SendRejected,
-    SpawnRejected,
-    RequestRejected,
-    HostcallRejected,
-    Failed,
-    UnknownStatus(u32),
-}
-
-impl ExecutionFault {
-    fn from_status(status: u32) -> Option<Self> {
-        Some(match status {
-            STATUS_OK => return None,
-            wings_abi::STATUS_OVERFLOW => Self::Overflow,
-            wings_abi::STATUS_DIVISION_BY_ZERO => Self::DivisionByZero,
-            STATUS_CANCELLED => Self::Cancelled,
-            wings_abi::STATUS_BUDGET_EXHAUSTED => Self::BudgetExhausted,
-            wings_abi::STATUS_INVALID_CONTROL => Self::InvalidControl,
-            wings_abi::STATUS_STACK_EXHAUSTED => Self::StackExhausted,
-            wings_abi::STATUS_HEAP_EXHAUSTED => Self::HeapExhausted,
-            wings_abi::STATUS_INVALID_ROOT => Self::InvalidRoot,
-            wings_abi::STATUS_EMPTY_LIST => Self::EmptyList,
-            wings_abi::STATUS_INVALID_BYTES => Self::InvalidBytes,
-            wings_abi::STATUS_INVALID_STRING => Self::InvalidString,
-            wings_abi::STATUS_INVALID_STRING_INDEX => Self::InvalidStringIndex,
-            wings_abi::STATUS_REPLY_REJECTED => Self::ReplyRejected,
-            wings_abi::STATUS_SEND_REJECTED => Self::SendRejected,
-            wings_abi::STATUS_SPAWN_REJECTED => Self::SpawnRejected,
-            wings_abi::STATUS_REQUEST_REJECTED => Self::RequestRejected,
-            wings_abi::STATUS_HOSTCALL_REJECTED => Self::HostcallRejected,
-            wings_abi::STATUS_FAILED => Self::Failed,
-            other => Self::UnknownStatus(other),
-        })
-    }
-
-    pub(crate) fn exit_code(self) -> i64 {
-        match self {
-            Self::Overflow => i64::from(wings_abi::STATUS_OVERFLOW),
-            Self::DivisionByZero => i64::from(wings_abi::STATUS_DIVISION_BY_ZERO),
-            Self::Cancelled => i64::from(STATUS_CANCELLED),
-            Self::BudgetExhausted => i64::from(wings_abi::STATUS_BUDGET_EXHAUSTED),
-            Self::InvalidControl | Self::InvalidOutput => {
-                i64::from(wings_abi::STATUS_INVALID_CONTROL)
-            }
-            Self::StackExhausted => i64::from(wings_abi::STATUS_STACK_EXHAUSTED),
-            Self::HeapExhausted => i64::from(wings_abi::STATUS_HEAP_EXHAUSTED),
-            Self::InvalidRoot => i64::from(wings_abi::STATUS_INVALID_ROOT),
-            Self::EmptyList => i64::from(wings_abi::STATUS_EMPTY_LIST),
-            Self::InvalidBytes => i64::from(wings_abi::STATUS_INVALID_BYTES),
-            Self::InvalidString => i64::from(wings_abi::STATUS_INVALID_STRING),
-            Self::InvalidStringIndex => i64::from(wings_abi::STATUS_INVALID_STRING_INDEX),
-            Self::ReplyRejected => i64::from(wings_abi::STATUS_REPLY_REJECTED),
-            Self::SendRejected => i64::from(wings_abi::STATUS_SEND_REJECTED),
-            Self::SpawnRejected => i64::from(wings_abi::STATUS_SPAWN_REJECTED),
-            Self::RequestRejected => i64::from(wings_abi::STATUS_REQUEST_REJECTED),
-            Self::HostcallRejected => i64::from(wings_abi::STATUS_HOSTCALL_REJECTED),
-            Self::Failed => i64::from(wings_abi::STATUS_FAILED),
-            Self::UnknownStatus(other) => i64::from(other),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExecutionSnapshot {
-    pub phase: ExecutionPhase,
-    pub fault: Option<ExecutionFault>,
-    pub max_steps: u64,
-    pub remaining_steps: u64,
-    pub heap: Option<HeapStats>,
-    /// Managed call frames captured at completion or fault (innermost ring).
-    pub fault_stack: FaultStack,
-}
-
-impl ExecutionSnapshot {
-    pub fn consumed_steps(&self) -> u64 {
-        self.max_steps.saturating_sub(self.remaining_steps)
-    }
-}
+pub use inspect::{ExecutionFault, ExecutionPhase, ExecutionSnapshot};
+pub(crate) use inspect::{InvocationOutcome, ProcessStateMut};
+pub(crate) use task::{DirectCall, FiberCall, FirstSliceControl, TaskCallInput};
 
 pub(crate) fn default_stack_pool() -> Result<StackPool, String> {
     DEFAULT_STACK_POOL.with(|slot| {
@@ -252,9 +150,13 @@ pub(crate) fn run_supervisor_start_direct(
         output: ScalarOutput::default(),
         fault_stack: wings_abi::FaultStack::default(),
     };
-    unsafe { AotHeap::sync_to_context_ptr(&mut context) };
-    let status = unsafe { wings_abi::call_scalar_entry(entry, process.state, &[], &mut context) };
-    unsafe { AotHeap::sync_from_context_ptr(&mut context) };
+    // SAFETY: `entry` is a validated handler for `process.module` and `context` is valid for this call.
+    let status = unsafe {
+        AotHeap::sync_to_context_ptr(&mut context);
+        let status = wings_abi::call_scalar_entry(entry, process.state, &[], &mut context);
+        AotHeap::sync_from_context_ptr(&mut context);
+        status
+    };
     let status = if context.roots.is_null() {
         status
     } else {
@@ -299,12 +201,12 @@ impl ExecutionStatus {
             (Self::Suspended, _) => Err("execution is still suspended"),
             (Self::Complete(None), None) => Ok(None),
             (Self::Complete(Some(raw)), Some(ty)) => ReplyValue::from_scalar(ty, raw).map(Some),
-            (Self::CompleteList(v), Some(wings_abi::ValueType::ListRef)) => {
+            (Self::CompleteList(v), Some(wings_abi::ValueType::ListRef(_))) => {
                 Ok(Some(ReplyValue::IntList(v)))
             }
             (
                 Self::CompleteTypedList(v),
-                Some(wings_abi::ValueType::TypedListRef(_) | wings_abi::ValueType::MapRef(_)),
+                Some(wings_abi::ValueType::ListRef(_) | wings_abi::ValueType::MapRef(_)),
             ) => Ok(Some(ReplyValue::TypedList(v))),
             (Self::CompleteBytes(v), Some(wings_abi::ValueType::BytesRef)) => {
                 Ok(Some(ReplyValue::Bytes(v)))
@@ -385,17 +287,22 @@ impl ScalarProcess {
             Some(pool) => pool.clone(),
             None => default_stack_pool()?,
         };
+        let mut empty_bytes = BytePayload::default();
         let invocation = Invocation::new(
             self,
-            handler,
-            arguments,
-            false,
-            max_steps,
+            InvocationOptions {
+                handler,
+                inline_small: false,
+                effects_enabled: false,
+            },
+            TaskCallInput {
+                arguments,
+                max_steps,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut empty_bytes,
+            },
             controls,
             &pool,
-            false,
-            &ListPayload::default(),
-            &mut BytePayload::default(),
         )?;
         Ok(ScalarExecution {
             process: self,
@@ -417,17 +324,22 @@ impl ScalarProcess {
         if self.module.manifest().handlers[handler].reply == Some(wings_abi::ValueType::Pid) {
             return Err("Pid reply requires an actor worker or scheduler".into());
         }
+        let mut empty_bytes = BytePayload::default();
         let invocation = Invocation::new(
             self,
-            handler,
-            arguments,
-            false,
-            max_steps,
+            InvocationOptions {
+                handler,
+                inline_small: false,
+                effects_enabled: false,
+            },
+            TaskCallInput {
+                arguments,
+                max_steps,
+                lists: ListPayload::empty_ref(),
+                bytes: &mut empty_bytes,
+            },
             || (cancellation.clone(), preemption.clone()),
             pool,
-            false,
-            &ListPayload::default(),
-            &mut BytePayload::default(),
         )?;
         Ok(ScalarExecution {
             process: self,
@@ -465,20 +377,31 @@ impl InvocationArgs {
     }
 }
 
+struct InvocationOptions {
+    handler: usize,
+    inline_small: bool,
+    effects_enabled: bool,
+}
+
 impl Invocation {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         process: &mut ScalarProcess,
-        handler: usize,
-        arguments: &[i64],
-        inline_small: bool,
-        max_steps: u64,
+        options: InvocationOptions,
+        input: TaskCallInput<'_>,
         controls: impl FnOnce() -> (CancellationToken, PreemptionToken),
         pool: &StackPool,
-        effects_enabled: bool,
-        lists: &ListPayload,
-        bytes: &mut BytePayload,
     ) -> Result<Self, String> {
+        let InvocationOptions {
+            handler,
+            inline_small,
+            effects_enabled,
+        } = options;
+        let TaskCallInput {
+            arguments,
+            max_steps,
+            lists,
+            bytes,
+        } = input;
         process.module.validate_pool(pool)?;
         if process
             .account
@@ -510,25 +433,27 @@ impl Invocation {
         let owned_arguments = InvocationArgs::from_slice(arguments, inline_small)?;
         let (cancellation, preemption) = controls();
         let coroutine = new_coroutine(
-            process.module.inner.entries[handler],
-            process.state,
-            owned_arguments,
-            max_steps,
+            abi::CoroutineSpec {
+                entry: process.module.inner.entries[handler],
+                state: process.state,
+                arguments: owned_arguments,
+                max_steps,
+                effects_enabled,
+                lists: lists.clone(),
+                bytes: std::mem::take(bytes),
+                module: Some(process.module.clone()),
+                handler_index: Some(handler),
+                output_types: [
+                    process.module.manifest().state,
+                    process.module.manifest().handlers[handler]
+                        .reply
+                        .unwrap_or(wings_abi::ValueType::Unit),
+                ],
+            },
             &cancellation,
             &preemption,
             stack,
             &mut process.heap,
-            effects_enabled,
-            lists.clone(),
-            bytes,
-            Some(process.module.clone()),
-            Some(handler),
-            [
-                process.module.manifest().state,
-                process.module.manifest().handlers[handler]
-                    .reply
-                    .unwrap_or(wings_abi::ValueType::Unit),
-            ],
         )?;
         Ok(Self {
             handler,
@@ -549,10 +474,7 @@ pub(super) fn reserve_control(pool: &StackPool) -> Result<Option<Reservation>, S
                 return Err(crate::RuntimeError::StackPoolUnbound.into());
             }
             account
-                .reserve(Resources {
-                    bytes: INVOCATION_OVERHEAD,
-                    ..Resources::default()
-                })
+                .reserve_bytes(INVOCATION_OVERHEAD)
                 .map_err(String::from)
         })
         .transpose()

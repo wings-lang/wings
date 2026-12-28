@@ -1,6 +1,5 @@
 use super::*;
-use crate::emit::{BudgetVars, ShadowRoots, emit_pure_scalar, is_pure_scalar, poll_control};
-use crate::sra::RecordAnalysis;
+use crate::emit::{emit_pure_scalar, is_pure_scalar, poll_control};
 
 pub(super) struct SuperblockResult {
     pub(super) next_index: usize,
@@ -8,29 +7,15 @@ pub(super) struct SuperblockResult {
     pub(super) prepaid_until: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn try_emit_superblock(
     module: &mut ObjectModule,
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context_ptr: Value,
-    control_ptr: Value,
-    budget: BudgetVars,
-    slow_signature: SigRef,
-    exit: Block,
-    roots: Option<ShadowRoots>,
-    function: &Function,
-    register_types: &[wings_abi::ValueType],
-    kind: BodyKind,
-    parameters: &[Value],
-    analysis: &RecordAnalysis,
-    plan: &wings_ir::RootPlan,
-    loops: &[super::control::LoopState],
-    registers: &mut Vec<Value>,
-    published_roots: &mut Option<&[usize]>,
-    deferred_steps: &mut usize,
+    emitter: &mut BodyEmitter<'_>,
     index: usize,
 ) -> Option<SuperblockResult> {
+    let function = &emitter.prepared.function;
+    let analysis = &emitter.prepared.analysis;
+    let plan = &emitter.prepared.plan;
     let is_superblock_op = |idx: usize| -> bool {
         is_pure_scalar(&function.instructions[idx].operation) || analysis.is_no_op_heap(idx)
     };
@@ -47,21 +32,21 @@ pub(super) fn try_emit_superblock(
     // instead of two. For rooted functions, only fold when the exact live-root
     // set at `index` matches the live-root set at `EndLoop` (which is true when
     // no references are defined or die across the pure-scalar tail `index..end`).
-    let end_loop_roots_match =
-        roots.is_none() || (end < function.instructions.len() && plan.at[index] == plan.at[end]);
+    let end_loop_roots_match = emitter.env.roots.is_none()
+        || (end < function.instructions.len() && plan.at[index] == plan.at[end]);
     let fold_end_loop = end_loop_roots_match
         && end < function.instructions.len()
         && matches!(function.instructions[end].operation, Operation::EndLoop(_))
-        && loops.last().is_some_and(|entry| !entry.3);
+        && emitter.loops.last().is_some_and(|entry| !entry.3);
     let extra_loop_steps = if fold_end_loop {
-        1 + loops.last().map_or(0, |entry| entry.2)
+        1 + emitter.loops.last().map_or(0, |entry| entry.2)
     } else {
         0
     };
     let is_tail = end == function.instructions.len() && (end - index) < 32;
     let block_steps = (end - index) + usize::from(is_tail) + extra_loop_steps;
-    let total_steps = *deferred_steps + block_steps;
-    if block_steps < 2 && *deferred_steps == 0 {
+    let total_steps = emitter.deferred_steps + block_steps;
+    if block_steps < 2 && emitter.deferred_steps == 0 {
         return None;
     }
     debug::set_location(module, builder, function.instructions[index].source);
@@ -70,40 +55,34 @@ pub(super) fn try_emit_superblock(
     // duplicating fast/slow machine code or a multi-argument join block.
     poll_control(
         builder,
-        pointer_type,
-        context_ptr,
-        control_ptr,
-        budget,
-        slow_signature,
-        exit,
-        roots,
+        &emitter.env,
         &plan.at[index],
-        *published_roots,
-        registers,
+        emitter.published_roots,
+        &emitter.registers,
         total_steps as i64,
     );
-    if *published_roots != Some(plan.at[index].as_slice()) {
-        *published_roots = None;
+    if emitter.published_roots != Some(plan.at[index].as_slice()) {
+        emitter.published_roots = None;
     }
-    *deferred_steps = 0;
+    emitter.deferred_steps = 0;
 
     for current in index..end {
         debug::set_location(module, builder, function.instructions[current].source);
         let value = if let Some(target) = analysis.forwarded[current] {
-            registers[target]
+            emitter.registers[target]
         } else if analysis.elided[current] {
             builder.ins().iconst(types::I64, 0)
         } else {
             emit_pure_scalar(
                 builder,
                 &function.instructions[current].operation,
-                frame::scalar_params(kind, parameters),
-                registers,
-                register_types,
-                exit,
+                frame::scalar_params(emitter.kind, &emitter.parameters),
+                &emitter.registers,
+                &emitter.register_types,
+                emitter.env.exit,
             )
         };
-        registers.push(value);
+        emitter.registers.push(value);
     }
     Some(SuperblockResult {
         next_index: end,

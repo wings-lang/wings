@@ -9,7 +9,9 @@ pub(super) union RootSlots {
 
 const _: () = assert!(std::mem::size_of::<RootSlots>() == 8);
 
+// SAFETY: `RootSlots` is exclusively owned by `ShadowRoots` and only holds plain `u64` words.
 unsafe impl Send for RootSlots {}
+// SAFETY: `ShadowRoots` exposes no interior mutability on `RootSlots`.
 unsafe impl Sync for RootSlots {}
 
 impl RootSlots {
@@ -59,8 +61,11 @@ impl ShadowRoots {
     fn release_slots(&mut self) {
         if self.capacity > 1 {
             let capacity = usize::from(self.capacity);
+            self.capacity = 1;
+            // SAFETY: `capacity > 1` selects the `heap` variant leaked from `Box<[u64]>` of length `capacity`.
             let raw =
                 unsafe { std::ptr::slice_from_raw_parts_mut(self.slots.heap.as_ptr(), capacity) };
+            // SAFETY: `raw` is uniquely owned and `self.capacity` is reset above to prevent double-free.
             unsafe { drop(Box::from_raw(raw)) };
         }
     }
@@ -76,8 +81,10 @@ impl ShadowRoots {
     #[inline]
     fn slots_mut(&mut self) -> &mut [u64] {
         if self.capacity == 1 {
+            // SAFETY: `capacity == 1` selects the `inline` union variant.
             unsafe { std::slice::from_mut(&mut self.slots.inline) }
         } else {
+            // SAFETY: `capacity > 1` selects the `heap` allocation of `capacity` initialized `u64`s.
             unsafe {
                 std::slice::from_raw_parts_mut(self.slots.heap.as_ptr(), usize::from(self.capacity))
             }
@@ -97,8 +104,10 @@ impl ShadowRoots {
     #[inline]
     pub(super) fn active_slice(&self) -> &[u64] {
         let slots = if self.capacity == 1 {
+            // SAFETY: `capacity == 1` selects the `inline` union variant.
             unsafe { std::slice::from_ref(&self.slots.inline) }
         } else {
+            // SAFETY: `capacity > 1` selects the `heap` allocation of `capacity` initialized `u64`s.
             unsafe {
                 std::slice::from_raw_parts(self.slots.heap.as_ptr(), usize::from(self.capacity))
             }

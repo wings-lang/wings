@@ -1,3 +1,6 @@
+//! LLVM native code generator for `wings-ir` actor programs: safepoints,
+//! precise shadow-stack GC root liveness, and module/bundle object emission.
+
 use std::fs;
 use std::path::Path;
 
@@ -14,9 +17,8 @@ use wings_abi::{
     STATUS_OVERFLOW, STATUS_STACK_EXHAUSTED, ScalarContext, ShadowFrame, host_target,
 };
 use wings_artifact::{
-    BUNDLE_FORMAT_VERSION, BundleManifest, DIRECT_META_SYMBOL, FORMAT_VERSION, INITIALIZER_SYMBOL,
-    Manifest, bundle_direct_handler_symbol, bundle_direct_meta_symbol, bundle_handler_symbol,
-    bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
+    ArtifactManifest, FORMAT_VERSION, MANIFEST_FILE, Manifest, direct_handler_symbol,
+    direct_meta_symbol, handler_symbol, initializer_symbol, library_name,
 };
 use wings_ir::{Comparison, Function, Operation, Operator, Program};
 
@@ -97,7 +99,7 @@ fn compile_app(
     let actors = programs
         .iter()
         .enumerate()
-        .map(|(index, program)| PreparedActor::new(program, Some(index)))
+        .map(|(index, program)| PreparedActor::new(program, index))
         .collect::<Result<Vec<_>, _>>()?;
     let bytes = compile_with_frame_feedback(&actors, MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)?;
     let manifests: Vec<_> = actors.into_iter().map(|actor| actor.manifest).collect();
@@ -111,15 +113,15 @@ fn compile_app(
         .filter(|(owner, _, _)| *owner == entry)
         .map(|(_, handler, target)| (handler.to_owned(), target.to_owned()))
         .collect();
-    let mut bundle = BundleManifest {
+    let mut bundle = ArtifactManifest {
         http_route: None,
         rpc: None,
-        format: BUNDLE_FORMAT_VERSION,
+        format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target()?.into(),
         entry,
         exports,
-        pid_targets,
+        pid_targets: Some(pid_targets),
         actors: manifests,
     };
     if let Some(rpc) = options.rpc {
@@ -140,7 +142,7 @@ pub fn build_app(
     fs::create_dir(directory).map_err(|error| format!("create new bundle directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
-        fs::write(directory.join("bundle.json"), bundle_bytes)
+        fs::write(directory.join(MANIFEST_FILE), bundle_bytes)
             .map_err(|error| error.to_string())?;
         native::build_port(programs, directory)?;
         Ok(())
@@ -159,17 +161,17 @@ pub fn build_with_frame_limit(
     if max_frame_bytes == 0 || max_frame_bytes > MAX_SCALAR_FRAME_BYTES {
         return Err("scalar frame limit must be within 1..=65536 bytes".into());
     }
-    let actor = PreparedActor::new(program, None)?;
+    let actor = PreparedActor::new(program, 0)?;
     let bytes = compile_with_frame_feedback(
         std::slice::from_ref(&actor),
         max_frame_bytes,
         ENTRY_STACK_MARGIN,
     )?;
-    let manifest_bytes = actor.manifest.encode()?;
+    let manifest_bytes = ArtifactManifest::single(actor.manifest).encode()?;
     fs::create_dir(directory).map_err(|error| format!("create new artifact directory: {error}"))?;
     let write_inner = (|| -> Result<(), String> {
         fs::write(directory.join(library_name()), bytes).map_err(|error| error.to_string())?;
-        fs::write(directory.join("manifest.json"), manifest_bytes)
+        fs::write(directory.join(MANIFEST_FILE), manifest_bytes)
             .map_err(|error| error.to_string())?;
         native::build_port(std::slice::from_ref(program), directory)?;
         Ok(())
@@ -235,18 +237,9 @@ fn compile_actor_into_module(
     literal_pool: &mut LiteralPool,
 ) -> Result<(), String> {
     let actor_index = actor.index;
-    let proc_symbol = |idx: usize| match actor_index {
-        Some(a) => format!("wings_actor_{a}_fn_{idx}"),
-        None => format!("wings_managed_function_{idx}"),
-    };
-    let init_symbol = match actor_index {
-        Some(a) => bundle_initializer_symbol(a),
-        None => INITIALIZER_SYMBOL.to_string(),
-    };
-    let meta_symbol = match actor_index {
-        Some(a) => bundle_direct_meta_symbol(a),
-        None => DIRECT_META_SYMBOL.to_string(),
-    };
+    let proc_symbol = |idx: usize| format!("wings_actor_{actor_index}_fn_{idx}");
+    let init_symbol = initializer_symbol(actor_index);
+    let meta_symbol = direct_meta_symbol(actor_index);
     let mut procedures = Vec::with_capacity(actor.procedures.len());
     for (index, procedure) in actor.procedures.iter().enumerate() {
         let mut proc_sig = module.make_signature();
@@ -264,13 +257,17 @@ fn compile_actor_into_module(
             module,
             &proc_symbol(index),
             &procedure.body,
-            index,
-            procedure.arity,
-            actor.handlers.len() as u32 + 1 + index as u32,
-            max_frame_bytes,
-            procedures[index],
-            &procedures,
-            literal_pool,
+            ProcedureSpec {
+                index,
+                arity: procedure.arity,
+                declared_id: procedures[index],
+                max_frame_bytes,
+            },
+            &mut body::BodyContext {
+                procedures: &procedures,
+                literal_pool,
+                fault_frame: actor.handlers.len() as u32 + 1 + index as u32,
+            },
         )?;
         procedure_frames.push(entry_frame);
     }
@@ -288,36 +285,38 @@ fn compile_actor_into_module(
         module,
         &init_symbol,
         &actor.initializer,
-        actor.handlers.len() as u32,
-        max_frame_bytes,
-        inline_frame_bytes,
-        Linkage::Export,
-        None,
-        &procedures,
-        literal_pool,
+        HandlerSpec {
+            max_frame_bytes,
+            inline_frame_bytes,
+            linkage: Linkage::Export,
+            declared_id: None,
+        },
+        &mut body::BodyContext {
+            procedures: &procedures,
+            literal_pool,
+            fault_frame: actor.handlers.len() as u32,
+        },
     )?;
     let mut direct_meta_bytes = Vec::with_capacity(actor.handlers.len() * 16);
     for (index, handler) in actor.handlers.iter().enumerate() {
-        let h_sym = match actor_index {
-            Some(a) => bundle_handler_symbol(a, index),
-            None => handler_symbol(index),
-        };
+        let h_sym = handler_symbol(actor_index, index);
         let (_, entry_frame) = compile_function(
             module,
             &h_sym,
             handler,
-            index as u32,
-            max_frame_bytes,
-            inline_frame_bytes,
-            Linkage::Export,
-            None,
-            &procedures,
-            literal_pool,
+            HandlerSpec {
+                max_frame_bytes,
+                inline_frame_bytes,
+                linkage: Linkage::Export,
+                declared_id: None,
+            },
+            &mut body::BodyContext {
+                procedures: &procedures,
+                literal_pool,
+                fault_frame: index as u32,
+            },
         )?;
-        let d_sym = match actor_index {
-            Some(a) => bundle_direct_handler_symbol(a, index),
-            None => direct_handler_symbol(index),
-        };
+        let d_sym = direct_handler_symbol(actor_index, index);
         let preview = summarize_direct_function(
             &handler.function,
             entry_frame,
@@ -362,19 +361,33 @@ fn compile_actor_into_module(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ProcedureSpec {
+    index: usize,
+    arity: usize,
+    declared_id: FuncId,
+    max_frame_bytes: u32,
+}
+
+struct HandlerSpec {
+    max_frame_bytes: u32,
+    inline_frame_bytes: u32,
+    linkage: Linkage,
+    declared_id: Option<FuncId>,
+}
+
 fn compile_procedure(
     module: &mut ObjectModule,
     name: &str,
     function: &PreparedBody,
-    proc_index: usize,
-    arity: usize,
-    fault_frame: u32,
-    max_frame_bytes: u32,
-    declared_id: FuncId,
-    procedures: &[FuncId],
-    literal_pool: &mut std::collections::HashMap<Vec<u8>, DataId>,
+    spec: ProcedureSpec,
+    body_ctx: &mut body::BodyContext<'_>,
 ) -> Result<(FuncId, u32), String> {
+    let ProcedureSpec {
+        index: proc_index,
+        arity,
+        declared_id,
+        max_frame_bytes,
+    } = spec;
     let (body, frame_bytes) = compile_body(
         module,
         name,
@@ -384,11 +397,7 @@ fn compile_procedure(
             arity,
         },
         max_frame_bytes,
-        &mut body::BodyContext {
-            procedures,
-            literal_pool,
-            fault_frame,
-        },
+        body_ctx,
     )?;
     let mut context = module.make_context();
     let pointer_type = module.target_config().pointer_type();
@@ -405,41 +414,16 @@ fn compile_procedure(
     let mut parameters = builder.block_params(entry).to_vec();
     let context_ptr = builder.context_parameter(pointer_type);
     parameters.truncate(arity);
-    let limit = builder.ins().load(
-        pointer_type,
-        MemFlags::new(),
-        context_ptr,
-        std::mem::offset_of!(ScalarContext, stack_limit) as i32,
-    );
     let fail_stack = builder.create_block();
     builder.set_cold_block(fail_stack);
-    let check_below = builder.create_block();
-    let missing = builder.ins().icmp_imm(IntCC::Equal, limit, 0);
-    builder
-        .ins()
-        .brif(missing, fail_stack, &[], check_below, &[]);
-
-    builder.switch_to_block(check_below);
-    let stack_pointer = builder.ins().get_stack_pointer(pointer_type);
-    let below_limit = builder
-        .ins()
-        .icmp(IntCC::UnsignedLessThan, stack_pointer, limit);
-    let check_margin = builder.create_block();
-    builder
-        .ins()
-        .brif(below_limit, fail_stack, &[], check_margin, &[]);
-
-    builder.switch_to_block(check_margin);
-    let available = builder.ins().isub(stack_pointer, limit);
-    let insufficient = builder.ins().icmp_imm(
-        IntCC::UnsignedLessThan,
-        available,
-        i64::from(frame_bytes + ENTRY_STACK_MARGIN),
+    body::frame::emit_entry_stack_check(
+        &mut builder,
+        pointer_type,
+        context_ptr,
+        frame_bytes + ENTRY_STACK_MARGIN,
+        fail_stack,
     );
-    let run_body = builder.create_block();
-    builder
-        .ins()
-        .brif(insufficient, fail_stack, &[], run_body, &[]);
+    builder.ins().return_call(body, &parameters);
 
     builder.switch_to_block(fail_stack);
     let exhausted = builder
@@ -447,9 +431,6 @@ fn compile_procedure(
         .iconst(types::I32, i64::from(STATUS_STACK_EXHAUSTED));
     let zero = builder.ins().iconst(types::I64, 0);
     builder.ins().return_(&[exhausted, zero]);
-
-    builder.switch_to_block(run_body);
-    builder.ins().return_call(body, &parameters);
     builder.seal_all_blocks();
     builder.finalize();
     module
@@ -465,25 +446,20 @@ fn compile_procedure(
     Ok((declared_id, frame_bytes + ENTRY_STACK_MARGIN))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn compile_function(
     module: &mut ObjectModule,
     name: &str,
     prepared: &PreparedBody,
-    fault_frame: u32,
-    max_frame_bytes: u32,
-    inline_frame_bytes: u32,
-    linkage: Linkage,
-    declared_id: Option<FuncId>,
-    procedures: &[FuncId],
-    literal_pool: &mut std::collections::HashMap<Vec<u8>, DataId>,
+    spec: HandlerSpec,
+    body_ctx: &mut body::BodyContext<'_>,
 ) -> Result<(FuncId, u32), String> {
+    let HandlerSpec {
+        max_frame_bytes,
+        inline_frame_bytes,
+        linkage,
+        declared_id,
+    } = spec;
     let is_leaf_handler = prepared.leaf;
-    let mut body_ctx = body::BodyContext {
-        procedures,
-        literal_pool,
-        fault_frame,
-    };
     if is_leaf_handler
         && max_frame_bytes >= inline_frame_bytes
         && prepared.function.instructions.len() <= 256
@@ -496,7 +472,7 @@ fn compile_function(
                 declared_id,
             },
             inline_frame_bytes,
-            &mut body_ctx,
+            body_ctx,
         )?
     {
         return Ok((identifier, frame_bytes + ENTRY_STACK_MARGIN));
@@ -511,7 +487,7 @@ fn compile_function(
             BodyKind::Handler
         },
         max_frame_bytes,
-        &mut body_ctx,
+        body_ctx,
     )?;
     let mut context = module.make_context();
     let pointer_type = module.target_config().pointer_type();
@@ -538,26 +514,15 @@ fn compile_function(
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
     let parameters = builder.block_params(entry).to_vec();
-    let limit = builder.ins().load(
+    let fail_stack = builder.create_block();
+    builder.set_cold_block(fail_stack);
+    body::frame::emit_entry_stack_check(
+        &mut builder,
         pointer_type,
-        MemFlags::new(),
         parameters[5],
-        std::mem::offset_of!(ScalarContext, stack_limit) as i32,
+        frame_bytes + ENTRY_STACK_MARGIN,
+        fail_stack,
     );
-    let missing = builder.ins().icmp_imm(IntCC::Equal, limit, 0);
-    fail_if(&mut builder, missing, STATUS_STACK_EXHAUSTED);
-    let stack_pointer = builder.ins().get_stack_pointer(pointer_type);
-    let below_limit = builder
-        .ins()
-        .icmp(IntCC::UnsignedLessThan, stack_pointer, limit);
-    fail_if(&mut builder, below_limit, STATUS_STACK_EXHAUSTED);
-    let available = builder.ins().isub(stack_pointer, limit);
-    let insufficient = builder.ins().icmp_imm(
-        IntCC::UnsignedLessThan,
-        available,
-        i64::from(frame_bytes + ENTRY_STACK_MARGIN),
-    );
-    fail_if(&mut builder, insufficient, STATUS_STACK_EXHAUSTED);
     builder.ins().return_call(
         body,
         &[
@@ -568,6 +533,12 @@ fn compile_function(
             parameters[4],
         ],
     );
+
+    builder.switch_to_block(fail_stack);
+    let exhausted = builder
+        .ins()
+        .iconst(types::I32, i64::from(STATUS_STACK_EXHAUSTED));
+    builder.ins().return_(&[exhausted]);
     builder.seal_all_blocks();
     builder.finalize();
     module
@@ -625,9 +596,7 @@ mod frame_feedback_tests {
 
         let program = Program {
             source_files: Vec::new(),
-            records: Vec::new(),
-            list_schemas: Vec::new(),
-            map_schemas: Vec::new(),
+            schemas: wings_abi::TypeSchemas::default(),
             external_actors: Vec::new(),
             name: "FrameFeedback".into(),
             state: ValueType::Int,
@@ -663,10 +632,10 @@ mod frame_feedback_tests {
             }],
         };
 
-        let actor = PreparedActor::new(&program, None).unwrap();
+        let actor = PreparedActor::new(&program, 0).unwrap();
         let object = compile_with_frame_feedback(&[actor], MAX_SCALAR_FRAME_BYTES, 128)
             .expect("inline rejection should converge to a wrapper");
-        let body_symbol = b"wings_scalar_handler_0_body";
+        let body_symbol = b"wings_actor_0_handler_0_body";
         assert!(
             object
                 .as_ref()

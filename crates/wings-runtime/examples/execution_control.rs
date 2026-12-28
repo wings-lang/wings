@@ -3,6 +3,7 @@ use std::path::Path;
 use wings_runtime::{CancellationToken, ScalarProcess};
 
 fn load(directory: &Path) -> ScalarProcess {
+    // SAFETY: `directory` is a trusted compiled Counter artifact passed via `--trusted`.
     unsafe { ScalarProcess::load_trusted(directory) }.expect("trusted Counter artifact")
 }
 

@@ -1,6 +1,6 @@
-use super::heap::emit_inline_slot_checked;
+use super::heap::{HeapEmitCtx, emit_inline_slot_checked};
 use super::heap_alloc::emit_inline_slot_alloc;
-use super::{BudgetVars, ShadowRoots, call_heap, publish_roots};
+use super::{FrameEnv, call_heap, publish_roots};
 use crate::*;
 
 pub(super) fn pack_triple(
@@ -154,17 +154,16 @@ pub(crate) fn emit_pin_shared_ref(
 /// `slot.generation` by 1 so stale capabilities are invalidated, and returns
 /// the new handle with zero `free_bits` or `heap_inline_allocs` traffic.
 /// Falls through to `fallback_alloc` whenever `donor` is shared, pinned, or stale.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_reuse_or_alloc(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
+    env: &FrameEnv,
     donor: Value,
     layout_id: u16,
-    field0: Value,
-    field1: Value,
+    [field0, field1]: [Value; 2],
     fallback_alloc: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
 ) -> Value {
+    let pointer_type = env.pointer_type;
+    let context = env.context_ptr;
     let slots_ptr = builder.ins().load(
         pointer_type,
         MemFlags::new(),
@@ -291,23 +290,18 @@ pub(super) fn emit_reuse_or_alloc(
     builder.block_params(done_block)[0]
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_inline_prepend_int(
     builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    budget: BudgetVars,
-    heap_signature: SigRef,
-    output: Value,
+    ctx: &HeapEmitCtx<'_>,
     value: usize,
     tail: usize,
     is_ref_head: bool,
-    donor: Option<Value>,
-    roots: Option<ShadowRoots>,
-    live: &[usize],
-    registers: &[Value],
-    exit: Block,
 ) -> Value {
+    let env = &ctx.env;
+    let pointer_type = env.pointer_type;
+    let context = env.context_ptr;
+    let output = ctx.output;
+    let registers = ctx.registers;
     let layout = if is_ref_head {
         wings_abi::HEAP_LAYOUT_CONS_REF_LIST
     } else {
@@ -359,67 +353,28 @@ pub(super) fn emit_inline_prepend_int(
             wings_abi::HEAP_SLOT_UNIQUE_OFFSET,
         );
     }
+    let fields = [registers[value], registers[tail]];
     let alloc_fresh = |builder: &mut FunctionBuilder<'_>| {
-        emit_inline_slot_alloc(
-            builder,
-            pointer_type,
-            context,
-            layout,
-            registers[value],
-            registers[tail],
-            roots,
-            live,
-            registers,
-            |builder| {
-                builder
-                    .ins()
-                    .store(MemFlags::new(), registers[tail], output, 0);
-                call_heap(
-                    builder,
-                    pointer_type,
-                    context,
-                    budget,
-                    heap_signature,
-                    slow_op,
-                    registers[value],
-                    output,
-                    exit,
-                )
-            },
-        )
+        emit_inline_slot_alloc(builder, ctx, layout, fields, |builder| {
+            builder
+                .ins()
+                .store(MemFlags::new(), registers[tail], output, 0);
+            call_heap(builder, env, slow_op, registers[value], output)
+        })
     };
-    let allocated = if let Some(donor_val) = donor {
-        emit_reuse_or_alloc(
-            builder,
-            pointer_type,
-            context,
-            donor_val,
-            layout,
-            registers[value],
-            registers[tail],
-            alloc_fresh,
-        )
+    let allocated = if let Some(donor_val) = ctx.donor {
+        emit_reuse_or_alloc(builder, env, donor_val, layout, fields, alloc_fresh)
     } else {
         alloc_fresh(builder)
     };
     builder.ins().jump(done, &[allocated]);
 
     builder.switch_to_block(slow_tail);
-    publish_roots(builder, pointer_type, roots, live, registers);
+    publish_roots(builder, pointer_type, env.roots, ctx.live, registers);
     builder
         .ins()
         .store(MemFlags::new(), registers[tail], output, 0);
-    let fallback = call_heap(
-        builder,
-        pointer_type,
-        context,
-        budget,
-        heap_signature,
-        slow_op,
-        registers[value],
-        output,
-        exit,
-    );
+    let fallback = call_heap(builder, env, slow_op, registers[value], output);
     builder.ins().jump(done, &[fallback]);
 
     builder.switch_to_block(done);

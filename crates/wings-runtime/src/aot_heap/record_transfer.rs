@@ -1,34 +1,38 @@
+use super::context::HeapContext;
 use super::*;
 
 pub(crate) unsafe fn export_record_reply(
     context: &mut ScalarContext,
     encoded: i64,
     root: u16,
-    records: Arc<[wings_abi::RecordSchema]>,
+    schemas: Arc<wings_abi::TypeSchemas>,
 ) -> Result<RecordReply, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
-    heap.typed_reference(wings_abi::ValueType::RecordRef(root), encoded)?;
-    let account = heap.account().clone();
-    let lease = match RecordReply::reserve_shared(&account, root, Arc::clone(&records)) {
+    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
+    let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
+    let account = {
+        let heap = ctx.heap();
+        heap.typed_reference(wings_abi::ValueType::RecordRef(root), encoded)?;
+        heap.account().clone()
+    };
+    let lease = match RecordReply::reserve_shared(&account, root, Arc::clone(&schemas)) {
         Ok(lease) => lease,
         Err(STATUS_HEAP_EXHAUSTED) => {
-            unsafe { &mut *pointer }.heap.drop_spare_buffer();
-            RecordReply::reserve_shared(&account, root, Arc::clone(&records))?
+            ctx.heap_mut().heap.drop_spare_buffer();
+            RecordReply::reserve_shared(&account, root, Arc::clone(&schemas))?
         }
         Err(err) => return Err(err),
     };
-    let expansion =
-        wings_abi::expand_record_schema(&records, root).map_err(|_| STATUS_REPLY_REJECTED)?;
+    let expansion = wings_abi::expand_record_schema(&schemas.records, root)
+        .map_err(|_| STATUS_REPLY_REJECTED)?;
     let mut arguments = [0; 64];
     let mut references = [0; 64];
     let mut lists = ListPayload::default();
     let mut count = 0;
     collect_record_fields(
-        context,
+        &mut ctx,
         encoded,
         root,
-        &records,
+        &schemas.records,
         &mut arguments,
         &mut references,
         &mut count,
@@ -44,19 +48,17 @@ pub(crate) unsafe fn export_record_reply(
         }
         lists.mask |= 1u64 << index;
         if ty.is_map() {
-            let exported = unsafe {
-                super::typed_map::export_typed_map_root(
-                    context,
-                    references[index] as i64,
-                    STATUS_REPLY_REJECTED,
-                )
-            }?;
+            let exported = super::typed_map::export_typed_map_root_ctx(
+                &mut ctx,
+                references[index] as i64,
+                STATUS_REPLY_REJECTED,
+            )?;
             typed_entries.push((index as u8, exported));
             arguments[index] = ListPayload::encode(0, 0);
             continue;
         }
         let is_ref_cons = {
-            let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+            let heap = ctx.heap();
             let reference = heap
                 .list_reference(references[index])
                 .map_err(|_| STATUS_INVALID_ROOT)?;
@@ -65,13 +67,11 @@ pub(crate) unsafe fn export_record_reply(
                 .map_err(|_| STATUS_INVALID_ROOT)?
         };
         if is_ref_cons {
-            let exported = unsafe {
-                super::typed_transfer::export_typed_list_root(
-                    context,
-                    references[index] as i64,
-                    STATUS_REPLY_REJECTED,
-                )
-            }?;
+            let exported = super::typed_transfer::export_typed_list_root_ctx(
+                &mut ctx,
+                references[index] as i64,
+                STATUS_REPLY_REJECTED,
+            )?;
             typed_entries.push((index as u8, exported));
             arguments[index] = ListPayload::encode(0, 0);
             continue;
@@ -81,8 +81,8 @@ pub(crate) unsafe fn export_record_reply(
         let mut scratch = [0i64; crate::message_values::MAX_LIST_ELEMENTS];
         let mut scratch_len = 0usize;
         loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
+            ctx.checkpoint(true)?;
+            let heap = ctx.heap();
             if let Some(copied) = heap
                 .list_int_slice_copy(current, &mut scratch[scratch_len..])
                 .map_err(|_| STATUS_REPLY_REJECTED)?
@@ -127,8 +127,7 @@ pub(crate) unsafe fn export_record_reply(
         ) {
             continue;
         }
-        let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
-        let reference = heap.typed_reference(*ty, references[index] as i64)?;
+        let reference = ctx.heap().typed_reference(*ty, references[index] as i64)?;
         refs[index] = Some(reference);
         if matches!(
             ty,
@@ -139,16 +138,14 @@ pub(crate) unsafe fn export_record_reply(
             bytes_mask |= 1u64 << index;
         }
     }
-    let bytes = unsafe {
-        super::transfer::export_heap_buffers(
-            context,
-            &mut arguments[..count],
-            &refs[..count],
-            bytes_mask,
-            string_mask,
-            STATUS_REPLY_REJECTED,
-        )
-    }?;
+    let bytes = super::transfer::export_heap_buffers(
+        &mut ctx,
+        &mut arguments[..count],
+        &refs[..count],
+        bytes_mask,
+        string_mask,
+        STATUS_REPLY_REJECTED,
+    )?;
     let payload = crate::host::values::HostMessage {
         arguments,
         count,
@@ -158,9 +155,8 @@ pub(crate) unsafe fn export_record_reply(
     RecordReply::from_parts(lease, payload).map_err(|_| STATUS_INVALID_ROOT)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_record_fields(
-    context: &mut ScalarContext,
+    ctx: &mut HeapContext<'_>,
     encoded: i64,
     schema: u16,
     records: &[wings_abi::RecordSchema],
@@ -168,21 +164,23 @@ fn collect_record_fields(
     references: &mut [u64; 64],
     count: &mut usize,
 ) -> Result<(), u32> {
-    crate::execution::runtime_checkpoint(context, true)?;
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
-    let reference = heap.typed_reference(wings_abi::ValueType::RecordRef(schema), encoded)?;
+    ctx.checkpoint(true)?;
     let record = records
         .get(usize::from(schema))
         .ok_or(STATUS_INVALID_ROOT)?;
-    heap.named_layouts()
-        .get(usize::from(schema))
-        .filter(|layout| layout.count == record.fields.len())
-        .ok_or(STATUS_INVALID_ROOT)?;
+    let reference = {
+        let heap = ctx.heap();
+        let reference = heap.typed_reference(wings_abi::ValueType::RecordRef(schema), encoded)?;
+        heap.named_layouts()
+            .get(usize::from(schema))
+            .filter(|layout| layout.count == record.fields.len())
+            .ok_or(STATUS_INVALID_ROOT)?;
+        reference
+    };
     for (field_index, (_, ty)) in record.fields.iter().enumerate() {
-        crate::execution::runtime_checkpoint(context, true)?;
-        let value = unsafe { pointer.as_ref() }
-            .ok_or(STATUS_INVALID_ROOT)?
+        ctx.checkpoint(true)?;
+        let value = ctx
+            .heap()
             .heap
             .get(reference, field_index)
             .map_err(|_| STATUS_INVALID_ROOT)?;
@@ -191,7 +189,7 @@ fn collect_record_fields(
                 return Err(STATUS_INVALID_ROOT);
             };
             collect_record_fields(
-                context,
+                ctx,
                 nested_value.encoded() as i64,
                 *nested,
                 records,
@@ -217,17 +215,14 @@ fn collect_record_fields(
             }
             (wings_abi::ValueType::Unit, RecordValue::Unit) => arguments[index] = 0,
             (
-                ty @ (wings_abi::ValueType::ListRef
-                | wings_abi::ValueType::TypedListRef(_)
+                ty @ (wings_abi::ValueType::ListRef(_)
                 | wings_abi::ValueType::MapRef(_)
                 | wings_abi::ValueType::BytesRef
                 | wings_abi::ValueType::StringRef
                 | wings_abi::ValueType::JsonRef),
                 RecordValue::Ref(value),
             ) => {
-                unsafe { pointer.as_ref() }
-                    .ok_or(STATUS_INVALID_ROOT)?
-                    .typed_reference(ty, value.encoded() as i64)?;
+                ctx.heap().typed_reference(ty, value.encoded() as i64)?;
                 references[index] = value.encoded();
             }
             _ => return Err(STATUS_INVALID_ROOT),

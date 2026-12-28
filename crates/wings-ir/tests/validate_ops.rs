@@ -19,12 +19,13 @@ fn record_int(value: usize) -> Operation {
 fn valid_program() -> Program {
     Program {
         source_files: Vec::new(),
-        records: vec![wings_abi::RecordSchema {
-            name: "Boxed".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        }],
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            records: vec![wings_abi::RecordSchema {
+                name: "Boxed".into(),
+                fields: vec![("value".into(), ValueType::Int)],
+            }],
+            ..Default::default()
+        },
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
@@ -329,15 +330,16 @@ fn int_and_bool_to_string_validate_operand_and_result_types() {
 #[test]
 fn reference_list_operations_validate_element_types_and_root_inputs() {
     let mut program = valid_program();
+    program.schemas.lists = vec![ValueType::StringRef];
     program.handlers[0].reply = Some(ValueType::Int);
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
         instruction(ValueType::Int, Operation::State),
-        instruction(ValueType::ListRef, Operation::EmptyInts),
+        instruction(ValueType::ListRef(0), Operation::EmptyInts),
         instruction(ValueType::StringRef, Operation::StringLiteral("a".into())),
-        instruction(ValueType::ListRef, Operation::PrependRef(2, 1)),
+        instruction(ValueType::ListRef(0), Operation::PrependRef(2, 1)),
         instruction(ValueType::StringRef, Operation::HeadRef(3)),
-        instruction(ValueType::ListRef, Operation::TailRefs(3)),
+        instruction(ValueType::ListRef(0), Operation::TailRefs(3)),
         instruction(ValueType::Int, Operation::StringLen(4)),
         instruction(ValueType::Bool, Operation::IsEmptyInts(5)),
         instruction(
@@ -356,9 +358,9 @@ fn reference_list_operations_validate_element_types_and_root_inputs() {
 
     for (index, ty, operation) in [
         // PrependRef head must be a reference.
-        (3, ValueType::ListRef, Operation::PrependRef(0, 1)),
+        (3, ValueType::ListRef(0), Operation::PrependRef(0, 1)),
         // PrependRef tail must be a list.
-        (3, ValueType::ListRef, Operation::PrependRef(2, 2)),
+        (3, ValueType::ListRef(0), Operation::PrependRef(2, 2)),
         // HeadRef result must be a reference.
         (4, ValueType::Int, Operation::HeadRef(3)),
         // HeadRef input must be a list.
@@ -366,24 +368,32 @@ fn reference_list_operations_validate_element_types_and_root_inputs() {
         // TailRefs result must be a list.
         (5, ValueType::Int, Operation::TailRefs(3)),
         // TailRefs input must be a list.
-        (5, ValueType::ListRef, Operation::TailRefs(2)),
+        (5, ValueType::ListRef(0), Operation::TailRefs(2)),
+        // Scalar tail op cannot operate on a reference list.
+        (5, ValueType::ListRef(0), Operation::TailInts(3)),
     ] {
         let mut invalid = program.clone();
         invalid.handlers[0].function.instructions[index] = instruction(ty, operation);
         rejects(&invalid, "operand, type");
     }
+
+    // Out-of-bounds list schema index is rejected.
+    let mut oob = program.clone();
+    oob.handlers[0].function.instructions[1].ty = ValueType::ListRef(1);
+    assert!(oob.validate().is_err());
 }
 
 #[test]
 fn scalar_list_operations_reject_reference_elements_and_allow_request_ids() {
     let mut program = valid_program();
+    program.schemas.lists = vec![ValueType::Int];
     program.handlers[0].reply = Some(ValueType::Int);
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
         instruction(ValueType::Int, Operation::State),
-        instruction(ValueType::ListRef, Operation::EmptyInts),
+        instruction(ValueType::ListRef(0), Operation::EmptyInts),
         instruction(ValueType::StringRef, Operation::StringLiteral("a".into())),
-        instruction(ValueType::ListRef, Operation::PrependInt(0, 1)),
+        instruction(ValueType::ListRef(0), Operation::PrependInt(0, 1)),
         instruction(ValueType::Int, Operation::HeadInt(3)),
     ];
     function.state = 0;
@@ -395,7 +405,7 @@ fn scalar_list_operations_reject_reference_elements_and_allow_request_ids() {
     invalid.handlers[0].function.instructions[3].operation = Operation::PrependInt(2, 1);
     rejects(&invalid, "operand, type");
     // HeadInt cannot produce a reference-typed result.
-    for ty in [ValueType::StringRef, ValueType::ListRef] {
+    for ty in [ValueType::StringRef, ValueType::ListRef(0)] {
         let mut invalid = program.clone();
         invalid.handlers[0].function.instructions[4].ty = ty;
         rejects(&invalid, "operand, type");
@@ -403,13 +413,14 @@ fn scalar_list_operations_reject_reference_elements_and_allow_request_ids() {
 
     // RequestId is a scalar capability and may be stored in local lists.
     let mut request_list = valid_program();
+    request_list.schemas.lists = vec![ValueType::RequestId];
     request_list.handlers[0].reply = Some(ValueType::Bool);
     let function = &mut request_list.handlers[0].function;
     function.instructions = vec![
         instruction(ValueType::Int, Operation::State),
-        instruction(ValueType::ListRef, Operation::EmptyInts),
+        instruction(ValueType::ListRef(0), Operation::EmptyInts),
         instruction(ValueType::RequestId, Operation::NullRequestId),
-        instruction(ValueType::ListRef, Operation::PrependInt(2, 1)),
+        instruction(ValueType::ListRef(0), Operation::PrependInt(2, 1)),
         instruction(ValueType::RequestId, Operation::HeadInt(3)),
         instruction(
             ValueType::Bool,
@@ -482,7 +493,7 @@ fn async_hostcall_validates_shape_and_returns_request_id() {
         reply: None,
         source_parameters: None,
         context: vec![ValueType::Int],
-        completion: None,
+        completion: Some(ValueType::BytesRef),
         function: Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
@@ -619,13 +630,15 @@ fn uses_heap_detects_reference_use_across_all_program_parts() {
     // Reference state, initializer instructions and managed function
     // signatures each mark the program.
     let mut program = valid_program();
-    program.state = ValueType::ListRef;
+    program.schemas.lists = vec![ValueType::Int];
+    program.state = ValueType::ListRef(0);
     assert!(program.uses_heap());
     let mut program = valid_program();
+    program.schemas.lists = vec![ValueType::Int];
     program
         .initializer
         .instructions
-        .push(instruction(ValueType::ListRef, Operation::EmptyInts));
+        .push(instruction(ValueType::ListRef(0), Operation::EmptyInts));
     assert!(program.uses_heap());
     let mut program = valid_program();
     program.functions.push(Procedure {

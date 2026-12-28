@@ -127,7 +127,7 @@ fn build_app_explain_lists_retention_reasons_capabilities_and_routes() {
     }
     assert!(!stdout.contains("linked drivers:"), "{stdout}");
     let bundle: serde_json::Value =
-        serde_json::from_slice(&fs::read(project.0.join("out/bundle.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(project.0.join("out/manifest.json")).unwrap()).unwrap();
     let names: Vec<_> = bundle["actors"]
         .as_array()
         .unwrap()
@@ -148,8 +148,8 @@ fn build_app_explain_matches_between_first_build_and_cache_hit() {
     let explanation = |stdout: &str| stdout.split_once('\n').unwrap().1.to_string();
     assert_eq!(explanation(&first), explanation(&second));
     assert_eq!(
-        fs::read(project.0.join("first/bundle.json")).unwrap(),
-        fs::read(project.0.join("second/bundle.json")).unwrap()
+        fs::read(project.0.join("first/manifest.json")).unwrap(),
+        fs::read(project.0.join("second/manifest.json")).unwrap()
     );
     assert!(
         fs::read_dir(project.0.join("cache/builds"))
@@ -188,7 +188,7 @@ fn build_explain_without_entry_matches_implicit_bundle_entry_and_exports() {
         .unwrap();
     let stdout = assert_success(&output);
     let bundle: serde_json::Value =
-        serde_json::from_slice(&fs::read(out_no_main.join("bundle.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(out_no_main.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(bundle["entry"], "B");
     assert_eq!(bundle["exports"], json!([["B", "B"]]));
     assert!(stdout.contains("entry: B\n"), "{stdout}");
@@ -222,7 +222,7 @@ fn build_explain_without_entry_matches_implicit_bundle_entry_and_exports() {
         .unwrap();
     let stdout = assert_success(&output);
     let bundle: serde_json::Value =
-        serde_json::from_slice(&fs::read(out_with_main.join("bundle.json")).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(out_with_main.join("manifest.json")).unwrap()).unwrap();
     let _ = fs::remove_dir_all(&directory);
     assert_eq!(bundle["entry"], "Main");
     assert_eq!(bundle["exports"], json!([["Main", "Main"]]));

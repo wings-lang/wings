@@ -10,6 +10,13 @@ struct Expansion {
     local: HashMap<SourceId, (usize, usize)>,
 }
 
+struct ExpandRequest {
+    source: SourceId,
+    name: Name,
+    args: Vec<TypeExpr>,
+    dependencies: Vec<String>,
+}
+
 fn qualify(
     ty: &mut TypeExpr,
     module: &LoadedModule,
@@ -163,10 +170,12 @@ impl LoaderState<'_> {
                 .try_for_each(|arg| qualify(arg, caller, &mut dependencies));
             let result = valid.and_then(|()| {
                 self.expand_one(
-                    source,
-                    name.clone(),
-                    args,
-                    dependencies,
+                    ExpandRequest {
+                        source,
+                        name: name.clone(),
+                        args,
+                        dependencies,
+                    },
                     definitions,
                     &mut expansion,
                     &mut pending,
@@ -204,17 +213,19 @@ impl LoaderState<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn expand_one(
         &mut self,
-        source: SourceId,
-        mut name: Name,
-        args: Vec<TypeExpr>,
-        dependencies: Vec<String>,
+        request: ExpandRequest,
         definitions: &mut HashMap<String, DefId>,
         expansion: &mut Expansion,
         pending: &mut std::collections::VecDeque<(SourceId, usize)>,
     ) -> Result<(String, DefId), Diagnostic> {
+        let ExpandRequest {
+            source,
+            mut name,
+            args,
+            dependencies,
+        } = request;
         let span = name.span;
         let error = |message: &str| Diagnostic::error("M014", message, span);
         let (origin, cost) = if name.text == "Result" {

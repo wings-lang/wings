@@ -16,24 +16,28 @@ mod asymmetric_barrier {
     static ENABLED: OnceLock<bool> = OnceLock::new();
 
     pub(super) fn is_enabled() -> bool {
-        *ENABLED.get_or_init(|| unsafe {
-            let supported = libc::syscall(libc::SYS_membarrier, MEMBARRIER_CMD_QUERY, 0);
-            if supported < 0
-                || (supported & libc::c_long::from(MEMBARRIER_CMD_PRIVATE_EXPEDITED)) == 0
-            {
-                return false;
+        *ENABLED.get_or_init(|| {
+            // SAFETY: `SYS_membarrier` query and registration take integer commands and flags only.
+            unsafe {
+                let supported = libc::syscall(libc::SYS_membarrier, MEMBARRIER_CMD_QUERY, 0);
+                if supported < 0
+                    || (supported & libc::c_long::from(MEMBARRIER_CMD_PRIVATE_EXPEDITED)) == 0
+                {
+                    return false;
+                }
+                libc::syscall(
+                    libc::SYS_membarrier,
+                    MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED,
+                    0,
+                ) == 0
             }
-            libc::syscall(
-                libc::SYS_membarrier,
-                MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED,
-                0,
-            ) == 0
         })
     }
 
     #[inline]
     pub(super) fn synchronize() {
         if is_enabled() {
+            // SAFETY: `MEMBARRIER_CMD_PRIVATE_EXPEDITED` was registered in `is_enabled` and takes no pointers.
             unsafe {
                 libc::syscall(libc::SYS_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0);
             }
@@ -78,6 +82,7 @@ struct ThreadReader {
 
 impl Drop for ThreadReader {
     fn drop(&mut self) {
+        // SAFETY: `ReaderSlot`s are immortal once linked into `READER_HEAD`.
         let slot = unsafe { &*self.slot };
         slot.epoch.store(0, Ordering::Release);
         slot.claimed.store(false, Ordering::Release);
@@ -87,6 +92,7 @@ impl Drop for ThreadReader {
 fn acquire_reader_slot() -> *const ReaderSlot {
     let mut cursor = READER_HEAD.load(Ordering::Acquire);
     while !cursor.is_null() {
+        // SAFETY: Every node linked in `READER_HEAD` lives for the entire process lifetime.
         let slot = unsafe { &*cursor };
         if !slot.claimed.load(Ordering::Relaxed)
             && slot
@@ -105,8 +111,11 @@ fn acquire_reader_slot() -> *const ReaderSlot {
     }));
     let mut head = READER_HEAD.load(Ordering::Acquire);
     loop {
+        // SAFETY: `fresh` is exclusively owned until the CAS below publishes it to `READER_HEAD`.
         unsafe { (*fresh).next.store(head, Ordering::Relaxed) };
-        match READER_HEAD.compare_exchange_weak(head, fresh, Ordering::AcqRel, Ordering::Acquire) {
+        // `SeqCst` pairs with `synchronize_readers`'s post-barrier `READER_HEAD.load(SeqCst)`
+        // so a newly registering thread cannot be missed while reading a detached `FastSlot`.
+        match READER_HEAD.compare_exchange_weak(head, fresh, Ordering::SeqCst, Ordering::Acquire) {
             Ok(_) => return fresh,
             Err(actual) => head = actual,
         }
@@ -151,6 +160,7 @@ impl EpochGuard {
                         // subsequent `entry.load(Acquire)` cannot reorder before
                         // observing the epoch (free on x86-64 TSO).
                         let epoch = GLOBAL_EPOCH.load(Ordering::Acquire);
+                        // SAFETY: `reader.slot` is an immortal `ReaderSlot` claimed by this thread.
                         unsafe { &*reader.slot }
                             .epoch
                             .store(epoch, Ordering::Relaxed);
@@ -168,6 +178,7 @@ impl EpochGuard {
                         // at `<= retired_epoch`, or this reader observes the null
                         // entry and never touches the retired allocation.
                         let epoch = GLOBAL_EPOCH.load(Ordering::Acquire);
+                        // SAFETY: `reader.slot` is an immortal `ReaderSlot` claimed by this thread.
                         unsafe { &*reader.slot }
                             .epoch
                             .store(epoch, Ordering::Relaxed);
@@ -194,9 +205,10 @@ impl Drop for EpochGuard {
     #[inline]
     fn drop(&mut self) {
         if !self.nested {
+            // SAFETY: `self.slot` is an immortal `ReaderSlot` claimed by this thread.
             unsafe { &*self.slot }.epoch.store(0, Ordering::Release);
         }
-        // Safety: `EpochGuard` is `!Send` (holds raw pointers) and always
+        // SAFETY: `EpochGuard` is `!Send` (holds raw pointers) and always
         // drops on the same thread that created it while `THREAD_READER` is
         // still alive (within the `with_mailbox` stack frame).
         let depth = unsafe { &*self.depth };
@@ -206,10 +218,6 @@ impl Drop for EpochGuard {
 
 pub(in crate::scheduler) fn synchronize_readers(observation: Option<&locks::ContentionCounters>) {
     let retired_epoch = GLOBAL_EPOCH.fetch_add(1, Ordering::SeqCst);
-    let head = READER_HEAD.load(Ordering::Acquire);
-    if head.is_null() {
-        return;
-    }
     asymmetric_barrier::synchronize();
     if !asymmetric_barrier::is_enabled() {
         // Pair with the reader-side `fence(SeqCst)` in `EpochGuard::pin`: the
@@ -217,12 +225,19 @@ pub(in crate::scheduler) fn synchronize_readers(observation: Option<&locks::Cont
         // store precedes its entry load in real time.
         std::sync::atomic::fence(Ordering::SeqCst);
     }
+    // Load `READER_HEAD` after the process-wide barrier so any thread that
+    // newly registered before observing the detached slot is visible here.
+    let head = READER_HEAD.load(Ordering::SeqCst);
+    if head.is_null() {
+        return;
+    }
     let mut backoff = locks::Backoff::new();
     let mut failures = 0u64;
     let mut yields = 0u64;
     let mut contended_at = None;
     let mut cursor = head;
     while !cursor.is_null() {
+        // SAFETY: Every node linked in `READER_HEAD` lives for the entire process lifetime.
         let slot = unsafe { &*cursor };
         loop {
             let active = slot.epoch.load(Ordering::Acquire);
@@ -260,7 +275,9 @@ pub(in crate::scheduler) struct FastSlot {
     entry: AtomicPtr<SharedMailboxInner>,
 }
 
+// SAFETY: `FastSlot` owns an `Arc::into_raw` `SharedMailboxInner` (`Send + Sync`) pointer.
 unsafe impl Send for FastSlot {}
+// SAFETY: Concurrent readers pin an RCU epoch and access `entry` via Acquire/Release atomics.
 unsafe impl Sync for FastSlot {}
 
 const _: () = assert!(std::mem::size_of::<FastSlot>() == 16);
@@ -278,6 +295,7 @@ impl Drop for FastSlot {
     fn drop(&mut self) {
         let ptr = *self.entry.get_mut();
         if !ptr.is_null() {
+            // SAFETY: Exclusive `&mut self` drop reclaims the `Arc::into_raw` owned by this slot.
             unsafe {
                 drop(Arc::from_raw(ptr));
             }
@@ -290,6 +308,7 @@ impl Drop for FastSlot {
 /// execute outside the global scheduler lock.
 pub(in crate::scheduler) struct DetachedFastSlot(*mut SharedMailboxInner);
 
+// SAFETY: `DetachedFastSlot` uniquely owns a detached `Arc<SharedMailboxInner>` (`Send + Sync`).
 unsafe impl Send for DetachedFastSlot {}
 
 impl DetachedFastSlot {
@@ -297,6 +316,7 @@ impl DetachedFastSlot {
         let ptr = self.0;
         std::mem::forget(self);
         synchronize_readers(observation);
+        // SAFETY: `synchronize_readers` completed the grace period so no reader can access `ptr`.
         unsafe {
             drop(Arc::from_raw(ptr));
         }
@@ -313,6 +333,7 @@ impl DetachedFastSlot {
         for slot in slots.drain(..) {
             let ptr = slot.0;
             std::mem::forget(slot);
+            // SAFETY: `synchronize_readers` completed the grace period for every detached slot in `slots`.
             unsafe {
                 drop(Arc::from_raw(ptr));
             }
@@ -323,6 +344,7 @@ impl DetachedFastSlot {
 impl Drop for DetachedFastSlot {
     fn drop(&mut self) {
         synchronize_readers(None);
+        // SAFETY: `synchronize_readers` completed the grace period so no reader can access `self.0`.
         unsafe {
             drop(Arc::from_raw(self.0));
         }
@@ -370,14 +392,12 @@ impl FastSlot {
         if ptr.is_null() || self.generation.load(Ordering::Acquire) != generation {
             return None;
         }
-        // Safety: `_guard` pins this thread at an epoch `<= retired_epoch` for
-        // any concurrent `clear`/`set` that removes `ptr`, so `ptr` remains
-        // valid for the entire duration of `f`. `ManuallyDrop` borrows the
-        // `Arc` without touching its refcount.
-        let mailbox = std::mem::ManuallyDrop::new(SharedMailbox {
-            inner: unsafe { Arc::from_raw(ptr) },
-        });
-        if mailbox.is_retired() {
+        // SAFETY: `_guard` pins this thread at an epoch `<= retired_epoch` for any concurrent
+        // `clear`/`set` that removes `ptr`, so `ptr` stays valid for `f`; `ManuallyDrop` borrows
+        // the `Arc` without altering its refcount.
+        let inner = unsafe { Arc::from_raw(ptr) };
+        let mailbox = std::mem::ManuallyDrop::new(SharedMailbox { inner });
+        if mailbox.inner.generation != generation || mailbox.is_retired() {
             return None;
         }
         Some(f(&mailbox))

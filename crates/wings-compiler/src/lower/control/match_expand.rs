@@ -248,7 +248,7 @@ impl Lowerer<'_> {
                     ("Reply", "Failed") => 2,
                     _ => return Err("unexpected binding on unit builtin variant".into()),
                 };
-                let field_ty = self.records[usize::from(schema_idx)].fields[field_idx].1;
+                let field_ty = self.schemas.records[usize::from(schema_idx)].fields[field_idx].1;
                 out.push((field_idx, field_ty, subpat));
             }
             return Ok(out);

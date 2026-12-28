@@ -327,6 +327,8 @@ fn main() {
     let runtime = ResourceAccount::runtime_accounted(limits()).unwrap();
     let baseline = runtime.used();
     let tenant = runtime.tenant_accounted(limits()).unwrap();
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let module =
         unsafe { ScalarModule::load_accounted(Path::new(&arguments[1]), &runtime) }.unwrap();
     direct(&module, &tenant);

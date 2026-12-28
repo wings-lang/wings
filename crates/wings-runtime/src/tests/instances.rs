@@ -181,8 +181,10 @@ fn detached_heap_rejects_other_accounts_without_losing_ownership_or_budget() {
 fn list_message_schema_and_canonical_segments_are_checked_before_execution() {
     use crate::message_values::ListPayload;
     let mut module = module();
-    Arc::get_mut(&mut module.inner).unwrap().manifest.handlers[0].parameters = vec![
-        ("list".into(), ValueType::ListRef),
+    let manifest = &mut Arc::get_mut(&mut module.inner).unwrap().manifest;
+    manifest.schemas.lists = vec![ValueType::Int];
+    manifest.handlers[0].parameters = vec![
+        ("list".into(), ValueType::ListRef(0)),
         ("scalar".into(), ValueType::Int),
         ("flag".into(), ValueType::Bool),
     ];

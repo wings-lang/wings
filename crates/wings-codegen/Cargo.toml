@@ -22,3 +22,6 @@ cc = "1"
 
 [features]
 transfer-probe = []
+
+[lints]
+workspace = true

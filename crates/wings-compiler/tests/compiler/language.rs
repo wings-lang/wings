@@ -51,11 +51,12 @@ fn build_manifest_records_function_names_and_source_lines() {
     build(&check(source), &artifact).unwrap();
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(artifact.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["handlers"][0]["source_line"], 8);
-    assert_eq!(manifest["functions"][0]["name"], "inner");
-    assert_eq!(manifest["functions"][0]["source_line"], 2);
-    assert_eq!(manifest["functions"][1]["name"], "outer");
-    assert_eq!(manifest["functions"][1]["source_line"], 7);
+    let actor = &manifest["actors"][0];
+    assert_eq!(actor["handlers"][0]["source_line"], 8);
+    assert_eq!(actor["functions"][0]["name"], "inner");
+    assert_eq!(actor["functions"][0]["source_line"], 2);
+    assert_eq!(actor["functions"][1]["name"], "outer");
+    assert_eq!(actor["functions"][1]["source_line"], 7);
 }
 
 #[test]
@@ -274,7 +275,7 @@ fn session_service_with_typed_reply_and_exit_reason_builds_bundle() {
         bundle.as_os_str(),
     ]);
     assert_exit(&output, 0);
-    assert!(bundle.join("bundle.json").is_file());
+    assert!(bundle.join("manifest.json").is_file());
 }
 
 #[test]

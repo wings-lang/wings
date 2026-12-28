@@ -24,6 +24,8 @@ fn phase(name: &str, elapsed_ns: u128, roundtrip_ns: f64) {
 fn hold_stack(yielder: &Yielder<bool, ()>, frames: usize) {
     let mut bytes = [0u8; 4096];
     for index in (0..bytes.len()).step_by(64) {
+        // SAFETY: `index < bytes.len()` (4096), so `bytes.as_mut_ptr().add(index)`
+        // points to an initialized, aligned `u8` inside the stack-local `bytes` array.
         unsafe {
             bytes
                 .as_mut_ptr()
@@ -137,6 +139,7 @@ fn probe_runtime(mode: &str, count: usize, directory: &Path) {
     ));
     let cancellation = CancellationToken::default();
     let preemption = PreemptionToken::default();
+    // SAFETY: `directory` is the trusted compiled probe artifact passed on the CLI.
     let module = unsafe { ScalarModule::load_trusted(directory) }.expect("trusted probe module");
     let mut warmup = module.instantiate().expect("trusted probe");
     assert_eq!(warmup.invoke("work", &[7]), Ok(Some(1464)));
@@ -154,6 +157,7 @@ fn probe_runtime(mode: &str, count: usize, directory: &Path) {
             if mode.starts_with("shared-") {
                 module.instantiate().expect("shared instance")
             } else {
+                // SAFETY: `directory` is the trusted compiled probe artifact passed on the CLI.
                 unsafe { ScalarProcess::load_trusted(directory) }.expect("trusted probe")
             }
         })

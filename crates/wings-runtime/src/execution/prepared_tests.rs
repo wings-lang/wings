@@ -72,12 +72,14 @@ fn prepared_fiber_into_ready_task_runs_and_recycles() {
     let task = match prepared.into_ready_task(
         &fibers,
         process,
-        handler,
-        &[],
-        None,
-        64,
+        FiberCall {
+            handler,
+            arguments: &[],
+            payload: None,
+            max_steps: 64,
+            inline: None,
+        },
         &cancellation,
-        None,
     ) {
         Ok(task) => task,
         Err(_) => panic!("into_ready_task failed"),
@@ -113,14 +115,18 @@ fn prepared_fiber_run_first_slice_completes_and_suspends() {
     let (process, snapshot, result) = match prepared.run_first_slice(
         &mut fibers,
         process,
-        handler,
-        &[],
-        None,
-        64,
-        64,
-        cancellation.flag.word(),
+        FiberCall {
+            handler,
+            arguments: &[],
+            payload: None,
+            max_steps: 64,
+            inline: None,
+        },
+        FirstSliceControl {
+            slice_steps: 64,
+            cancellation: cancellation.flag.word(),
+        },
         || cancellation.clone(),
-        None,
     ) {
         Ok(value) => value,
         Err(_) => panic!("run_first_slice should complete"),
@@ -135,14 +141,18 @@ fn prepared_fiber_run_first_slice_completes_and_suspends() {
     let task = match prepared.run_first_slice(
         &mut fibers,
         process,
-        handler,
-        &[1],
-        None,
-        64,
-        1,
-        cancellation.flag.word(),
+        FiberCall {
+            handler,
+            arguments: &[1],
+            payload: None,
+            max_steps: 64,
+            inline: None,
+        },
+        FirstSliceControl {
+            slice_steps: 1,
+            cancellation: cancellation.flag.word(),
+        },
         || cancellation.clone(),
-        None,
     ) {
         Err(task) => task,
         Ok(_) => panic!("run_first_slice should suspend"),
@@ -171,7 +181,18 @@ fn prepared_fiber_missing_coroutine_reports_errors() {
 
     let process = module.instantiate_in_pool(&pool).unwrap();
     let prepared = missing_coroutine_prepared(&pool);
-    let result = prepared.into_ready_task(&fibers, process, 0, &[], None, 64, &cancellation, None);
+    let result = prepared.into_ready_task(
+        &fibers,
+        process,
+        FiberCall {
+            handler: 0,
+            arguments: &[],
+            payload: None,
+            max_steps: 64,
+            inline: None,
+        },
+        &cancellation,
+    );
     assert!(result.is_err());
     drop(result);
 
@@ -180,14 +201,18 @@ fn prepared_fiber_missing_coroutine_reports_errors() {
     match prepared.run_first_slice(
         &mut fibers,
         process,
-        0,
-        &[],
-        None,
-        64,
-        64,
-        cancellation.flag.word(),
+        FiberCall {
+            handler: 0,
+            arguments: &[],
+            payload: None,
+            max_steps: 64,
+            inline: None,
+        },
+        FirstSliceControl {
+            slice_steps: 64,
+            cancellation: cancellation.flag.word(),
+        },
         || cancellation.clone(),
-        None,
     ) {
         Ok((_, snapshot, result)) => {
             assert_eq!(snapshot.phase, ExecutionPhase::Failed);
@@ -277,16 +302,20 @@ fn prepared_direct_run_parts_covers_success_and_failure_snapshots() {
 
     let get = module.handler("Get").unwrap().index;
     let (snapshot, result) = prepared.run_parts(
-        &module,
-        &mut state,
-        &mut failed,
-        &mut heap,
-        get,
-        &[],
-        64,
-        64,
-        flag,
-        None,
+        ProcessStateMut {
+            module: &module,
+            state: &mut state,
+            failed: &mut failed,
+            heap: &mut heap,
+        },
+        DirectCall {
+            handler: get,
+            arguments: &[],
+            max_steps: 64,
+            slice_steps: 64,
+            cancellation: flag,
+            inline: None,
+        },
         &mut batch,
     );
     assert_eq!(snapshot.phase, ExecutionPhase::Complete);
@@ -295,16 +324,20 @@ fn prepared_direct_run_parts_covers_success_and_failure_snapshots() {
 
     let fail = module.handler("Fail").unwrap().index;
     let (snapshot, result) = prepared.run_parts(
-        &module,
-        &mut state,
-        &mut failed,
-        &mut heap,
-        fail,
-        &[],
-        64,
-        64,
-        flag,
-        None,
+        ProcessStateMut {
+            module: &module,
+            state: &mut state,
+            failed: &mut failed,
+            heap: &mut heap,
+        },
+        DirectCall {
+            handler: fail,
+            arguments: &[],
+            max_steps: 64,
+            slice_steps: 64,
+            cancellation: flag,
+            inline: None,
+        },
         &mut batch,
     );
     assert_eq!(snapshot.phase, ExecutionPhase::Failed);

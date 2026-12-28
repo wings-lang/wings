@@ -1,6 +1,6 @@
 use super::*;
 use wings_abi::ValueType::{Bool, BytesRef, Float, Int, RecordRef, StringRef, Unit};
-use wings_ir::Operator;
+use wings_ir::{Operator, SendTarget};
 
 fn inst(ty: ValueType, operation: Operation) -> Instruction {
     Instruction {
@@ -321,7 +321,8 @@ fn escaping_records_survive_reply_and_delivery() {
         if delivery {
             body.instructions.push(inst(
                 Unit,
-                Operation::SendSelf {
+                Operation::Send {
+                    target: SendTarget::SelfActor,
                     handler: 0,
                     arguments: vec![2],
                 },

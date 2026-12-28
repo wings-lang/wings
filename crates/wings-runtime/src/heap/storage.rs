@@ -10,13 +10,16 @@ pub(super) fn allocate_array<Value: Copy>(
     if layout.size() == 0 {
         return Err("record storage must have a nonzero allocation size".into());
     }
+    // SAFETY: `layout.size() > 0` was verified above.
     let pointer = unsafe { alloc(layout) }.cast::<Value>();
     if pointer.is_null() {
         return Err("record storage allocation failed".into());
     }
     for index in 0..length {
+        // SAFETY: `pointer` is freshly allocated for `length` `Value`s and `index < length`.
         unsafe { pointer.add(index).write(value) };
     }
+    // SAFETY: All `length` elements were initialized with `Layout::array::<Value>(length)`.
     Ok(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, length)) })
 }
 
@@ -109,10 +112,12 @@ pub(crate) fn try_box<T>(value: T) -> Result<Box<T>, &'static str> {
     const {
         assert!(std::mem::size_of::<T>() > 0);
     }
+    // SAFETY: Compile-time assert guarantees `size_of::<T>() > 0`.
     let pointer = unsafe { alloc(Layout::new::<T>()) }.cast::<T>();
     if pointer.is_null() {
         return Err("heap side storage allocation failed");
     }
+    // SAFETY: `pointer` is non-null, aligned, and uniquely owned for `Layout::new::<T>()`.
     unsafe {
         pointer.write(value);
         Ok(Box::from_raw(pointer))

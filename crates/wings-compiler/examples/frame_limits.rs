@@ -34,7 +34,7 @@ fn main() {
     let error =
         wings_compiler::build_with_frame_limit(&wings_compiler::check(&pressure), directory, 512)
             .unwrap_err();
-    assert!(error.contains("wings_scalar_handler_0") && error.contains("limit is 512"));
+    assert!(error.contains("wings_actor_0_handler_0") && error.contains("limit is 512"));
     assert!(!directory.exists());
     let managed = format!(
         "actor Pressure {{ state count = 0; fn work(seed: int) -> int {{ {bindings}; {total} }} on run(seed: int) -> int => work(seed) }}"
@@ -42,7 +42,7 @@ fn main() {
     let error =
         wings_compiler::build_with_frame_limit(&wings_compiler::check(&managed), directory, 512)
             .unwrap_err();
-    assert!(error.contains("wings_managed_function_0") && error.contains("limit is 512"));
+    assert!(error.contains("wings_actor_0_fn_0") && error.contains("limit is 512"));
     assert!(!directory.exists());
     wings_compiler::build(&wings_compiler::check(source), directory)
         .expect("default frame admission");

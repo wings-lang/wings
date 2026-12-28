@@ -140,17 +140,19 @@ impl Checker {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_struct_pattern(
         &mut self,
         name: &Name,
         fields: &[(Name, MatchPattern)],
-        pat_span: Span,
-        scrutinee_ty: &Type,
-        body_span: Span,
+        ctx: super::PatternMatchCtx<'_>,
         seen_bindings: &mut HashSet<String>,
         arm_scope: &mut HashMap<String, usize>,
     ) {
+        let super::PatternMatchCtx {
+            pat_span,
+            scrutinee_ty,
+            body_span,
+        } = ctx;
         let expected = Type::Struct(name.text.clone());
         self.require(&expected, scrutinee_ty, pat_span);
         let Some((sym, schema)) = self

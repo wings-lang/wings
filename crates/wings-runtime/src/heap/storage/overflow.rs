@@ -44,7 +44,18 @@ const OVERFLOW_TAG_LARGE: usize = 3;
 const OVERFLOW_TAG_POOL_LARGE: usize = 4;
 const OVERFLOW_TAG_POOL_SMALL: usize = 5;
 
+const _: () = {
+    assert!(std::mem::align_of::<[u64; SMALL_OVERFLOW_COUNT]>() >= 8);
+    assert!(std::mem::align_of::<[u64; FULL_OVERFLOW_COUNT]>() >= 8);
+    assert!(std::mem::align_of::<[u64; LARGE_OVERFLOW_COUNT]>() >= 8);
+    assert!(std::mem::align_of::<OverflowPool<SMALL_OVERFLOW_COUNT>>() >= 8);
+    assert!(std::mem::align_of::<OverflowPool<FULL_OVERFLOW_COUNT>>() >= 8);
+    assert!(std::mem::align_of::<OverflowPool<LARGE_OVERFLOW_COUNT>>() >= 8);
+};
+
+// SAFETY: `OverflowStorage` exclusively owns the boxed `[u64; N]` or `OverflowPool<N>` in `raw`.
 unsafe impl Send for OverflowStorage {}
+// SAFETY: `OverflowStorage` exposes no interior mutability on its owned allocation.
 unsafe impl Sync for OverflowStorage {}
 
 impl Drop for OverflowStorage {
@@ -63,47 +74,40 @@ impl OverflowStorage {
             return;
         }
         let ptr = raw & !OVERFLOW_TAG_MASK;
-        match raw & OVERFLOW_TAG_MASK {
-            OVERFLOW_TAG_FULL => {
-                unsafe { drop(Box::from_raw(ptr as *mut [u64; FULL_OVERFLOW_COUNT])) };
+        // SAFETY: `raw != 0` was stored via `Box::into_raw` with a tag matching its concrete type.
+        unsafe {
+            match raw & OVERFLOW_TAG_MASK {
+                OVERFLOW_TAG_FULL => drop(Box::from_raw(ptr as *mut [u64; FULL_OVERFLOW_COUNT])),
+                OVERFLOW_TAG_SMALL => drop(Box::from_raw(ptr as *mut [u64; SMALL_OVERFLOW_COUNT])),
+                OVERFLOW_TAG_LARGE => drop(Box::from_raw(ptr as *mut [u64; LARGE_OVERFLOW_COUNT])),
+                OVERFLOW_TAG_POOL => {
+                    drop(Box::from_raw(ptr as *mut OverflowPool<FULL_OVERFLOW_COUNT>))
+                }
+                OVERFLOW_TAG_POOL_SMALL => drop(Box::from_raw(
+                    ptr as *mut OverflowPool<SMALL_OVERFLOW_COUNT>,
+                )),
+                OVERFLOW_TAG_POOL_LARGE => drop(Box::from_raw(
+                    ptr as *mut OverflowPool<LARGE_OVERFLOW_COUNT>,
+                )),
+                _ => unreachable!(),
             }
-            OVERFLOW_TAG_SMALL => {
-                unsafe { drop(Box::from_raw(ptr as *mut [u64; SMALL_OVERFLOW_COUNT])) };
-            }
-            OVERFLOW_TAG_LARGE => {
-                unsafe { drop(Box::from_raw(ptr as *mut [u64; LARGE_OVERFLOW_COUNT])) };
-            }
-            OVERFLOW_TAG_POOL => {
-                unsafe { drop(Box::from_raw(ptr as *mut OverflowPool<FULL_OVERFLOW_COUNT>)) };
-            }
-            OVERFLOW_TAG_POOL_SMALL => {
-                unsafe {
-                    drop(Box::from_raw(
-                        ptr as *mut OverflowPool<SMALL_OVERFLOW_COUNT>,
-                    ))
-                };
-            }
-            OVERFLOW_TAG_POOL_LARGE => {
-                unsafe {
-                    drop(Box::from_raw(
-                        ptr as *mut OverflowPool<LARGE_OVERFLOW_COUNT>,
-                    ))
-                };
-            }
-            _ => unreachable!(),
         }
     }
 
     #[inline]
     fn as_one<const N: usize>(&self, tag: usize) -> Option<&[u64; N]> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag)
-            .then(|| unsafe { &*((self.raw & !OVERFLOW_TAG_MASK) as *const [u64; N]) })
+        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag).then(|| {
+            // SAFETY: Non-zero `raw` with matching `tag` points to a live boxed `[u64; N]`.
+            unsafe { &*((self.raw & !OVERFLOW_TAG_MASK) as *const [u64; N]) }
+        })
     }
 
     #[inline]
     fn as_one_mut<const N: usize>(&mut self, tag: usize) -> Option<&mut [u64; N]> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag)
-            .then(|| unsafe { &mut *((self.raw & !OVERFLOW_TAG_MASK) as *mut [u64; N]) })
+        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag).then(|| {
+            // SAFETY: `&mut self` grants exclusive access to the live boxed `[u64; N]`.
+            unsafe { &mut *((self.raw & !OVERFLOW_TAG_MASK) as *mut [u64; N]) }
+        })
     }
 
     #[inline]
@@ -123,14 +127,18 @@ impl OverflowStorage {
 
     #[inline]
     fn as_pool_ref<const N: usize>(&self, tag: usize) -> Option<&OverflowPool<N>> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag)
-            .then(|| unsafe { &*((self.raw & !OVERFLOW_TAG_MASK) as *const OverflowPool<N>) })
+        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag).then(|| {
+            // SAFETY: Non-zero `raw` with matching `tag` points to a live boxed `OverflowPool<N>`.
+            unsafe { &*((self.raw & !OVERFLOW_TAG_MASK) as *const OverflowPool<N>) }
+        })
     }
 
     #[inline]
     fn as_pool_mut_ref<const N: usize>(&mut self, tag: usize) -> Option<&mut OverflowPool<N>> {
-        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag)
-            .then(|| unsafe { &mut *((self.raw & !OVERFLOW_TAG_MASK) as *mut OverflowPool<N>) })
+        (self.raw != 0 && (self.raw & OVERFLOW_TAG_MASK) == tag).then(|| {
+            // SAFETY: `&mut self` grants exclusive access to the live boxed `OverflowPool<N>`.
+            unsafe { &mut *((self.raw & !OVERFLOW_TAG_MASK) as *mut OverflowPool<N>) }
+        })
     }
 
     #[inline]

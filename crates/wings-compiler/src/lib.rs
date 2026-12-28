@@ -1,3 +1,6 @@
+//! Wings compiler frontend orchestration: type-checked AST lowering to
+//! `wings-ir`, reachability pruning, and native module/application plans.
+
 mod lower;
 mod plan;
 

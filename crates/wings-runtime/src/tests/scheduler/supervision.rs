@@ -258,6 +258,7 @@ unsafe extern "C" fn supervised_initializer(
     if SUPERVISOR_INIT_FAILS.load(Ordering::SeqCst) {
         STATUS_DIVISION_BY_ZERO
     } else {
+        // SAFETY: Forwards the runtime-provided ABI arguments and `ScalarContext` to `initialize`.
         unsafe { initialize(state, a0, a1, a2, arguments, context) }
     }
 }

@@ -18,20 +18,12 @@ impl FlushQueue {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn flush_all(
         &mut self,
-        protocol: ServeProtocol,
-        adapter: &cli::Adapter,
-        entry: Option<ShardEntry<'_>>,
-        handle: &SchedulerHandle,
+        env: &DispatchEnv<'_>,
         storage: &ResourceAccount,
-        max_steps: u64,
         draining: bool,
-        slab: &mut ConnSlab,
-        pending_tracker: &mut PendingTracker,
-        poller: &mut ReactorPoller,
-        bufs: &mut ReactorBuffers,
+        state: &mut ReactorIoState,
         mut local: Option<&mut wings_runtime::LocalWorker>,
         now: Instant,
     ) {
@@ -44,7 +36,7 @@ impl FlushQueue {
             let token = self.tokens[idx];
             idx += 1;
             remaining -= 1;
-            let Some((slot, conn)) = slab.get_mut_by_token(token) else {
+            let Some((slot, conn)) = state.slab.get_mut_by_token(token) else {
                 continue;
             };
             conn.set_in_flush_list(false);
@@ -60,17 +52,8 @@ impl FlushQueue {
                 && !conn.close_after_write()
                 && conn.has_unconsumed_read()
             {
-                alive = drain_buffered_frames(
-                    protocol,
-                    conn,
-                    adapter,
-                    entry,
-                    handle,
-                    max_steps,
-                    bufs,
-                    local.as_deref_mut(),
-                    now,
-                );
+                alive =
+                    drain_buffered_frames(env, conn, &mut state.bufs, local.as_deref_mut(), now);
                 if alive && conn.has_write_pending() {
                     alive = conn.flush_write(now);
                 }
@@ -79,7 +62,7 @@ impl FlushQueue {
                 alive = false;
             }
             if !alive {
-                slab.close_slot(slot, poller);
+                state.slab.close_slot(slot, &mut state.poller);
                 continue;
             }
             if let Some((req_slot, deadline)) = conn
@@ -89,17 +72,18 @@ impl FlushQueue {
                 .map(|p| (p.request.slot(), p.request.deadline()))
             {
                 conn.set_in_pending_list(true);
-                if pending_tracker
+                if state
+                    .pending_tracker
                     .push(storage, token, req_slot, deadline)
                     .is_err()
                 {
-                    slab.close_slot(slot, poller);
+                    state.slab.close_slot(slot, &mut state.poller);
                     continue;
                 }
             }
-            conn.sync_poller(token, poller);
+            conn.sync_poller(token, &mut state.poller);
             if conn.evicted() {
-                slab.park(slot);
+                state.slab.park(slot);
             }
         }
         self.tokens.clear();

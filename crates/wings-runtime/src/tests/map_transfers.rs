@@ -9,6 +9,8 @@ unsafe extern "C" fn return_map(
     _arguments: *const i64,
     context: *mut ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext`; `map` is disjoint from `next`,
+    // `args` is a stack `[i64; 3]`, and `roots` is restored before `frame` leaves scope.
     unsafe {
         let Some(heap_call) = (*context).heap_call else {
             return STATUS_INVALID_CONTROL;
@@ -67,12 +69,13 @@ fn map_module() -> ScalarModule {
             context: vec![],
             completion: None,
         }],
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: vec![wings_abi::MapSchema {
-            key: ValueType::Int,
-            value: ValueType::Int,
-        }],
+        schemas: wings_abi::TypeSchemas {
+            maps: vec![wings_abi::MapSchema {
+                key: ValueType::Int,
+                value: ValueType::Int,
+            }],
+            ..wings_abi::TypeSchemas::default()
+        },
         uses_heap: true,
         capabilities: vec![],
         supervisor: None,
@@ -88,7 +91,7 @@ fn map_module() -> ScalarModule {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),

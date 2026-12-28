@@ -34,11 +34,11 @@ impl Lowerer<'_> {
             let types = self.resolve_map_span(receiver.span)?;
             let seed = match operation {
                 Collection::Keys => {
-                    let ty = schema::ensure_list_schema(types.0, &mut self.list_schemas)?;
+                    let ty = schema::ensure_list_schema(types.0, &mut self.schemas)?;
                     self.push(ty, Operation::EmptyInts)?
                 }
                 Collection::Values => {
-                    let ty = schema::ensure_list_schema(types.1, &mut self.list_schemas)?;
+                    let ty = schema::ensure_list_schema(types.1, &mut self.schemas)?;
                     self.push(ty, Operation::EmptyInts)?
                 }
                 _ => self.expression(&arguments[0])?,
@@ -109,7 +109,7 @@ impl Lowerer<'_> {
             });
         }
         let element = self.resolve_list_elem_span(span)?;
-        let ty = schema::ensure_list_schema(element, &mut self.list_schemas)?;
+        let ty = schema::ensure_list_schema(element, &mut self.schemas)?;
         let empty = self.push(ty, Operation::EmptyInts)?;
         let reversed = self.reduce_list(input, item, empty, |lower, acc, value| {
             let result = lower.callback(closure, &[value])?;
@@ -136,7 +136,7 @@ impl Lowerer<'_> {
             if self.opt_inner_type(item).is_some() {
                 item
             } else {
-                schema::ensure_opt_record(item, &mut self.records, &mut self.opt_schemas)?
+                schema::ensure_opt_record(item, &mut self.schemas, &mut self.opt_schemas)?
             }
         } else {
             ValueType::Bool
@@ -180,7 +180,7 @@ impl Lowerer<'_> {
     }
 
     fn extreme(&mut self, input: Register, item: ValueType, min: bool) -> Result<Register, String> {
-        let optional = schema::ensure_opt_record(item, &mut self.records, &mut self.opt_schemas)?;
+        let optional = schema::ensure_opt_record(item, &mut self.schemas, &mut self.opt_schemas)?;
         let empty = self.push(ValueType::Bool, Operation::IsEmptyInts(input))?;
         self.lower_branch_with(
             empty,
@@ -226,8 +226,11 @@ impl Lowerer<'_> {
 
     pub(crate) fn list_item_type(&self, list: Register) -> Result<ValueType, String> {
         match self.instructions[list].ty {
-            ValueType::ListRef => Ok(ValueType::Int),
-            ValueType::TypedListRef(index) => Ok(self.list_schemas[usize::from(index)]),
+            ValueType::ListRef(index) => self
+                .schemas
+                .as_ref()
+                .list_element(index)
+                .ok_or_else(|| "invalid list schema index".into()),
             _ => Err("expected a list".into()),
         }
     }

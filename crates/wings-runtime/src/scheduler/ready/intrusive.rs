@@ -25,6 +25,8 @@ impl IntrusiveReadyQueue {
     #[inline]
     pub(super) fn push_back(&mut self, mailbox: SharedMailbox) {
         let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
+        // SAFETY: `raw` is a valid owned `Arc` pointer not in any ready queue, and `self.tail`
+        // (when non-null) points to a live node owned by this queue under its lock.
         unsafe {
             debug_assert!((*raw).next_ready.load(Ordering::Relaxed).is_null());
             (*raw)
@@ -43,6 +45,7 @@ impl IntrusiveReadyQueue {
     #[inline]
     pub(super) fn push_front(&mut self, mailbox: SharedMailbox) {
         let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
+        // SAFETY: `raw` is a valid owned `Arc` pointer not yet linked in any ready queue.
         unsafe {
             debug_assert!((*raw).next_ready.load(Ordering::Relaxed).is_null());
             (*raw).next_ready.store(self.head, Ordering::Relaxed);
@@ -60,6 +63,7 @@ impl IntrusiveReadyQueue {
         if raw.is_null() {
             return None;
         }
+        // SAFETY: `raw` is non-null and owned by this queue via `Arc::into_raw` until unlinked below.
         let next = unsafe {
             (*raw)
                 .next_ready
@@ -71,6 +75,7 @@ impl IntrusiveReadyQueue {
         }
         self.len -= 1;
         Some(SharedMailbox {
+            // SAFETY: Transfers back the single strong `Arc` count stored when `raw` was pushed.
             inner: unsafe { Arc::from_raw(raw) },
         })
     }
@@ -79,25 +84,32 @@ impl IntrusiveReadyQueue {
         let mut prev: *mut SharedMailboxInner = std::ptr::null_mut();
         let mut cur = self.head;
         while !cur.is_null() {
-            let next = unsafe { (*cur).next_ready.load(Ordering::Relaxed) };
-            if unsafe { (*cur).slot as usize == slot } {
+            // SAFETY: Every node reachable from `self.head` is owned by this queue via `Arc::into_raw`.
+            let (next, cur_slot) = unsafe {
+                (
+                    (*cur).next_ready.load(Ordering::Relaxed),
+                    (*cur).slot as usize,
+                )
+            };
+            if cur_slot == slot {
                 if prev.is_null() {
                     self.head = next;
                 } else {
+                    // SAFETY: `prev` is the predecessor node owned by this queue.
                     unsafe { (*prev).next_ready.store(next, Ordering::Relaxed) };
                 }
                 if cur == self.tail {
                     self.tail = prev;
                 }
-                unsafe {
+                self.len -= 1;
+                // SAFETY: `cur` is now unlinked; clear its intrusive link and reclaim its owned `Arc`.
+                let inner = unsafe {
                     (*cur)
                         .next_ready
                         .store(std::ptr::null_mut(), Ordering::Relaxed);
-                }
-                self.len -= 1;
-                return Some(SharedMailbox {
-                    inner: unsafe { Arc::from_raw(cur) },
-                });
+                    Arc::from_raw(cur)
+                };
+                return Some(SharedMailbox { inner });
             }
             prev = cur;
             cur = next;

@@ -1,3 +1,7 @@
+//! Wings native actor runtime: actor isolation, preemptive multi-worker
+//! scheduling, precise per-process GC, three-level resource admission, and
+//! bounded host I/O capabilities.
+
 extern crate self as wings_runtime;
 
 use std::path::Path;
@@ -180,6 +184,7 @@ impl ScalarProcess {
     /// and final unloading on any owner thread, without loading-thread TLS
     /// dependencies or mutable native globals.
     pub unsafe fn load_trusted(directory: &Path) -> Result<Self, String> {
+        // SAFETY: Caller upholds `ScalarModule::load_trusted`'s native-code and ABI contract.
         unsafe { ScalarModule::load_trusted(directory) }?.instantiate()
     }
 
@@ -225,8 +230,19 @@ impl ScalarProcess {
         max_steps: u64,
         cancellation: Option<&CancellationToken>,
     ) -> Result<Option<i64>, String> {
-        if self.module.manifest().handlers[index].reply == Some(ValueType::ListRef) {
+        if self.module.manifest().handlers[index]
+            .reply
+            .is_some_and(|ty| self.module.manifest().schema_set().is_int_list(ty))
+        {
             return Err("list reply requires invoke_list or explicit execution".into());
+        }
+        if matches!(
+            self.module.manifest().handlers[index].reply,
+            Some(ValueType::ListRef(_) | ValueType::MapRef(_))
+        ) {
+            return Err(
+                "typed list or map reply requires invoke_value or explicit execution".into(),
+            );
         }
         if self.module.manifest().handlers[index].reply == Some(ValueType::BytesRef) {
             return Err("byte reply requires invoke_bytes or explicit execution".into());
@@ -297,7 +313,11 @@ impl ScalarProcess {
         cancellation: &CancellationToken,
     ) -> Result<IntListReply, String> {
         let handler = self.module.handler(name)?;
-        if handler.schema().reply != Some(ValueType::ListRef) {
+        if !handler
+            .schema()
+            .reply
+            .is_some_and(|ty| self.module.manifest().schema_set().is_int_list(ty))
+        {
             let _ = self.validate_handler(&handler, arguments)?;
             return Err("invoke_list requires an IntList reply".into());
         }
@@ -415,9 +435,7 @@ impl ScalarProcess {
             allow_pid,
             lists,
             bytes,
-            &self.module.manifest().records,
-            &self.module.manifest().list_schemas,
-            &self.module.manifest().map_schemas,
+            self.module.manifest().schema_set(),
         )
         .map_err(|_| String::from("handler argument count or scalar type mismatch"))?;
         Ok(handler.index)
@@ -433,33 +451,42 @@ impl ScalarProcess {
         record: Option<RecordReply>,
     ) -> Result<ExecutionStatus, String> {
         finish_invocation_parts(
-            &self.module,
-            &mut self.state,
-            &mut self.failed,
-            &mut self.heap,
+            execution::ProcessStateMut {
+                module: &self.module,
+                state: &mut self.state,
+                failed: &mut self.failed,
+                heap: &mut self.heap,
+            },
             index,
-            status,
-            output,
-            list,
-            bytes,
-            record,
+            execution::InvocationOutcome {
+                status,
+                output,
+                list,
+                bytes,
+                record,
+            },
         )
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn finish_invocation_parts(
-    module: &ScalarModule,
-    state: &mut i64,
-    failed: &mut bool,
-    heap: &mut Option<Box<aot_heap::AotHeap>>,
+    process: execution::ProcessStateMut<'_>,
     index: usize,
-    status: u32,
-    output: ScalarOutput,
-    list: Option<execution::ListReply>,
-    bytes: Option<reply::BufferReply>,
-    record: Option<RecordReply>,
+    outcome: execution::InvocationOutcome,
 ) -> Result<ExecutionStatus, String> {
+    let execution::ProcessStateMut {
+        module,
+        state,
+        failed,
+        heap,
+    } = process;
+    let execution::InvocationOutcome {
+        status,
+        output,
+        list,
+        bytes,
+        record,
+    } = outcome;
     if let Err(mut error) = check_status(status) {
         if let Some(heap) = heap.as_deref_mut() {
             heap.rollback_byte_undos();
@@ -476,13 +503,16 @@ pub(crate) fn finish_invocation_parts(
         *failed = true;
         return Err(error);
     }
+    let schemas = module.inner.manifest.schema_set();
     let handler_reply = module.inner.manifest.handlers[index].reply;
-    let reply = if (handler_reply == Some(ValueType::ListRef)
-        && matches!(list, Some(execution::ListReply::Int(_))))
-        || (matches!(
+    let is_int_list_reply = handler_reply.is_some_and(|ty| schemas.is_int_list(ty));
+    let is_typed_list_or_map_reply = !is_int_list_reply
+        && matches!(
             handler_reply,
-            Some(ValueType::TypedListRef(_) | ValueType::MapRef(_))
-        ) && matches!(list, Some(execution::ListReply::Typed(_))))
+            Some(ValueType::ListRef(_) | ValueType::MapRef(_))
+        );
+    let reply = if (is_int_list_reply && matches!(list, Some(execution::ListReply::Int(_))))
+        || (is_typed_list_or_map_reply && matches!(list, Some(execution::ListReply::Typed(_))))
         || (matches!(handler_reply, Some(ValueType::RecordRef(_))) && record.is_some())
         || matches!(
             (handler_reply, &bytes),
@@ -529,15 +559,10 @@ pub(crate) fn finish_invocation_parts(
         return Ok(ExecutionStatus::CompleteRecord(record));
     }
     match list {
-        Some(execution::ListReply::Int(list)) if handler_reply == Some(ValueType::ListRef) => {
+        Some(execution::ListReply::Int(list)) if is_int_list_reply => {
             Ok(ExecutionStatus::CompleteList(list))
         }
-        Some(execution::ListReply::Typed(list))
-            if matches!(
-                handler_reply,
-                Some(ValueType::TypedListRef(_) | ValueType::MapRef(_))
-            ) =>
-        {
+        Some(execution::ListReply::Typed(list)) if is_typed_list_or_map_reply => {
             Ok(ExecutionStatus::CompleteTypedList(list))
         }
         _ => Ok(ExecutionStatus::Complete(handler_reply.map(|_| reply))),

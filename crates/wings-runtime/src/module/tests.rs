@@ -15,12 +15,14 @@ fn embedded_bundle_reserves_before_parsing_and_refunds_failures() {
             ..Resources::default()
         })
         .unwrap();
+    // SAFETY: Malformed manifest `b"{}"` fails quota admission before mapping or executing code.
     let error = unsafe { ScalarModule::load_embedded_accounted(b"{}", &[1], &runtime) }
         .err()
         .unwrap();
     assert!(error.contains("resource_exhausted"), "{error}");
     drop(hold);
     assert_eq!(runtime.used(), before);
+    // SAFETY: Malformed manifest `b"{}"` fails JSON parsing before mapping or executing code.
     let error = unsafe { ScalarModule::load_embedded_accounted(b"{}", &[1], &runtime) }
         .err()
         .unwrap();
@@ -79,6 +81,7 @@ fn module_control_admission_precedes_path_resolution_and_rolls_back() {
             };
             let baseline = runtime.used();
             for _ in 0..2 {
+                // SAFETY: Empty path `""` fails admission or path resolution before loading any native object.
                 let error = unsafe { ScalarModule::load_accounted(missing, &runtime) }
                     .err()
                     .unwrap();
@@ -107,6 +110,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         ENTRIES.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe {
             (*context).output = wings_abi::ScalarOutput {
                 state,
@@ -120,9 +124,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
         ..Resources::default()
     };
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         format: wings_artifact::FORMAT_VERSION,
         abi: wings_abi::SCALAR_ABI_VERSION,
         target: wings_abi::host_target().unwrap().into(),
@@ -155,7 +157,7 @@ fn accounted_roots_reject_tool_modules_without_entering_or_consuming_images() {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),
@@ -222,6 +224,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         ENTRIES.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe {
             (*context).output = wings_abi::ScalarOutput {
                 state,
@@ -243,9 +246,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
         abi: wings_abi::SCALAR_ABI_VERSION,
         target: wings_abi::host_target().unwrap().into(),
         process: "Bounded".into(),
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         state: wings_abi::ValueType::Int,
         init_parameters: Vec::new(),
         init_source_parameters: None,
@@ -274,7 +275,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: Some(Arc::new(ModuleLease {
                 runtime: runtime.clone(),
@@ -379,9 +380,7 @@ fn module_data_and_charge_share_one_last_owner_even_across_threads() {
                 abi: wings_abi::SCALAR_ABI_VERSION,
                 target: wings_abi::host_target().unwrap().into(),
                 process: "Lease".into(),
-                records: Vec::new(),
-                list_schemas: Vec::new(),
-                map_schemas: Vec::new(),
+                schemas: wings_abi::TypeSchemas::default(),
                 state: wings_abi::ValueType::Int,
                 init_parameters: Vec::new(),
                 init_source_parameters: None,
@@ -396,7 +395,7 @@ fn module_data_and_charge_share_one_last_owner_even_across_threads() {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: Some(Arc::new(ModuleLease {
                 runtime: runtime.clone(),

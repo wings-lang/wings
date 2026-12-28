@@ -69,6 +69,7 @@ unsafe extern "C" fn spin(
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
     loop {
+        // SAFETY: `context` is the runtime's valid `ScalarContext` for this handler invocation.
         let status = unsafe { checkpoint(context) };
         if status != STATUS_OK {
             return status;
@@ -101,7 +102,7 @@ fn spinning_module() -> ScalarModule {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),
@@ -142,10 +143,12 @@ fn request_events_fixture() -> ScalarModule {
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         let request = empty_effect(EFFECT_SELF_PID, 0, 0, 0, 0);
-        unsafe {
-            ((*context).output).state = state;
-            ((*context).effect_call.unwrap())(context, &request, &mut ((*context).output).reply)
-        }
+        let mut reply = 0i64;
+        // SAFETY: Runtime passes a valid `ScalarContext` with `effect_call`; `reply` is disjoint from `context`.
+        let status = unsafe { ((*context).effect_call.unwrap())(context, &request, &mut reply) };
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
+        unsafe { (*context).output = ScalarOutput { state, reply } };
+        status
     }
 
     unsafe extern "C" fn req_begin(
@@ -157,22 +160,26 @@ fn request_events_fixture() -> ScalarModule {
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         for _ in 0..2 {
+            // SAFETY: `context` is the runtime's valid `ScalarContext` for this invocation.
             let status = unsafe { checkpoint(context) };
             if status != STATUS_OK {
                 return status;
             }
         }
-        let request = empty_effect(EFFECT_REQUEST, 2, unsafe { *arguments }, 8, unsafe {
-            *arguments.add(1)
-        });
+        // SAFETY: Handler 3 (`req_begin`) takes 3 `Int` parameters `(target, timeout, mode)`.
+        let (arg_target, arg_timeout) = unsafe { (*arguments, *arguments.add(1)) };
+        let request = empty_effect(EFFECT_REQUEST, 2, arg_target, 8, arg_timeout);
         let mut id = 0;
+        // SAFETY: `context` is valid with `effect_call` set; `request` and `id` live for the call.
         let status = unsafe { ((*context).effect_call.unwrap())(context, &request, &mut id) };
         if status != STATUS_OK {
             return status;
         }
+        // SAFETY: Handler 3 takes 3 `Int` parameters, so `arguments.add(2)` is in bounds.
         let mode = unsafe { *arguments.add(2) };
         if mode == 1 {
             let request = empty_effect(EFFECT_CANCEL_REQUEST, 0, id, 0, 0);
+            // SAFETY: `context` is valid with `effect_call` set; `request` and `id` live for the call.
             let status = unsafe { ((*context).effect_call.unwrap())(context, &request, &mut id) };
             if status != STATUS_OK {
                 return status;
@@ -182,17 +189,20 @@ fn request_events_fixture() -> ScalarModule {
             return STATUS_DIVISION_BY_ZERO;
         }
         if mode >= 3 {
+            // SAFETY: `context` is the runtime's valid `ScalarContext` for this invocation.
             let status = unsafe { checkpoint(context) };
             if status != STATUS_OK {
                 return status;
             }
-            let target = if mode == 3 { id } else { unsafe { *arguments } };
+            let target = if mode == 3 { id } else { arg_target };
             let request = empty_effect(EFFECT_CANCEL_REQUEST, 0, target, 0, 0);
+            // SAFETY: `context` is valid with `effect_call` set; `request` and `id` live for the call.
             let status = unsafe { ((*context).effect_call.unwrap())(context, &request, &mut id) };
             if status != STATUS_OK {
                 return status;
             }
         }
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state: state + 9,
@@ -210,6 +220,7 @@ fn request_events_fixture() -> ScalarModule {
         arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: `context` is writable and reply handler `"Done"` receives 3 words `(id, status, value)`.
         unsafe {
             (*context).output = ScalarOutput {
                 state: *arguments.add(1) * 100 + *arguments.add(2),
@@ -245,7 +256,7 @@ fn request_events_fixture() -> ScalarModule {
         reply: None,
         source_parameters: None,
         context: Vec::new(),
-        completion: None,
+        completion: Some(ValueType::Int),
     });
     let mut entries = data.entries.to_vec();
     entries.push(req_done);

@@ -130,7 +130,9 @@ fn read_socket_uninit(
         use std::os::fd::AsRawFd;
         let spare = buf.initialize_unfilled_to(0);
         let _ = spare;
+        // SAFETY: We only write initialized bytes from `recv` into `unfilled` and never de-initialize it.
         let unfilled = unsafe { buf.unfilled_mut() };
+        // SAFETY: `stream` is a live non-blocking socket and `unfilled` is writable for `unfilled.len()` bytes.
         let rc = unsafe {
             libc::recv(
                 stream.as_raw_fd(),
@@ -143,6 +145,7 @@ fn read_socket_uninit(
             return Err(io::Error::last_os_error());
         }
         let n = rc as usize;
+        // SAFETY: `recv` initialized the first `n <= unfilled.len()` bytes of `unfilled`.
         unsafe {
             buf.assume_init(n);
         }

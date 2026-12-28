@@ -299,7 +299,7 @@ fn bitwise_precedence_nested_generics_and_bytes_ops_compile_to_aot() {
     );
     let out = dir.0.join("codec-app");
     build_app(&analysis, &out).unwrap();
-    assert!(out.join("bundle.json").is_file());
+    assert!(out.join("manifest.json").is_file());
 }
 
 #[test]
@@ -332,7 +332,7 @@ fn section9_session_single_inflight_example_compiles_cleanly() {
     );
     let out = dir.0.join("session-app");
     build_app(&analysis, &out).unwrap();
-    assert!(out.join("bundle.json").is_file());
+    assert!(out.join("manifest.json").is_file());
 }
 
 #[test]

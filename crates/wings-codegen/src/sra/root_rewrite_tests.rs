@@ -223,7 +223,7 @@ fn build_budget_expansion_case(extra_live: usize, with_call: bool) -> (Function,
     let mut extras = Vec::with_capacity(extra_live);
     for _ in 0..extra_live {
         let r = instructions.len();
-        instructions.push(inst(ValueType::ListRef, Operation::EmptyInts));
+        instructions.push(inst(ValueType::ListRef(0), Operation::EmptyInts));
         extras.push(r);
     }
     if with_call {

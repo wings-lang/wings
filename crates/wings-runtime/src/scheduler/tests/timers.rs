@@ -32,7 +32,7 @@ fn sharded_timer_hub_delivers_send_after_without_global_lock() {
     let (status, _) = handle.shared.effect(
         pid,
         crate::execution::ProcessEffect {
-            operation: wings_abi::EFFECT_SEND_AFTER_SELF,
+            operation: wings_abi::DecodedEffectOp::plain(wings_abi::EffectOp::SendAfterSelf),
             target: 0,
             handler: add.index,
             callback: 0,
@@ -85,7 +85,7 @@ fn drain_reports_delayed_messages_until_they_have_run() {
     let (status, _) = handle.shared.effect(
         pid,
         crate::execution::ProcessEffect {
-            operation: wings_abi::EFFECT_SEND_AFTER_SELF,
+            operation: wings_abi::DecodedEffectOp::plain(wings_abi::EffectOp::SendAfterSelf),
             target: 0,
             handler: add.index,
             callback: 0,
@@ -139,6 +139,7 @@ fn due_timer_runs_before_hot_mailbox_finishes_fused_batches() {
             }
             _ => AT_TIMER.store(COMPLETED.load(Ordering::Relaxed), Ordering::Release),
         }
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
         wings_abi::STATUS_OK
     }
@@ -189,7 +190,7 @@ fn due_timer_runs_before_hot_mailbox_finishes_fused_batches() {
     let (status, _) = handle.shared.effect(
         target,
         crate::execution::ProcessEffect {
-            operation: wings_abi::EFFECT_SEND_AFTER_SELF,
+            operation: wings_abi::DecodedEffectOp::plain(wings_abi::EffectOp::SendAfterSelf),
             target: 0,
             handler: work_handler,
             callback: 0,
@@ -251,9 +252,7 @@ fn indexed_timer_wheel_drains_single_target_across_bucket_overflow_and_ready_pre
             32,
             None,
             Reply::NONE,
-            charge_bytes,
-            true,
-            false,
+            EnvelopeAccounting::message(charge_bytes),
         )
         .unwrap();
         let node_charge = proc_account

@@ -46,6 +46,7 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     assert!(arguments.len() == 3 && arguments[0] == "--trusted");
     for (path, heap) in [(&arguments[1], false), (&arguments[2], true)] {
+        // SAFETY: `path` is one of the trusted Wings artifacts passed via `--trusted`.
         let module = unsafe { ScalarModule::load_trusted(Path::new(path)) }.unwrap();
         for fail in [false, true] {
             let runtime = ResourceAccount::runtime(limits());
@@ -197,6 +198,7 @@ fn main() {
         assert_eq!(runtime.used(), Resources::default());
     }
 
+    // SAFETY: `arguments[1]` is the trusted Wings artifact passed via `--trusted`.
     let module = unsafe { ScalarModule::load_trusted(Path::new(&arguments[1])) }.unwrap();
     let runtime = ResourceAccount::runtime(limits());
     let tenant = runtime.tenant(limits()).unwrap();

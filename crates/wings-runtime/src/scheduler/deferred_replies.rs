@@ -192,18 +192,28 @@ impl Shared {
         }
         (wings_abi::STATUS_OK, cap)
     }
+}
 
-    #[allow(clippy::too_many_arguments)]
+pub(super) struct DeferredReplyPayload<'a> {
+    pub arguments: &'a [i64],
+    pub lists: crate::message_values::ListPayload,
+    pub bytes: crate::message_values::BytePayload,
+}
+
+impl Shared {
     pub(super) fn complete_deferred_reply(
         &self,
         pid: SchedulerPid,
         mailbox: &SharedMailbox,
         worker_index: Option<usize>,
         handle_cap: i64,
-        arguments: &[i64],
-        mut lists: crate::message_values::ListPayload,
-        bytes: crate::message_values::BytePayload,
+        payload: DeferredReplyPayload<'_>,
     ) -> (u32, i64) {
+        let DeferredReplyPayload {
+            arguments,
+            mut lists,
+            bytes,
+        } = payload;
         let Some(id) = wings_abi::decode_reply_handle(self.identity, handle_cap) else {
             return (wings_abi::STATUS_OK, 0);
         };
@@ -230,7 +240,14 @@ impl Shared {
                     Err(_) => RequestOutcome::Failed,
                 }
             }
-            ValueType::ListRef => {
+            ValueType::ListRef(_)
+                if mailbox
+                    .inner
+                    .module
+                    .manifest()
+                    .schema_set()
+                    .is_int_list(entry.reply_type) =>
+            {
                 let copied = if let Some(shared) = &lists.shared_ints {
                     let mut vals = [0i64; crate::message_values::MAX_LIST_ELEMENTS];
                     let len = shared.len as usize;
@@ -249,7 +266,34 @@ impl Shared {
                     Err(_) => RequestOutcome::Failed,
                 }
             }
-            ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
+            ValueType::ListRef(_) => {
+                let typed_val = if let Some(typed) = lists.typed.take() {
+                    typed.get(0).cloned()
+                } else if let Some(shared) = lists.shared_ints.take() {
+                    Some(crate::message_values::TypedValue::SharedIntList(
+                        crate::message_values::SharedIntSlice {
+                            data: shared.data,
+                            start: shared.start,
+                            len: shared.len,
+                        },
+                    ))
+                } else if (lists.mask & 1) != 0 {
+                    Some(crate::message_values::TypedValue::IntList(
+                        lists.values.as_slice().to_vec(),
+                    ))
+                } else {
+                    None
+                };
+                if let Some(val) = typed_val {
+                    match crate::TypedListReply::new(account, val) {
+                        Ok(val) => RequestOutcome::ReplyTypedList(val),
+                        Err(_) => RequestOutcome::Failed,
+                    }
+                } else {
+                    RequestOutcome::Failed
+                }
+            }
+            ValueType::MapRef(_) => {
                 if let Some(typed) = lists.typed.take()
                     && let Some(val) = typed.get(0).cloned()
                 {
@@ -534,6 +578,250 @@ mod tests {
             deferred,
             caller,
             holder,
+            tenant,
+        ));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn deferred_list_replies_route_int_lists_to_reply_list_and_typed_lists_to_reply_typed_list() {
+        use crate::message_values::{
+            BytePayload, ListPayload, SharedIntList, TypedBuffer, TypedListPayload, TypedValue,
+        };
+        use crate::{Scheduler, SchedulerConfig};
+        let limits = Resources {
+            bytes: 32 << 20,
+            processes: 4,
+            messages: 8,
+            requests: 8,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let scheduler = Scheduler::new(
+            &tenant,
+            SchedulerConfig {
+                workers: 1,
+                capacity: 2,
+                requests: 4,
+                ..SchedulerConfig::default()
+            },
+        )
+        .unwrap();
+        let handle = scheduler.handle();
+        let mut module = super::super::tests::module();
+        {
+            let data = Arc::get_mut(&mut module.inner).unwrap();
+            data.manifest.schemas.lists = vec![ValueType::StringRef, ValueType::Int];
+            data.manifest.validate().unwrap();
+        }
+        let owner = handle.spawn_with_heap(&module, limits, 4).unwrap();
+        let mailbox: SharedMailbox = (*handle
+            .shared
+            .lock()
+            .actor(handle.shared.identity, owner)
+            .unwrap()
+            .mailbox)
+            .clone();
+        let account = mailbox.inner.account.clone();
+
+        // 1. `[int]` at non-zero index (`ListRef(1)`) via inline values -> ReplyList.
+        let (mut req_inline, pub_inline) = handle
+            .shared
+            .replies
+            .start(
+                Instant::now() + Duration::from_secs(30),
+                &account,
+                ValueType::ListRef(1),
+            )
+            .unwrap();
+        let reply_inline = Reply::external(pub_inline);
+        let (slot, generation) = reply_inline.external_parts().unwrap();
+        let (cap_inline, cancel_inline) = handle
+            .shared
+            .deferred_replies
+            .insert(owner, &account, reply_inline, ValueType::ListRef(1))
+            .unwrap();
+        assert!(
+            handle
+                .shared
+                .replies
+                .attach_deferred(slot, generation, cancel_inline)
+        );
+        let mut inline_lists = ListPayload {
+            mask: 1,
+            ..ListPayload::default()
+        };
+        inline_lists.values.try_extend(&[10, -20, 30]).unwrap();
+        assert_eq!(
+            handle.shared.complete_deferred_reply(
+                owner,
+                &mailbox,
+                None,
+                cap_inline,
+                DeferredReplyPayload {
+                    arguments: &[ListPayload::encode(0, 3)],
+                    lists: inline_lists,
+                    bytes: BytePayload::default(),
+                },
+            ),
+            (wings_abi::STATUS_OK, 1)
+        );
+        match req_inline.try_take().unwrap() {
+            Some(RequestOutcome::ReplyList(reply)) => assert_eq!(reply.as_slice(), &[10, -20, 30]),
+            other => panic!("expected ReplyList for inline [int], got {other:?}"),
+        }
+
+        // 2. `[int]` at non-zero index (`ListRef(1)`) via shared_ints -> ReplyList.
+        let (mut req_shared, pub_shared) = handle
+            .shared
+            .replies
+            .start(
+                Instant::now() + Duration::from_secs(30),
+                &account,
+                ValueType::ListRef(1),
+            )
+            .unwrap();
+        let reply_shared = Reply::external(pub_shared);
+        let (slot, generation) = reply_shared.external_parts().unwrap();
+        let (cap_shared, cancel_shared) = handle
+            .shared
+            .deferred_replies
+            .insert(owner, &account, reply_shared, ValueType::ListRef(1))
+            .unwrap();
+        assert!(
+            handle
+                .shared
+                .replies
+                .attach_deferred(slot, generation, cancel_shared)
+        );
+        let shared_lists = ListPayload {
+            mask: 1,
+            shared_ints: Some(SharedIntList {
+                data: crate::heap::encode_int_slice(&[7, 8, 9, 10]),
+                start: 1,
+                len: 2,
+                arg_index: 0,
+            }),
+            ..ListPayload::default()
+        };
+        assert_eq!(
+            handle.shared.complete_deferred_reply(
+                owner,
+                &mailbox,
+                None,
+                cap_shared,
+                DeferredReplyPayload {
+                    arguments: &[ListPayload::encode(0, 2)],
+                    lists: shared_lists,
+                    bytes: BytePayload::default(),
+                },
+            ),
+            (wings_abi::STATUS_OK, 1)
+        );
+        match req_shared.try_take().unwrap() {
+            Some(RequestOutcome::ReplyList(reply)) => assert_eq!(reply.as_slice(), &[8, 9]),
+            other => panic!("expected ReplyList for shared [int], got {other:?}"),
+        }
+
+        // 3. `[str]` (`ListRef(0)`) via typed payload -> ReplyTypedList.
+        let (mut req_typed, pub_typed) = handle
+            .shared
+            .replies
+            .start(
+                Instant::now() + Duration::from_secs(30),
+                &account,
+                ValueType::ListRef(0),
+            )
+            .unwrap();
+        let reply_typed = Reply::external(pub_typed);
+        let (slot, generation) = reply_typed.external_parts().unwrap();
+        let (cap_typed, cancel_typed) = handle
+            .shared
+            .deferred_replies
+            .insert(owner, &account, reply_typed, ValueType::ListRef(0))
+            .unwrap();
+        assert!(
+            handle
+                .shared
+                .replies
+                .attach_deferred(slot, generation, cancel_typed)
+        );
+        let typed_val =
+            TypedValue::List(vec![TypedValue::Buffer(TypedBuffer::String("ok".into()))]);
+        let typed_lists = ListPayload {
+            mask: 1,
+            typed: Some(Box::new(
+                TypedListPayload::from_entries(&account, vec![(0, typed_val)]).unwrap(),
+            )),
+            ..ListPayload::default()
+        };
+        assert_eq!(
+            handle.shared.complete_deferred_reply(
+                owner,
+                &mailbox,
+                None,
+                cap_typed,
+                DeferredReplyPayload {
+                    arguments: &[ListPayload::encode(0, 0)],
+                    lists: typed_lists,
+                    bytes: BytePayload::default(),
+                },
+            ),
+            (wings_abi::STATUS_OK, 1)
+        );
+        match req_typed.try_take().unwrap() {
+            Some(RequestOutcome::ReplyTypedList(reply)) => assert_eq!(reply.len(), 1),
+            other => panic!("expected ReplyTypedList for [str], got {other:?}"),
+        }
+
+        // 4. Empty `[str]` (`ListRef(0)`) via empty scalar payload -> ReplyTypedList (len 0).
+        let (mut req_empty, pub_empty) = handle
+            .shared
+            .replies
+            .start(
+                Instant::now() + Duration::from_secs(30),
+                &account,
+                ValueType::ListRef(0),
+            )
+            .unwrap();
+        let reply_empty = Reply::external(pub_empty);
+        let (slot, generation) = reply_empty.external_parts().unwrap();
+        let (cap_empty, cancel_empty) = handle
+            .shared
+            .deferred_replies
+            .insert(owner, &account, reply_empty, ValueType::ListRef(0))
+            .unwrap();
+        assert!(
+            handle
+                .shared
+                .replies
+                .attach_deferred(slot, generation, cancel_empty)
+        );
+        let empty_lists = ListPayload {
+            mask: 1,
+            ..ListPayload::default()
+        };
+        assert_eq!(
+            handle.shared.complete_deferred_reply(
+                owner,
+                &mailbox,
+                None,
+                cap_empty,
+                DeferredReplyPayload {
+                    arguments: &[ListPayload::encode(0, 0)],
+                    lists: empty_lists,
+                    bytes: BytePayload::default(),
+                },
+            ),
+            (wings_abi::STATUS_OK, 1)
+        );
+        match req_empty.try_take().unwrap() {
+            Some(RequestOutcome::ReplyTypedList(reply)) => assert!(reply.is_empty()),
+            other => panic!("expected ReplyTypedList for empty [str], got {other:?}"),
+        }
+
+        drop((
+            req_inline, req_shared, req_typed, req_empty, mailbox, account, handle, scheduler,
             tenant,
         ));
         assert_eq!(runtime.used(), Resources::default());

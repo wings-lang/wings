@@ -10,7 +10,7 @@ use wings_abi::{
 
 #[test]
 fn named_record_schema_limits_and_nominal_indices_are_explicit() {
-    use wings_abi::{RecordSchema, validate_records};
+    use wings_abi::{RecordSchema, SchemaSet, validate_schemas};
     let mut schemas = vec![
         RecordSchema {
             name: "A".into(),
@@ -24,7 +24,7 @@ fn named_record_schema_limits_and_nominal_indices_are_explicit() {
             ],
         },
     ];
-    validate_records(&schemas).unwrap();
+    validate_schemas(SchemaSet::records_only(&schemas)).unwrap();
     assert!(ValueType::RecordRef(0).is_reference());
     assert!(!ValueType::RecordRef(0).accepts(1));
     assert!(ValueType::Pid.is_supported_reply());
@@ -78,7 +78,7 @@ fn named_record_schema_limits_and_nominal_indices_are_explicit() {
         ValueType::RequestId,
     ] {
         schemas[1].fields[0].1 = invalid;
-        assert!(validate_records(&schemas).is_err());
+        assert!(validate_schemas(SchemaSet::records_only(&schemas)).is_err());
     }
     let schemas: Vec<_> = (0..32)
         .map(|index| RecordSchema {
@@ -88,13 +88,13 @@ fn named_record_schema_limits_and_nominal_indices_are_explicit() {
                 .collect(),
         })
         .collect();
-    validate_records(&schemas).unwrap();
+    validate_schemas(SchemaSet::records_only(&schemas)).unwrap();
     let mut excess = schemas.clone();
     excess.push(schemas[0].clone());
-    assert!(validate_records(&excess).is_err());
+    assert!(validate_schemas(SchemaSet::records_only(&excess)).is_err());
     let mut excess = schemas;
     excess[0].fields.push(("extra".into(), ValueType::Int));
-    assert!(validate_records(&excess).is_err());
+    assert!(validate_schemas(SchemaSet::records_only(&excess)).is_err());
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn named_record_reply_expansion_is_bounded_and_preserves_flat_leaf_types() {
             fields: vec![
                 ("head".into(), ValueType::Bool),
                 ("nested".into(), ValueType::RecordRef(0)),
-                ("tail".into(), ValueType::ListRef),
+                ("tail".into(), ValueType::ListRef(0)),
             ],
         },
     ];
@@ -126,7 +126,7 @@ fn named_record_reply_expansion_is_bounded_and_preserves_flat_leaf_types() {
             ValueType::Bool,
             ValueType::Int,
             ValueType::StringRef,
-            ValueType::ListRef,
+            ValueType::ListRef(0),
         ]
     );
 
@@ -155,23 +155,23 @@ fn named_record_reply_expansion_is_bounded_and_preserves_flat_leaf_types() {
 
 #[test]
 fn named_reply_type_compatibility_is_nominal_and_bounds_repeated_subtrees() {
-    use wings_abi::{RecordSchema, equivalent_types};
+    use wings_abi::{RecordSchema, SchemaSet, equivalent_types};
     let mut records = vec![RecordSchema {
         name: "Leaf".into(),
         fields: vec![("value".into(), ValueType::Int)],
     }];
     assert!(equivalent_types(
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(0),
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(0)
     ));
     let mut foreign = records.clone();
     foreign[0].name = "Other".into();
     assert!(!equivalent_types(
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(0),
-        &foreign,
+        SchemaSet::records_only(&foreign),
         ValueType::RecordRef(0)
     ));
     for index in 1..32 {
@@ -184,9 +184,9 @@ fn named_reply_type_compatibility_is_nominal_and_bounds_repeated_subtrees() {
         });
     }
     assert!(!equivalent_types(
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(31),
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(31)
     ));
 }
@@ -320,7 +320,7 @@ fn process_effect_request_is_a_fixed_native_c_layout() {
 
 #[test]
 fn scalar_status_codes_and_version_remain_wire_compatible() {
-    assert_eq!(SCALAR_ABI_VERSION, 52);
+    assert_eq!(SCALAR_ABI_VERSION, 53);
     assert_eq!(wings_abi::HEAP_SLOT_INT_SLICE_LEN_OFFSET, 8);
     assert_eq!(wings_abi::HEAP_SLOT_INT_SLICE_START_OFFSET, 12);
     assert_eq!(wings_abi::HEAP_SLOT_EXTRA_KIND_OFFSET, 16);
@@ -430,7 +430,7 @@ fn bytes_have_no_scalar_encoding_and_operations_extend_without_layout_changes() 
 #[test]
 fn references_have_no_scalar_encoding_and_shadow_frames_are_native_c_layout() {
     for value in [0, 1, -1, i64::MIN, i64::MAX] {
-        assert!(!ValueType::ListRef.accepts(value));
+        assert!(!ValueType::ListRef(0).accepts(value));
         assert!(!ValueType::Pid.accepts(value));
         assert!(!ValueType::RequestId.accepts(value));
     }
@@ -442,49 +442,52 @@ fn references_have_no_scalar_encoding_and_shadow_frames_are_native_c_layout() {
 
 #[test]
 fn local_request_collections_validate_and_boundary_checks_are_transitive() {
-    use wings_abi::{MapSchema, contains_request_id, validate_schemas};
+    use wings_abi::{MapSchema, SchemaSet, contains_request_id, validate_schemas};
     let maps = [MapSchema {
         key: ValueType::Int,
         value: ValueType::RequestId,
     }];
-    validate_schemas(&[], &[ValueType::RequestId], &maps).unwrap();
+    validate_schemas(SchemaSet::new(&[], &[ValueType::RequestId], &maps)).unwrap();
     let maps = [MapSchema {
         key: ValueType::Int,
-        value: ValueType::TypedListRef(0),
+        value: ValueType::ListRef(0),
     }];
-    validate_schemas(&[], &[ValueType::RequestId], &maps).unwrap();
+    validate_schemas(SchemaSet::new(&[], &[ValueType::RequestId], &maps)).unwrap();
     let lists = [ValueType::RequestId];
     assert!(contains_request_id(
-        ValueType::TypedListRef(0),
-        &[],
-        &lists,
-        &[]
+        ValueType::ListRef(0),
+        SchemaSet::new(&[], &lists, &[]),
     ));
     assert!(contains_request_id(
         ValueType::MapRef(0),
-        &[],
-        &[],
-        &[MapSchema {
-            key: ValueType::Int,
-            value: ValueType::RequestId,
-        }]
+        SchemaSet::new(
+            &[],
+            &[],
+            &[MapSchema {
+                key: ValueType::Int,
+                value: ValueType::RequestId,
+            }],
+        ),
     ));
     assert!(contains_request_id(
         ValueType::MapRef(0),
-        &[],
-        &lists,
-        &[MapSchema {
-            key: ValueType::Int,
-            value: ValueType::TypedListRef(0),
-        }]
+        SchemaSet::new(
+            &[],
+            &lists,
+            &[MapSchema {
+                key: ValueType::Int,
+                value: ValueType::ListRef(0),
+            }],
+        ),
     ));
     assert!(!contains_request_id(
-        ValueType::TypedListRef(0),
-        &[],
-        &[ValueType::Int],
-        &[]
+        ValueType::ListRef(0),
+        SchemaSet::new(&[], &[ValueType::Int], &[]),
     ));
-    assert!(!contains_request_id(ValueType::Int, &[], &lists, &maps));
+    assert!(!contains_request_id(
+        ValueType::Int,
+        SchemaSet::new(&[], &lists, &maps),
+    ));
 }
 
 #[test]
@@ -496,4 +499,108 @@ fn host_target_only_accepts_the_two_supported_platforms() {
         }
         _ => assert!(host_target().unwrap_err().contains("requires")),
     }
+}
+
+#[test]
+fn typed_abi_codes_preserve_discriminants_and_reject_unknown_or_illegal_flags() {
+    use wings_abi::{
+        DecodedEffectOp, DecodedHeapOp, EFFECT_TRY_FLAG, EffectOp, HEAP_FLOAT_TO_STRING,
+        HEAP_OP_INPLACE_FLAG, HEAP_STDLIB_BASE, HeapOp, InvalidEffectOp, InvalidHeapOp,
+        InvalidStatusCode, STATUS_TIMEOUT, StatusCode,
+    };
+
+    // StatusCode: 0..=19 round-trip and unknown values fail closed.
+    for raw in 0..=19u32 {
+        let code = StatusCode::try_from(raw).expect("valid status code");
+        assert_eq!(code.as_u32(), raw);
+        assert_eq!(u32::from(code), raw);
+    }
+    assert_eq!(StatusCode::Timeout.as_u32(), STATUS_TIMEOUT);
+    for invalid in [20, 21, 255, u32::MAX] {
+        assert_eq!(
+            StatusCode::try_from(invalid),
+            Err(InvalidStatusCode(invalid))
+        );
+    }
+
+    // EffectOp & DecodedEffectOp: 0..=24 round-trip, flag validation, and unknowns.
+    for raw in 0..=24u32 {
+        let op = EffectOp::try_from(raw).expect("valid effect op");
+        assert_eq!(op.as_u32(), raw);
+        let plain = DecodedEffectOp::try_from(raw).expect("plain effect");
+        assert_eq!(plain, DecodedEffectOp::plain(op));
+        assert_eq!(plain.encode(), raw);
+
+        let flagged = raw | EFFECT_TRY_FLAG;
+        if op.supports_try() {
+            let decoded = DecodedEffectOp::try_from(flagged).expect("try effect");
+            assert_eq!(decoded, DecodedEffectOp { op, is_try: true });
+            assert_eq!(decoded.encode(), flagged);
+        } else {
+            assert_eq!(
+                DecodedEffectOp::try_from(flagged),
+                Err(InvalidEffectOp::UnsupportedTryFlag { op, raw: flagged })
+            );
+            assert!(DecodedEffectOp::new(op, true).is_err());
+        }
+    }
+    for invalid in [25, 25 | EFFECT_TRY_FLAG, 0x100, u32::MAX] {
+        assert_eq!(
+            DecodedEffectOp::try_from(invalid),
+            Err(InvalidEffectOp::UnknownOpcode(invalid))
+        );
+    }
+
+    // HeapOp & DecodedHeapOp: 2..=68 round-trip (preserving FloatToString = 42),
+    // reserved 0/1 and out-of-range < HEAP_STDLIB_BASE fail closed, inplace flag
+    // restricted to FBIP ops, and HEAP_STDLIB_BASE extension range decodes cleanly.
+    assert_eq!(HeapOp::FloatToString.as_u32(), 42);
+    assert_eq!(HEAP_FLOAT_TO_STRING, 42);
+    for invalid in [
+        0,
+        1,
+        69,
+        0xFF,
+        HEAP_OP_INPLACE_FLAG,
+        1 | HEAP_OP_INPLACE_FLAG,
+        69 | HEAP_OP_INPLACE_FLAG,
+    ] {
+        assert_eq!(
+            DecodedHeapOp::try_from(invalid),
+            Err(InvalidHeapOp::UnknownOpcode(invalid))
+        );
+    }
+    for raw in 2..=68u32 {
+        let op = HeapOp::try_from(raw).expect("valid heap op");
+        assert_eq!(op.as_u32(), raw);
+        let plain = DecodedHeapOp::try_from(raw).expect("plain heap op");
+        assert_eq!(plain, DecodedHeapOp::BuiltIn { op, inplace: false });
+        assert_eq!(plain.encode(), raw);
+
+        let flagged = raw | HEAP_OP_INPLACE_FLAG;
+        if op.supports_inplace() {
+            let decoded = DecodedHeapOp::try_from(flagged).expect("inplace heap op");
+            assert_eq!(decoded, DecodedHeapOp::BuiltIn { op, inplace: true });
+            assert_eq!(decoded.encode(), flagged);
+        } else {
+            assert_eq!(
+                DecodedHeapOp::try_from(flagged),
+                Err(InvalidHeapOp::UnsupportedInplaceFlag { op, raw: flagged })
+            );
+        }
+    }
+    for id in [0u32, 1, 17, 1024] {
+        let raw = HEAP_STDLIB_BASE + id;
+        let decoded = DecodedHeapOp::try_from(raw).expect("stdlib heap op");
+        assert_eq!(decoded, DecodedHeapOp::Stdlib(id));
+        assert_eq!(decoded.encode(), raw);
+        assert_eq!(
+            DecodedHeapOp::try_from(raw | HEAP_OP_INPLACE_FLAG),
+            Err(InvalidHeapOp::InplaceOnStdlib(raw | HEAP_OP_INPLACE_FLAG))
+        );
+    }
+    assert_eq!(
+        DecodedHeapOp::try_from(u32::MAX),
+        Err(InvalidHeapOp::InplaceOnStdlib(u32::MAX))
+    );
 }

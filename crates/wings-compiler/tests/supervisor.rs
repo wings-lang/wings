@@ -97,7 +97,7 @@ fn compiles_declarative_supervisors_and_nested_tree_to_bundle() {
     );
     let out = dir.artifact();
     build_app(&analysis, &out).expect("build_app supervisor bundle");
-    let bundle_json = fs::read_to_string(out.join("bundle.json")).expect("read bundle.json");
+    let bundle_json = fs::read_to_string(out.join("manifest.json")).expect("read manifest.json");
     assert!(bundle_json.contains("\"process\": \"LeafSup\""));
     assert!(bundle_json.contains("\"process\": \"RootSup\""));
     assert!(bundle_json.contains("\"strategy\": \"OneForOne\""));
@@ -234,7 +234,7 @@ fn supports_cross_file_pub_supervisor_import() {
     let out = dir.artifact();
     let analysis = mod_analysis.analysis.as_ref().expect("merged analysis");
     build_app(analysis, &out).expect("cross-file supervisor build");
-    let bundle_json = fs::read_to_string(out.join("bundle.json")).unwrap();
+    let bundle_json = fs::read_to_string(out.join("manifest.json")).unwrap();
     assert!(bundle_json.contains("\"process\": \"WorkerSup\""));
     assert!(bundle_json.contains("\"supervisor\":"));
 }

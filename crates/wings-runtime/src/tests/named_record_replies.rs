@@ -13,7 +13,7 @@ fn schemas() -> Vec<wings_abi::RecordSchema> {
                 ("accepted".into(), ValueType::Bool),
                 ("unit".into(), ValueType::Unit),
                 ("peer".into(), ValueType::Pid),
-                ("values".into(), ValueType::ListRef),
+                ("values".into(), ValueType::ListRef(0)),
                 ("bytes".into(), ValueType::BytesRef),
                 ("text".into(), ValueType::StringRef),
                 ("empty".into(), ValueType::RecordRef(0)),
@@ -36,10 +36,12 @@ fn values() -> [MessageValue<'static>; 7] {
 
 fn copied(account: &ResourceAccount) -> RecordReply {
     let records = schemas();
-    let lease = RecordReply::reserve(account, 1, &records, None).unwrap();
+    let lists = [ValueType::Int];
+    let lease = RecordReply::reserve(account, 1, &records, &lists, None).unwrap();
     let expansion = wings_abi::expand_record_schema(&records, 1).unwrap();
     let payload = crate::host::values::HostMessage::copy_types(
         expansion.fields[..expansion.count].iter().copied(),
+        wings_abi::SchemaSet::new(&records, &lists, &[]),
         &values(),
         account,
     )
@@ -69,7 +71,7 @@ fn named_reply_schema_storage_checks_each_account_before_allocation() {
     let [runtime, tenant, account] = accounts();
     let records = schemas();
     let before = account.used().bytes;
-    let lease = RecordReply::reserve(&account, 1, &records, None).unwrap();
+    let lease = RecordReply::reserve(&account, 1, &records, &[ValueType::Int], None).unwrap();
     let required = account.used().bytes - before;
     drop(lease);
     for owner in [&account, &tenant, &runtime] {
@@ -81,7 +83,7 @@ fn named_reply_schema_storage_checks_each_account_before_allocation() {
                 })
                 .unwrap();
             let baseline = [runtime.used(), tenant.used(), account.used()];
-            let lease = RecordReply::reserve(&account, 1, &records, None);
+            let lease = RecordReply::reserve(&account, 1, &records, &[ValueType::Int], None);
             assert_eq!(lease.is_ok(), available == required);
             drop(lease);
             assert_eq!([runtime.used(), tenant.used(), account.used()], baseline);
@@ -122,7 +124,8 @@ fn named_reply_schema_copy_obeys_runtime_budget_and_cancellation() {
                 fault_stack: wings_abi::FaultStack::default(),
             };
             let before = account.used();
-            let copied = RecordReply::reserve(&account, 1, &records, Some(&mut context));
+            let copied =
+                RecordReply::reserve(&account, 1, &records, &[ValueType::Int], Some(&mut context));
             if cancelled {
                 assert_eq!(copied.err(), Some(STATUS_CANCELLED));
             } else if budget < 10 {
@@ -143,7 +146,15 @@ fn named_reply_completion_matches_names_and_rebuilds_all_failed_leaf_defaults() 
     let [runtime, tenant, account] = accounts();
     let reply = copied(&account);
     let mut records = schemas();
-    let success = RecordReply::completion(Some(&reply), 1, &records, 17, 0).unwrap();
+    let lists = [ValueType::Int];
+    let success = RecordReply::completion(
+        Some(&reply),
+        1,
+        wings_abi::SchemaSet::new(&records, &lists, &[]),
+        17,
+        0,
+    )
+    .unwrap();
     assert_eq!(&success.arguments[..2], &[17, 0]);
     assert_eq!(success.count, 9);
     assert_eq!(success.arguments[5], 42);
@@ -154,9 +165,25 @@ fn named_reply_completion_matches_names_and_rebuilds_all_failed_leaf_defaults() 
             .valid(&success.arguments[..success.count], 3 << 7)
     );
     records[1].name = "Other".into();
-    assert!(RecordReply::completion(Some(&reply), 1, &records, 17, 0).is_err());
+    assert!(
+        RecordReply::completion(
+            Some(&reply),
+            1,
+            wings_abi::SchemaSet::new(&records, &lists, &[]),
+            17,
+            0,
+        )
+        .is_err()
+    );
     for status in 1..=3 {
-        let failure = RecordReply::completion(None, 1, &records, 17, status).unwrap();
+        let failure = RecordReply::completion(
+            None,
+            1,
+            wings_abi::SchemaSet::new(&records, &lists, &[]),
+            17,
+            status,
+        )
+        .unwrap();
         assert_eq!(&failure.arguments[..2], &[17, status]);
         assert!(failure.arguments[2..].iter().all(|value| *value == 0));
         assert_eq!(failure.lists.mask, 1 << 6);
@@ -177,16 +204,20 @@ fn named_reply_rejects_mismatched_scalar_and_buffer_leaves_and_releases_leases()
     let records = schemas();
     for invalid in [ValueType::Int, ValueType::BytesRef, ValueType::Bool] {
         let before = account.used();
-        let lease = RecordReply::reserve(&account, 1, &records, None).unwrap();
+        let lease = RecordReply::reserve(&account, 1, &records, &[ValueType::Int], None).unwrap();
         let types = [invalid];
         let value = match invalid {
             ValueType::Int => MessageValue::Int(5),
             ValueType::BytesRef => MessageValue::Bytes(&[1, 2, 3]),
             _ => MessageValue::Bool(true),
         };
-        let payload =
-            crate::host::values::HostMessage::copy_types(types.into_iter(), &[value], &account)
-                .unwrap();
+        let payload = crate::host::values::HostMessage::copy_types(
+            types.into_iter(),
+            wings_abi::SchemaSet::EMPTY,
+            &[value],
+            &account,
+        )
+        .unwrap();
         assert!(RecordReply::from_parts(lease, payload).is_err());
         assert_eq!(account.used(), before);
     }
@@ -205,7 +236,7 @@ fn named_reply_rejects_invalid_handles_and_other_layouts_before_state_commit() {
                 .unwrap();
             let mut module = module();
             let data = Arc::get_mut(&mut module.inner).unwrap();
-            data.manifest.records = vec![wings_abi::RecordSchema {
+            data.manifest.schemas.records = vec![wings_abi::RecordSchema {
                 name: "Empty".into(),
                 fields: vec![],
             }];

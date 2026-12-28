@@ -83,7 +83,8 @@ pub(super) struct ActiveReusableFiber {
 impl Drop for ActiveReusableFiber {
     fn drop(&mut self) {
         if let Some(mut coroutine) = self.coroutine.take() {
-            if self._cancellation.take().is_some()
+            let cancellation = self._cancellation.take();
+            if cancellation.is_some()
                 && coroutine.started()
                 && !coroutine.done()
                 && !matches!(
@@ -93,6 +94,7 @@ impl Drop for ActiveReusableFiber {
             {
                 std::process::abort();
             }
+            drop(cancellation);
             if coroutine.started()
                 && !coroutine.done()
                 && !matches!(

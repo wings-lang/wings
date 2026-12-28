@@ -40,22 +40,24 @@ fn main() {
     push(&mut initializer, ValueType::Unit, Operation::Constant(0));
     let mut program = Program {
         source_files: Vec::new(),
-        records: vec![
-            RecordSchema {
-                name: "Boxed".into(),
-                fields: vec![("value".into(), ValueType::Int)],
-            },
-            RecordSchema {
-                name: "RefTriple".into(),
-                fields: vec![
-                    ("first".into(), ValueType::StringRef),
-                    ("second".into(), ValueType::StringRef),
-                    ("third".into(), ValueType::StringRef),
-                ],
-            },
-        ],
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            records: vec![
+                RecordSchema {
+                    name: "Boxed".into(),
+                    fields: vec![("value".into(), ValueType::Int)],
+                },
+                RecordSchema {
+                    name: "RefTriple".into(),
+                    fields: vec![
+                        ("first".into(), ValueType::StringRef),
+                        ("second".into(), ValueType::StringRef),
+                        ("third".into(), ValueType::StringRef),
+                    ],
+                },
+            ],
+            lists: Vec::new(),
+            maps: Vec::new(),
+        },
         external_actors: Vec::new(),
         name: "Records".into(),
         state: ValueType::Int,

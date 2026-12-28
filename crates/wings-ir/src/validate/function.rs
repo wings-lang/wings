@@ -7,6 +7,7 @@ impl Function {
         state: ValueType,
         parameters: &[(String, ValueType)],
         reply: ValueType,
+        schemas: wings_abi::SchemaSet<'_>,
         allow_state: bool,
         allow_loops: bool,
     ) -> Result<(), String> {
@@ -43,45 +44,19 @@ impl Function {
                 );
             }
             let valid = match pure_operation_valid(
-                &instruction.operation,
-                instruction.ty,
+                instruction,
                 state,
                 &types,
+                schemas,
                 allow_state,
                 seen_proc_gc_point,
                 parameters,
             ) {
                 Some(valid) => valid,
                 None => match instruction.operation {
-                    Operation::SendSelf { ref arguments, .. } => {
-                        matches!(instruction.ty, ValueType::Unit | ValueType::Int)
-                            && arguments.len() <= MAX_PARAMETERS
-                            && arguments.iter().all(|register| {
-                                types
-                                    .get(*register)
-                                    .is_some_and(|ty| is_message_arg_type(*ty))
-                            })
-                    }
-                    Operation::SendAfterSelf {
-                        delay,
-                        ref arguments,
-                        ..
-                    } => {
-                        matches!(
-                            instruction.ty,
-                            ValueType::Unit | ValueType::Int | ValueType::RequestId
-                        ) && types.get(delay) == Some(&ValueType::Int)
-                            && arguments.len() <= MAX_PARAMETERS
-                            && arguments.iter().all(|register| {
-                                types
-                                    .get(*register)
-                                    .is_some_and(|ty| is_message_arg_type(*ty))
-                            })
-                    }
                     Operation::NullPid | Operation::SelfPid => instruction.ty == ValueType::Pid,
                     Operation::StopSelf => instruction.ty == ValueType::Unit,
-                    Operation::SpawnSelf { ref arguments }
-                    | Operation::SpawnActor { ref arguments, .. } => {
+                    Operation::Spawn { ref arguments, .. } => {
                         instruction.ty == ValueType::Pid
                             && arguments.len() <= MAX_PARAMETERS
                             && arguments.iter().all(|register| {
@@ -133,16 +108,9 @@ impl Function {
                         ref arguments,
                         ref context,
                         ..
-                    }
-                    | Operation::RequestActor {
-                        target,
-                        timeout,
-                        ref arguments,
-                        ref context,
-                        ..
                     } => {
                         matches!(instruction.ty, ValueType::RequestId | ValueType::Int)
-                            && types.get(target) == Some(&ValueType::Pid)
+                            && types.get(target.pid()) == Some(&ValueType::Pid)
                             && types.get(timeout) == Some(&ValueType::Int)
                             && arguments.len() + context.len() <= MAX_PARAMETERS
                             && arguments.iter().all(|register| {
@@ -199,14 +167,11 @@ impl Function {
                         target,
                         ref arguments,
                         ..
-                    }
-                    | Operation::SendActor {
-                        target,
-                        ref arguments,
-                        ..
                     } => {
                         matches!(instruction.ty, ValueType::Unit | ValueType::Int)
-                            && types.get(target) == Some(&ValueType::Pid)
+                            && target
+                                .pid()
+                                .is_none_or(|pid| types.get(pid) == Some(&ValueType::Pid))
                             && arguments.len() <= MAX_PARAMETERS
                             && arguments.iter().all(|register| {
                                 types
@@ -219,17 +184,13 @@ impl Function {
                         delay,
                         ref arguments,
                         ..
-                    }
-                    | Operation::SendAfterActor {
-                        target,
-                        delay,
-                        ref arguments,
-                        ..
                     } => {
                         matches!(
                             instruction.ty,
                             ValueType::Unit | ValueType::Int | ValueType::RequestId
-                        ) && types.get(target) == Some(&ValueType::Pid)
+                        ) && target
+                            .pid()
+                            .is_none_or(|pid| types.get(pid) == Some(&ValueType::Pid))
                             && types.get(delay) == Some(&ValueType::Int)
                             && arguments.len() <= MAX_PARAMETERS
                             && arguments.iter().all(|register| {
@@ -419,8 +380,7 @@ fn is_message_arg_type(ty: ValueType) -> bool {
             | ValueType::Float
             | ValueType::Bool
             | ValueType::Unit
-            | ValueType::ListRef
-            | ValueType::TypedListRef(_)
+            | ValueType::ListRef(_)
             | ValueType::MapRef(_)
             | ValueType::BytesRef
             | ValueType::StringRef

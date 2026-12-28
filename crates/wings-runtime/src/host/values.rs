@@ -1,4 +1,4 @@
-use wings_abi::ValueType;
+use wings_abi::{SchemaSet, ValueType};
 
 use crate::message_values::{BytePayload, ListPayload, MAX_LIST_ELEMENTS, MAX_MESSAGE_BYTES};
 use crate::{HandlerId, ResourceAccount};
@@ -29,12 +29,14 @@ impl HostMessage {
     ) -> Result<(u64, usize), crate::RuntimeError> {
         Self::validate_types(
             handler.schema().parameters.iter().map(|(_, ty)| *ty),
+            handler.module.manifest().schema_set(),
             values,
         )
     }
 
     fn validate_types(
         types: impl ExactSizeIterator<Item = ValueType>,
+        schemas: SchemaSet<'_>,
         values: &[MessageValue<'_>],
     ) -> Result<(u64, usize), crate::RuntimeError> {
         if values.len() > 64 || values.len() != types.len() {
@@ -46,18 +48,18 @@ impl HostMessage {
         let mut byte_count = 0;
         let mut byte_mask = 0;
         for (index, (value, expected)) in values.iter().zip(types).enumerate() {
-            let actual = match value {
-                MessageValue::Int(_) => ValueType::Int,
-                MessageValue::Float(_) => ValueType::Float,
-                MessageValue::Bool(_) => ValueType::Bool,
-                MessageValue::Unit => ValueType::Unit,
+            let matches = match value {
+                MessageValue::Int(_) => expected == ValueType::Int,
+                MessageValue::Float(_) => expected == ValueType::Float,
+                MessageValue::Bool(_) => expected == ValueType::Bool,
+                MessageValue::Unit => expected == ValueType::Unit,
                 MessageValue::Pid(pid) => {
                     if *pid < 0 {
                         return Err(crate::RuntimeError::InvalidArguments(
                             "host message Pid value cannot be negative",
                         ));
                     }
-                    ValueType::Pid
+                    expected == ValueType::Pid
                 }
                 MessageValue::IntList(values) => {
                     if values.len() > MAX_LIST_ELEMENTS - list_count {
@@ -66,7 +68,7 @@ impl HostMessage {
                         ));
                     }
                     list_count += values.len();
-                    ValueType::ListRef
+                    schemas.is_int_list(expected)
                 }
                 MessageValue::Bytes(bytes) => {
                     if bytes.len() > MAX_MESSAGE_BYTES - byte_count {
@@ -76,7 +78,7 @@ impl HostMessage {
                     }
                     byte_count += bytes.len();
                     byte_mask |= 1u64 << index;
-                    ValueType::BytesRef
+                    expected == ValueType::BytesRef
                 }
                 MessageValue::String(text) => {
                     if text.len() > MAX_MESSAGE_BYTES - byte_count {
@@ -86,10 +88,10 @@ impl HostMessage {
                     }
                     byte_count += text.len();
                     byte_mask |= 1u64 << index;
-                    ValueType::StringRef
+                    expected == ValueType::StringRef
                 }
             };
-            if actual != expected {
+            if !matches {
                 return Err(crate::RuntimeError::InvalidArguments(
                     "host message value type does not match handler schema",
                 ));
@@ -105,6 +107,7 @@ impl HostMessage {
     ) -> Result<Self, crate::RuntimeError> {
         Self::copy_types(
             handler.schema().parameters.iter().map(|(_, ty)| *ty),
+            handler.module.manifest().schema_set(),
             values,
             account,
         )
@@ -112,10 +115,11 @@ impl HostMessage {
 
     pub(crate) fn copy_types(
         types: impl ExactSizeIterator<Item = ValueType>,
+        schemas: SchemaSet<'_>,
         values: &[MessageValue<'_>],
         account: &ResourceAccount,
     ) -> Result<Self, crate::RuntimeError> {
-        let (byte_mask, byte_count) = Self::validate_types(types, values)?;
+        let (byte_mask, byte_count) = Self::validate_types(types, schemas, values)?;
         let bytes = if byte_mask == 0 {
             BytePayload::default()
         } else {
@@ -170,7 +174,9 @@ mod tests {
 
     fn handler(types: &[ValueType]) -> HandlerId {
         let mut module: ScalarModule = crate::tests::module();
-        Arc::get_mut(&mut module.inner).unwrap().manifest.handlers[0].parameters = types
+        let manifest = &mut Arc::get_mut(&mut module.inner).unwrap().manifest;
+        manifest.schemas.lists = vec![ValueType::StringRef, ValueType::Int];
+        manifest.handlers[0].parameters = types
             .iter()
             .enumerate()
             .map(|(index, ty)| (format!("value_{index}"), *ty))
@@ -248,10 +254,10 @@ mod tests {
             ValueType::Bool,
             ValueType::Unit,
             ValueType::Pid,
-            ValueType::ListRef,
+            ValueType::ListRef(1),
             ValueType::BytesRef,
             ValueType::BytesRef,
-            ValueType::ListRef,
+            ValueType::ListRef(1),
         ]);
         let mut integers = [i64::MIN, 17, i64::MAX];
         let mut bytes = [0, 255, 17, 99];
@@ -298,7 +304,8 @@ mod tests {
             ValueType::Int,
             ValueType::Bool,
             ValueType::Unit,
-            ValueType::ListRef,
+            ValueType::ListRef(1),
+            ValueType::ListRef(0),
             ValueType::BytesRef,
             ValueType::StringRef,
             ValueType::Pid,
@@ -320,7 +327,7 @@ mod tests {
                     MessageValue::Bool(_) => ValueType::Bool,
                     MessageValue::Unit => ValueType::Unit,
                     MessageValue::Pid(_) => ValueType::Pid,
-                    MessageValue::IntList(_) => ValueType::ListRef,
+                    MessageValue::IntList(_) => ValueType::ListRef(1),
                     MessageValue::Bytes(_) => ValueType::BytesRef,
                     MessageValue::String(_) => ValueType::StringRef,
                 };
@@ -355,8 +362,8 @@ mod tests {
         let mixed = handler(&[
             ValueType::BytesRef,
             ValueType::BytesRef,
-            ValueType::ListRef,
-            ValueType::ListRef,
+            ValueType::ListRef(1),
+            ValueType::ListRef(1),
         ]);
         for split in [0, 1, 32768, 65536] {
             let payload = HostMessage::copy(
@@ -391,13 +398,13 @@ mod tests {
             assert_eq!(runtime.used(), Resources::default());
         }
         for ty in [
-            ValueType::ListRef,
+            ValueType::ListRef(1),
             ValueType::BytesRef,
             ValueType::StringRef,
         ] {
             let handler = handler(&[ty; 64]);
             let value = match ty {
-                ValueType::ListRef => MessageValue::IntList(&[17]),
+                ValueType::ListRef(_) => MessageValue::IntList(&[17]),
                 ValueType::BytesRef => MessageValue::Bytes(&[255]),
                 _ => MessageValue::String("a"),
             };

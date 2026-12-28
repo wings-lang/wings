@@ -86,39 +86,46 @@ pub(super) fn finish_rpc_outcome(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Immutable dispatch context for one RPC submission.
+#[derive(Clone, Copy)]
+pub(super) struct RpcEnv<'a> {
+    pub(super) account: &'a ResourceAccount,
+    pub(super) adapter: &'a cli::Adapter,
+    pub(super) module: &'a ScalarModule,
+    pub(super) allowlist: RpcAllowlist,
+    pub(super) handle: &'a SchedulerHandle,
+    pub(super) max_steps: u64,
+}
+
+/// Parsed JSON argument slice paired with its arena view.
+#[derive(Clone, Copy)]
+pub(super) struct RpcPayload<'a> {
+    pub(super) view: JsonView<'a>,
+    pub(super) raw_args: &'a [JNode],
+}
+
 pub(super) fn execute_rpc(
-    account: &ResourceAccount,
-    adapter: &cli::Adapter,
-    entry_module: &ScalarModule,
+    env: &RpcEnv<'_>,
     entry_pid: SchedulerPid,
-    allowlist: RpcAllowlist,
-    handle: &SchedulerHandle,
-    max_steps: u64,
-    view: JsonView<'_>,
     message_name: &str,
-    raw_args: &[JNode],
+    payload: RpcPayload<'_>,
     byte_storage: &mut Vec<u8>,
     out: &mut Vec<u8>,
 ) -> Result<(), RpcError> {
     match submit_rpc(
-        account,
-        adapter,
-        entry_module,
+        env,
         RpcTarget::Fixed(entry_pid),
-        allowlist,
-        handle,
-        max_steps,
         RpcMethod::Named(message_name),
-        view,
-        raw_args,
+        payload,
         byte_storage,
         out,
         None,
     )? {
         RpcSubmission::Immediate => Ok(()),
-        RpcSubmission::Pending(mut request) => match wait_rpc_outcome(handle, &mut request)? {
-            Some(outcome) => finish_rpc_outcome(adapter, Some(request.reply_type()), outcome, out),
+        RpcSubmission::Pending(mut request) => match wait_rpc_outcome(env.handle, &mut request)? {
+            Some(outcome) => {
+                finish_rpc_outcome(env.adapter, Some(request.reply_type()), outcome, out)
+            }
             None => Err(RpcError::TimedOut),
         },
     }
@@ -156,22 +163,24 @@ fn wait_rpc_outcome(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn submit_rpc(
-    account: &ResourceAccount,
-    adapter: &cli::Adapter,
-    entry_module: &ScalarModule,
+    env: &RpcEnv<'_>,
     target: RpcTarget<'_>,
-    allowlist: RpcAllowlist,
-    handle: &SchedulerHandle,
-    max_steps: u64,
     method: RpcMethod<'_>,
-    view: JsonView<'_>,
-    raw_args: &[JNode],
+    payload: RpcPayload<'_>,
     byte_storage: &mut Vec<u8>,
     out: &mut Vec<u8>,
     mut local: Option<&mut wings_runtime::LocalWorker>,
 ) -> Result<RpcSubmission, RpcError> {
+    let RpcEnv {
+        account,
+        adapter,
+        module: entry_module,
+        allowlist,
+        handle,
+        max_steps,
+    } = *env;
+    let RpcPayload { view, raw_args } = payload;
     let resolved;
     let (handler, deadline) = match method {
         RpcMethod::Named(name) => {
@@ -298,7 +307,7 @@ pub(super) fn submit_rpc(
         }
         return dispatch(&values[..arg_count]);
     }
-    let records = &entry_module.manifest().records;
+    let records = &entry_module.manifest().schemas.records;
     let mut leaves: [(ValueType, JNode); 64] = [(ValueType::Unit, JNode::Null); 64];
     let mut leaf_count = 0usize;
     let mut node_budget = MAX_RECORD_REPLY_NODES;
@@ -371,10 +380,11 @@ pub(super) fn submit_rpc(
             ))
         })?;
     }
+    let schemas = entry_module.manifest().schema_set();
     let mut segments = [(0usize, 0usize); 64];
     for (idx, &(ty, val)) in leaves[..leaf_count].iter().enumerate() {
         match ty {
-            ValueType::ListRef => {
+            ValueType::ListRef(_) if schemas.is_int_list(ty) => {
                 let arr = view.as_array(val).ok_or_else(|| {
                     RpcError::BadRequest("expected an IntList array argument".into())
                 })?;
@@ -421,9 +431,14 @@ pub(super) fn submit_rpc(
                 view.as_str(val)
                     .ok_or_else(|| RpcError::BadRequest("expected a String argument".into()))?,
             ),
-            ValueType::ListRef => {
+            ValueType::ListRef(_) if schemas.is_int_list(ty) => {
                 let (start, len) = segments[idx];
                 MessageValue::IntList(&list_storage[start..start + len])
+            }
+            ValueType::ListRef(_) => {
+                return Err(RpcError::BadRequest(
+                    "generic typed lists are not supported as CLI JSON arguments".into(),
+                ));
             }
             ValueType::BytesRef => {
                 let (start, len) = segments[idx];
@@ -433,11 +448,6 @@ pub(super) fn submit_rpc(
             ValueType::JsonRef => {
                 return Err(RpcError::BadRequest(
                     "json arguments are not supported at the CLI boundary; pass str and parse inside the actor".into(),
-                ));
-            }
-            ValueType::TypedListRef(_) => {
-                return Err(RpcError::BadRequest(
-                    "generic typed lists are not supported as CLI JSON arguments".into(),
                 ));
             }
             ValueType::Pid | ValueType::RequestId | ValueType::MapRef(_) => {

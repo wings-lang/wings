@@ -84,28 +84,24 @@ pub(super) struct LockContentionObservation {
     pub(super) mailbox: ContentionCounters,
 }
 
-impl ContentionCounters {
-    fn add(&self, counter: &AtomicU64, value: u64) {
-        let mut current = counter.load(Ordering::Relaxed);
-        loop {
-            let updated = current.saturating_add(value);
-            match counter.compare_exchange_weak(
-                current,
-                updated,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    if current.checked_add(value).is_none() {
-                        self.saturated.store(true, Ordering::Relaxed);
-                    }
-                    return;
+fn saturating_add_atomic(counter: &AtomicU64, saturated: &AtomicBool, value: u64) {
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let updated = current.saturating_add(value);
+        match counter.compare_exchange_weak(current, updated, Ordering::Relaxed, Ordering::Relaxed)
+        {
+            Ok(_) => {
+                if current.checked_add(value).is_none() {
+                    saturated.store(true, Ordering::Relaxed);
                 }
-                Err(actual) => current = actual,
+                return;
             }
+            Err(actual) => current = actual,
         }
     }
+}
 
+impl ContentionCounters {
     pub(super) fn record_contended(&self, failures: u64, yields: u64, wait: Duration) {
         self.record(failures, yields, wait);
     }
@@ -115,10 +111,10 @@ impl ContentionCounters {
             self.saturated.store(true, Ordering::Relaxed);
             u64::MAX
         });
-        self.add(&self.acquisitions, 1);
-        self.add(&self.failures, failures);
-        self.add(&self.yields, yields);
-        self.add(&self.wait_ns, wait);
+        saturating_add_atomic(&self.acquisitions, &self.saturated, 1);
+        saturating_add_atomic(&self.failures, &self.saturated, failures);
+        saturating_add_atomic(&self.yields, &self.saturated, yields);
+        saturating_add_atomic(&self.wait_ns, &self.saturated, wait);
         self.max_wait_ns.fetch_max(wait, Ordering::Relaxed);
     }
 
@@ -345,6 +341,7 @@ mod platform_lock {
             if cached != 0 {
                 cached
             } else {
+                // SAFETY: `pthread_self()` returns the calling thread handle for `pthread_mach_thread_np`.
                 let port = unsafe { libc::pthread_mach_thread_np(libc::pthread_self()) };
                 let token = (port & !WordLock::WAITERS) | WordLock::LOCKED;
                 cell.set(token);
@@ -355,6 +352,7 @@ mod platform_lock {
 
     #[inline]
     pub(super) fn wait(word: &AtomicU32, expected: u32) {
+        // SAFETY: `__error()` returns this thread's `errno`; `word.as_ptr()` is a live aligned `AtomicU32`.
         unsafe {
             let errno_ptr = libc::__error();
             let saved = *errno_ptr;
@@ -370,6 +368,7 @@ mod platform_lock {
 
     #[inline]
     pub(super) fn wake(word: &AtomicU32) {
+        // SAFETY: `__error()` returns this thread's `errno`; `word.as_ptr()` is a live aligned `AtomicU32`.
         unsafe {
             let errno_ptr = libc::__error();
             let saved = *errno_ptr;
@@ -391,6 +390,7 @@ mod platform_lock {
 
     #[inline]
     pub(super) fn wait(word: &AtomicU32, expected: u32) {
+        // SAFETY: `__errno_location()` returns this thread's `errno`; `word.as_ptr()` is a live aligned futex word.
         unsafe {
             let errno_ptr = libc::__errno_location();
             let saved = *errno_ptr;
@@ -407,6 +407,7 @@ mod platform_lock {
 
     #[inline]
     pub(super) fn wake(word: &AtomicU32) {
+        // SAFETY: `__errno_location()` returns this thread's `errno`; `word.as_ptr()` is a live aligned futex word.
         unsafe {
             let errno_ptr = libc::__errno_location();
             let saved = *errno_ptr;
@@ -441,27 +442,6 @@ mod platform_lock {
 }
 
 impl Counters {
-    fn add(&self, counter: &AtomicU64, value: u64) {
-        let mut current = counter.load(Ordering::Relaxed);
-        loop {
-            let updated = current.saturating_add(value);
-            match counter.compare_exchange_weak(
-                current,
-                updated,
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    if current.checked_add(value).is_none() {
-                        self.saturated.store(true, Ordering::Relaxed);
-                    }
-                    return;
-                }
-                Err(actual) => current = actual,
-            }
-        }
-    }
-
     fn nanos(&self, duration: Duration) -> u64 {
         u64::try_from(duration.as_nanos()).unwrap_or_else(|_| {
             self.saturated.store(true, Ordering::Relaxed);
@@ -472,15 +452,15 @@ impl Counters {
     fn record(&self, wait: Duration, held: Duration) {
         let wait = self.nanos(wait);
         let held = self.nanos(held);
-        self.add(&self.acquisitions, 1);
-        self.add(&self.wait_ns, wait);
-        self.add(&self.held_ns, held);
+        saturating_add_atomic(&self.acquisitions, &self.saturated, 1);
+        saturating_add_atomic(&self.wait_ns, &self.saturated, wait);
+        saturating_add_atomic(&self.held_ns, &self.saturated, held);
         self.max_wait_ns.fetch_max(wait, Ordering::Relaxed);
         self.max_held_ns.fetch_max(held, Ordering::Relaxed);
     }
 
     fn record_unsampled(&self) {
-        self.add(&self.acquisitions, 1);
+        saturating_add_atomic(&self.acquisitions, &self.saturated, 1);
     }
 
     fn snapshot(&self) -> SchedulerLockMetrics {
@@ -735,6 +715,7 @@ mod tests {
             lock: WordLock,
             value: UnsafeCell<u64>,
         }
+        // SAFETY: `value` is only accessed while `lock` is held or after all scoped threads join.
         unsafe impl Sync for SharedCounter {}
 
         let shared = SharedCounter {
@@ -749,14 +730,14 @@ mod tests {
                 scope.spawn(move || {
                     for _ in 0..iters {
                         shared.lock.lock();
-                        unsafe {
-                            *shared.value.get() += 1;
-                        }
+                        // SAFETY: `shared.lock` provides exclusive access to `shared.value`.
+                        unsafe { *shared.value.get() += 1 };
                         shared.lock.unlock();
                     }
                 });
             }
         });
+        // SAFETY: All scoped worker threads have joined so this thread has exclusive access.
         assert_eq!(unsafe { *shared.value.get() }, (threads * iters) as u64);
     }
 

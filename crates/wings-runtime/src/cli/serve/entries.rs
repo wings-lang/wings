@@ -104,21 +104,37 @@ impl ShardEntry<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn serve_network<const HTTP: bool>(
-    network: Network,
-    admin_addr: Option<SocketAddr>,
-    tenant: &ResourceAccount,
-    module: &ScalarModule,
-    instances: usize,
-    limits: Resources,
-    heap: Option<usize>,
-    allowlist: RpcAllowlist,
-    route: Option<HttpRoute<'_>>,
-    supervisor: &mut SchedulerSupervisor,
-    local: Option<&mut wings_runtime::LocalWorker>,
-    max_steps: u64,
-) -> Result<(), String> {
+/// Bundled configuration and runtime handles for `serve_network`.
+pub struct NetworkServeRequest<'a> {
+    pub network: Network,
+    pub admin_addr: Option<SocketAddr>,
+    pub tenant: &'a ResourceAccount,
+    pub module: &'a ScalarModule,
+    pub instances: usize,
+    pub limits: Resources,
+    pub heap: Option<usize>,
+    pub allowlist: RpcAllowlist,
+    pub route: Option<HttpRoute<'a>>,
+    pub supervisor: &'a mut SchedulerSupervisor,
+    pub local: Option<&'a mut wings_runtime::LocalWorker>,
+    pub max_steps: u64,
+}
+
+pub fn serve_network<const HTTP: bool>(req: NetworkServeRequest<'_>) -> Result<(), String> {
+    let NetworkServeRequest {
+        network,
+        admin_addr,
+        tenant,
+        module,
+        instances,
+        limits,
+        heap,
+        allowlist,
+        route,
+        supervisor,
+        local,
+        max_steps,
+    } = req;
     let mut storage: [EntrySlot; MAX_ENTRY_INSTANCES] = Default::default();
     let slots = &mut storage[..instances];
     for slot in slots.iter_mut() {
@@ -141,7 +157,14 @@ pub fn serve_network<const HTTP: bool>(
     } else {
         ServeProtocol::TCP
     };
-    reactor_pool::serve_reactor(
-        protocol, network, admin_addr, tenant, entry, supervisor, local, max_steps,
-    )
+    reactor_pool::serve_reactor(reactor_pool::ServeReactorConfig {
+        protocol,
+        network,
+        admin_addr,
+        app_tenant: tenant,
+        entry,
+        supervisor,
+        local,
+        max_steps,
+    })
 }

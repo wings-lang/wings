@@ -6,6 +6,44 @@ use super::super::*;
 use super::{ReadyDelivery, RequestHub};
 use crate::RequestOutcome;
 
+/// Bundled request parameters for `Shared::execute_request_fast`.
+pub(in crate::scheduler) struct FastRequestParams {
+    pub(in crate::scheduler) is_cross_actor: bool,
+    pub(in crate::scheduler) is_try: bool,
+    pub(in crate::scheduler) target_cap: i64,
+    pub(in crate::scheduler) raw_handler: usize,
+    pub(in crate::scheduler) callback_idx: usize,
+    pub(in crate::scheduler) timeout_ms: i64,
+    pub(in crate::scheduler) arguments: MessageArguments,
+    pub(in crate::scheduler) lists: ListPayload,
+    pub(in crate::scheduler) bytes: BytePayload,
+    pub(in crate::scheduler) completion_ctx: Option<Box<crate::message_values::CompletionContext>>,
+    pub(in crate::scheduler) budget: u64,
+}
+
+impl FastRequestParams {
+    pub(super) fn from_process_effect(
+        eff: crate::execution::ProcessEffect,
+        is_cross_actor: bool,
+        is_try: bool,
+        budget: u64,
+    ) -> Self {
+        Self {
+            is_cross_actor,
+            is_try,
+            target_cap: eff.target,
+            raw_handler: eff.handler,
+            callback_idx: eff.callback,
+            timeout_ms: eff.timeout_ms,
+            arguments: eff.arguments,
+            lists: eff.lists,
+            bytes: eff.bytes,
+            completion_ctx: eff.context,
+            budget,
+        }
+    }
+}
+
 /// Builds the completion envelope for a finished request.
 ///
 /// Construction is infallible: whenever the reply payload cannot be copied
@@ -32,9 +70,9 @@ pub(in crate::scheduler) fn build_completion_envelope(
             RequestOutcome::Cancelled => (None, 2),
             _ => (None, 3),
         };
-        let records = &completion.handler.module.manifest().records;
-        let response = crate::RecordReply::completion(reply, schema, records, capability, status)
-            .or_else(|_| crate::RecordReply::completion(None, schema, records, capability, 3))
+        let schemas = completion.handler.module.manifest().schema_set();
+        let response = crate::RecordReply::completion(reply, schema, schemas, capability, status)
+            .or_else(|_| crate::RecordReply::completion(None, schema, schemas, capability, 3))
             .expect("validated named record completion");
         arguments = response.arguments;
         count = response.count;
@@ -107,9 +145,7 @@ pub(in crate::scheduler) fn build_completion_envelope(
         completion.max_steps,
         box_envelope_payload(lists, bytes),
         Reply::NONE,
-        charge_bytes,
-        charge_msg,
-        charge_gated,
+        EnvelopeAccounting::from_raw(charge_bytes, charge_msg, charge_gated),
     )
     .expect("completion envelope")
 }

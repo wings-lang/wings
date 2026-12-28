@@ -1,5 +1,5 @@
 use super::*;
-use crate::emit::{BudgetVars, call_heap};
+use crate::emit::{FrameEnv, call_heap};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -145,19 +145,14 @@ impl JsonScalars {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit(
         &self,
         builder: &mut FunctionBuilder<'_>,
+        env: &FrameEnv,
+        scratch: Value,
         payloads: &mut BTreeMap<usize, Value>,
         index: usize,
         registers: &[Value],
-        pointer: types::Type,
-        context: Value,
-        budget: BudgetVars,
-        signature: SigRef,
-        scratch: Value,
-        exit: Block,
     ) -> Value {
         match self.actions[&index] {
             Action::Read {
@@ -174,17 +169,7 @@ impl JsonScalars {
                     .ins()
                     .store(MemFlags::new(), registers[value], scratch, 8);
                 builder.ins().store(MemFlags::new(), name, scratch, 16);
-                let flags = call_heap(
-                    builder,
-                    pointer,
-                    context,
-                    budget,
-                    signature,
-                    wings_abi::HEAP_JSON_SCALAR,
-                    scratch,
-                    scratch,
-                    exit,
-                );
+                let flags = call_heap(builder, env, wings_abi::HEAP_JSON_SCALAR, scratch, scratch);
                 payloads.insert(
                     index,
                     builder.ins().load(types::I64, MemFlags::new(), scratch, 8),

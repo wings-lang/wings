@@ -10,9 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Value, json};
 use wings_abi::{SCALAR_ABI_VERSION, ValueType, host_target};
 use wings_artifact::{
-    BUNDLE_FORMAT_VERSION, BundleManifest, FORMAT_VERSION, Handler, MAX_BUNDLE_ACTORS,
-    MAX_BUNDLE_MANIFEST_BYTES, Manifest, bundle_direct_handler_symbol, bundle_direct_meta_symbol,
-    bundle_handler_symbol, bundle_initializer_symbol, direct_handler_symbol,
+    ArtifactManifest, FORMAT_VERSION, Handler, MAX_BUNDLE_ACTORS, MAX_MANIFEST_BYTES, Manifest,
+    direct_handler_symbol, direct_meta_symbol, handler_symbol, initializer_symbol,
 };
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
@@ -34,13 +33,13 @@ impl Directory {
         &self.0
     }
 
-    fn read_json(&self, value: &Value) -> Result<BundleManifest, String> {
+    fn read_json(&self, value: &Value) -> Result<ArtifactManifest, String> {
         fs::write(
-            self.path().join("bundle.json"),
+            self.path().join("manifest.json"),
             serde_json::to_vec(value).unwrap(),
         )
         .unwrap();
-        BundleManifest::read(self.path())
+        ArtifactManifest::read(self.path())
     }
 }
 
@@ -52,9 +51,7 @@ impl Drop for Directory {
 
 fn actor(name: &str) -> Manifest {
     Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
@@ -80,16 +77,16 @@ fn actor(name: &str) -> Manifest {
     }
 }
 
-fn bundle() -> BundleManifest {
-    BundleManifest {
+fn bundle() -> ArtifactManifest {
+    ArtifactManifest {
         http_route: None,
         rpc: None,
-        format: BUNDLE_FORMAT_VERSION,
+        format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
         entry: "Main".into(),
         exports: vec![("Main".into(), "Main".into())],
-        pid_targets: vec![],
+        pid_targets: Some(vec![]),
         actors: vec![actor("Main")],
     }
 }
@@ -106,11 +103,15 @@ fn route_indices_are_validated_again_when_decoding() {
     target.handlers[0].reply = Some(ValueType::Int);
     sample.actors.push(target);
     sample.exports.push(("Public".into(), "Child".into()));
-    sample.pid_targets.push(("Step".into(), "Child".into()));
+    sample
+        .pid_targets
+        .as_mut()
+        .unwrap()
+        .push(("Step".into(), "Child".into()));
     assert!(sample.compile_route("Step:Child:Step").is_err());
     sample.http_route = Some(sample.compile_route("Step:Public:Step").unwrap());
     let bytes = sample.encode().unwrap();
-    BundleManifest::decode(&bytes).unwrap();
+    ArtifactManifest::decode(&bytes).unwrap();
     for (key, value) in [
         ("lookup", json!(5)),
         ("target", json!(0)),
@@ -119,8 +120,28 @@ fn route_indices_are_validated_again_when_decoding() {
     ] {
         let mut altered: Value = serde_json::from_slice(&bytes).unwrap();
         altered["http_route"][key] = value;
-        assert!(BundleManifest::decode(&serde_json::to_vec(&altered).unwrap()).is_err());
+        assert!(ArtifactManifest::decode(&serde_json::to_vec(&altered).unwrap()).is_err());
     }
+    let mut altered: Value = serde_json::from_slice(&bytes).unwrap();
+    altered["pid_targets"] = json!([]);
+    assert!(ArtifactManifest::decode(&serde_json::to_vec(&altered).unwrap()).is_err());
+}
+
+#[test]
+fn single_actor_manifest_allows_unrestricted_pid_targets_while_multi_actor_requires_explicit() {
+    let single = ArtifactManifest::single(actor("Solo"));
+    assert!(single.pid_targets.is_none());
+    let encoded = single.encode().unwrap();
+    let decoded = ArtifactManifest::decode(&encoded).unwrap();
+    assert!(decoded.pid_targets.is_none());
+    assert_eq!(decoded.actors.len(), 1);
+    assert_eq!(decoded.entry, "Solo");
+
+    let mut multi = single;
+    multi.actors.push(actor("Worker"));
+    rejects(&multi, "explicit pid_targets");
+    multi.pid_targets = Some(vec![]);
+    multi.validate().unwrap();
 }
 
 #[test]
@@ -148,7 +169,11 @@ fn rpc_allowlist_and_http_route_reject_private_handlers() {
     target.handlers[0].public = false;
     sample.actors.push(target);
     sample.exports.push(("Public".into(), "Child".into()));
-    sample.pid_targets.push(("Step".into(), "Child".into()));
+    sample
+        .pid_targets
+        .as_mut()
+        .unwrap()
+        .push(("Step".into(), "Child".into()));
     assert!(sample.compile_route("Step:Public:Step").is_err());
     sample.actors[1].handlers[0].public = true;
     sample.http_route = Some(sample.compile_route("Step:Public:Step").unwrap());
@@ -156,7 +181,7 @@ fn rpc_allowlist_and_http_route_reject_private_handlers() {
     assert!(sample.validate().is_err());
 }
 
-fn rejects(bundle: &BundleManifest, message: &str) {
+fn rejects(bundle: &ArtifactManifest, message: &str) {
     let error = bundle.validate().unwrap_err();
     assert!(error.contains(message), "unexpected error: {error}");
 }
@@ -165,19 +190,23 @@ fn rejects(bundle: &BundleManifest, message: &str) {
 fn embedded_manifest_checks_size_and_abi_before_loading_code() {
     let bytes = bundle().encode().unwrap();
     assert_eq!(
-        BundleManifest::decode(&bytes).unwrap().entry,
+        ArtifactManifest::decode(&bytes).unwrap().entry,
         bundle().entry
     );
-    let oversized = vec![b' '; MAX_BUNDLE_MANIFEST_BYTES as usize + 1];
+    let oversized = vec![b' '; MAX_MANIFEST_BYTES as usize + 1];
     assert!(
-        BundleManifest::decode(&oversized)
+        ArtifactManifest::decode(&oversized)
             .unwrap_err()
             .contains("512 KiB")
     );
     let mut invalid = bundle();
     invalid.abi += 1;
     let bytes = serde_json::to_vec(&invalid).unwrap();
-    assert!(BundleManifest::decode(&bytes).unwrap_err().contains("ABI"));
+    assert!(
+        ArtifactManifest::decode(&bytes)
+            .unwrap_err()
+            .contains("ABI")
+    );
 }
 
 #[test]
@@ -187,8 +216,8 @@ fn valid_bundle_round_trips_through_disk_and_encode() {
     pair.validate().unwrap();
     let encoded = pair.encode().unwrap();
     let directory = Directory::new();
-    fs::write(directory.path().join("bundle.json"), &encoded).unwrap();
-    let decoded = BundleManifest::read(directory.path()).unwrap();
+    fs::write(directory.path().join("manifest.json"), &encoded).unwrap();
+    let decoded = ArtifactManifest::read(directory.path()).unwrap();
     assert_eq!(decoded.encode().unwrap(), encoded);
     assert_eq!(decoded.actors.len(), 2);
     assert_eq!(decoded.entry, "Main");
@@ -196,16 +225,16 @@ fn valid_bundle_round_trips_through_disk_and_encode() {
 
 #[test]
 fn rejects_format_and_abi_mismatches_and_wrong_targets() {
-    for version in [0, BUNDLE_FORMAT_VERSION + 1, u32::MAX] {
+    for version in [0, FORMAT_VERSION + 1, u32::MAX] {
         let mut wrong_format = bundle();
         wrong_format.format = version;
-        rejects(&wrong_format, "unsupported bundle format");
+        rejects(&wrong_format, "unsupported artifact format");
         assert!(wrong_format.encode().is_err());
     }
     for version in [0, SCALAR_ABI_VERSION + 1] {
         let mut wrong_abi = bundle();
         wrong_abi.abi = version;
-        rejects(&wrong_abi, "unsupported bundle format");
+        rejects(&wrong_abi, "unsupported artifact format");
     }
     let mut foreign = bundle();
     foreign.target = "wasm32-unknown-unknown".into();
@@ -234,14 +263,17 @@ fn entry_must_be_a_listed_actor_and_actor_names_must_be_unique() {
 #[test]
 fn exports_must_be_unique_and_reference_listed_actors() {
     let mut pair = bundle();
-    pair.pid_targets.push(("missing".into(), "Main".into()));
-    rejects(&pair, "bundle PID target");
-    pair.pid_targets.clear();
+    pair.pid_targets
+        .as_mut()
+        .unwrap()
+        .push(("missing".into(), "Main".into()));
+    rejects(&pair, "artifact PID target");
+    pair.pid_targets.as_mut().unwrap().clear();
     pair.actors.push(actor("Internal"));
     pair.exports.push(("Client".into(), "Internal".into()));
     pair.validate().unwrap();
     pair.exports.push(("Client".into(), "Main".into()));
-    rejects(&pair, "duplicate bundle export");
+    rejects(&pair, "duplicate artifact export");
     pair.exports.pop();
     pair.exports[1].1 = "Missing".into();
     rejects(&pair, "unknown actor");
@@ -284,7 +316,7 @@ fn invalid_inner_actor_manifests_reject_the_whole_bundle() {
 #[test]
 fn read_applies_validation_and_rejects_malformed_json() {
     let directory = Directory::new();
-    assert!(BundleManifest::read(directory.path()).is_err());
+    assert!(ArtifactManifest::read(directory.path()).is_err());
     for bytes in [
         vec![],
         b"{".to_vec(),
@@ -292,8 +324,8 @@ fn read_applies_validation_and_rejects_malformed_json() {
         b"null".to_vec(),
         b"[]".to_vec(),
     ] {
-        fs::write(directory.path().join("bundle.json"), bytes).unwrap();
-        assert!(BundleManifest::read(directory.path()).is_err());
+        fs::write(directory.path().join("manifest.json"), bytes).unwrap();
+        assert!(ArtifactManifest::read(directory.path()).is_err());
     }
     for field in ["format", "abi", "target", "entry", "exports", "actors"] {
         let mut value = serde_json::to_value(bundle()).unwrap();
@@ -340,16 +372,16 @@ fn read_rejects_bundles_with_semantic_errors_after_parsing() {
 #[test]
 fn reader_rejects_non_regular_files_and_missing_directories() {
     let directory = Directory::new();
-    let path = directory.path().join("bundle.json");
+    let path = directory.path().join("manifest.json");
     fs::create_dir(&path).unwrap();
     assert_eq!(
-        BundleManifest::read(directory.path()).unwrap_err(),
+        ArtifactManifest::read(directory.path()).unwrap_err(),
         "artifact manifest must be a regular file"
     );
     fs::remove_dir(&path).unwrap();
     let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     assert_eq!(
-        BundleManifest::read(directory.path()).unwrap_err(),
+        ArtifactManifest::read(directory.path()).unwrap_err(),
         "artifact manifest must be a regular file"
     );
 }
@@ -358,13 +390,13 @@ fn reader_rejects_non_regular_files_and_missing_directories() {
 fn reader_accepts_exact_byte_limit_and_rejects_one_extra_byte() {
     let directory = Directory::new();
     let mut bytes = bundle().encode().unwrap();
-    bytes.resize(MAX_BUNDLE_MANIFEST_BYTES as usize, b' ');
-    fs::write(directory.path().join("bundle.json"), &bytes).unwrap();
-    BundleManifest::read(directory.path()).unwrap();
+    bytes.resize(MAX_MANIFEST_BYTES as usize, b' ');
+    fs::write(directory.path().join("manifest.json"), &bytes).unwrap();
+    ArtifactManifest::read(directory.path()).unwrap();
     bytes.push(b' ');
-    fs::write(directory.path().join("bundle.json"), bytes).unwrap();
+    fs::write(directory.path().join("manifest.json"), bytes).unwrap();
     assert!(
-        BundleManifest::read(directory.path())
+        ArtifactManifest::read(directory.path())
             .unwrap_err()
             .contains("exceeds 512 KiB")
     );
@@ -372,17 +404,17 @@ fn reader_accepts_exact_byte_limit_and_rejects_one_extra_byte() {
 
 #[test]
 fn bundle_symbols_follow_stable_positional_naming() {
-    assert_eq!(bundle_initializer_symbol(0), "wings_actor_0_init");
-    assert_eq!(bundle_initializer_symbol(31), "wings_actor_31_init");
-    assert_eq!(bundle_handler_symbol(2, 5), "wings_actor_2_handler_5");
-    assert_eq!(bundle_direct_handler_symbol(0, 0), "wings_actor_0_direct_0");
-    assert_eq!(bundle_direct_meta_symbol(7), "wings_actor_7_direct_meta");
-    assert_eq!(direct_handler_symbol(3), "wings_direct_handler_3");
+    assert_eq!(initializer_symbol(0), "wings_actor_0_init");
+    assert_eq!(initializer_symbol(31), "wings_actor_31_init");
+    assert_eq!(handler_symbol(2, 5), "wings_actor_2_handler_5");
+    assert_eq!(direct_handler_symbol(0, 0), "wings_actor_0_direct_0");
+    assert_eq!(direct_meta_symbol(7), "wings_actor_7_direct_meta");
+    assert_eq!(direct_handler_symbol(0, 3), "wings_actor_0_direct_3");
     for symbol in [
-        bundle_initializer_symbol(1),
-        bundle_handler_symbol(1, 1),
-        bundle_direct_handler_symbol(1, 1),
-        bundle_direct_meta_symbol(1),
+        initializer_symbol(1),
+        handler_symbol(1, 1),
+        direct_handler_symbol(1, 1),
+        direct_meta_symbol(1),
     ] {
         assert!(!symbol.contains(['/', '\\', ' ']), "{symbol}");
     }

@@ -298,6 +298,8 @@ fn execute(
     let measure = trace.is_some();
     let runtime = ResourceAccount::runtime_accounted(limits())?;
     let bootstrap = runtime.used();
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let configure = module.handler("configure")?;
     if module.manifest().state != ValueType::BytesRef

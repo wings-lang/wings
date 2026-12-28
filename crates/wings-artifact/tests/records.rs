@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use wings_abi::{SCALAR_ABI_VERSION, ValueType, host_target};
-use wings_artifact::{FORMAT_VERSION, Handler, Manifest};
+use wings_artifact::{ArtifactManifest, FORMAT_VERSION, Handler, Manifest};
 
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
 
@@ -31,12 +31,24 @@ impl Directory {
     }
 
     fn read_json(&self, value: &Value) -> Result<Manifest, String> {
+        let entry = value
+            .get("process")
+            .and_then(Value::as_str)
+            .unwrap_or("Counter");
+        let wrapped = json!({
+            "format": FORMAT_VERSION,
+            "abi": SCALAR_ABI_VERSION,
+            "target": host_target().unwrap(),
+            "entry": entry,
+            "exports": [[entry, entry]],
+            "actors": [value],
+        });
         fs::write(
             self.path().join("manifest.json"),
-            serde_json::to_vec(value).unwrap(),
+            serde_json::to_vec(&wrapped).unwrap(),
         )
         .unwrap();
-        Manifest::read(self.path())
+        ArtifactManifest::read(self.path()).map(|mut artifact| artifact.actors.remove(0))
     }
 }
 
@@ -48,9 +60,7 @@ impl Drop for Directory {
 
 fn manifest() -> Manifest {
     Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),
@@ -103,46 +113,46 @@ fn rejects(manifest: &Manifest, message: &str) {
 #[test]
 fn record_schema_count_names_fields_and_references_are_bounded() {
     let mut full = manifest();
-    full.records = (0..wings_abi::MAX_RECORD_SCHEMAS)
+    full.schemas.records = (0..wings_abi::MAX_RECORD_SCHEMAS)
         .map(|index| record(&format!("R{index}"), vec![]))
         .collect();
     full.validate().unwrap();
-    full.records.push(record("Overflow", vec![]));
+    full.schemas.records.push(record("Overflow", vec![]));
     rejects(
         &full,
         &format!("schema count exceeds {}", wings_abi::MAX_RECORD_SCHEMAS),
     );
 
     let mut duplicated = manifest();
-    duplicated.records = vec![record("Same", vec![]), record("Same", vec![])];
+    duplicated.schemas.records = vec![record("Same", vec![]), record("Same", vec![])];
     rejects(&duplicated, "duplicate record schema name");
 
     let mut wide = manifest();
-    wide.records = vec![record("Wide", int_fields(16))];
+    wide.schemas.records = vec![record("Wide", int_fields(16))];
     wide.validate().unwrap();
-    wide.records[0]
+    wide.schemas.records[0]
         .fields
         .push(("extra".into(), ValueType::Int));
     rejects(&wide, "field count");
 
     let mut loopy = manifest();
-    loopy.records = vec![record(
+    loopy.schemas.records = vec![record(
         "Loopy",
         vec![("self_ref".into(), ValueType::RecordRef(0))],
     )];
     rejects(&loopy, "forward reference");
-    loopy.records[0].fields[0].1 = ValueType::RecordRef(1);
+    loopy.schemas.records[0].fields[0].1 = ValueType::RecordRef(1);
     rejects(&loopy, "forward reference");
 
     let mut capable = manifest();
-    capable.records = vec![record(
+    capable.schemas.records = vec![record(
         "Capable",
         vec![("cap".into(), ValueType::RequestId)],
     )];
     rejects(&capable, "invalid record field");
 
     let mut dupe_field = manifest();
-    dupe_field.records = vec![record(
+    dupe_field.schemas.records = vec![record(
         "Dupe",
         vec![("x".into(), ValueType::Int), ("x".into(), ValueType::Bool)],
     )];
@@ -152,7 +162,7 @@ fn record_schema_count_names_fields_and_references_are_bounded() {
 #[test]
 fn backward_record_references_across_schemas_are_accepted() {
     let mut nested = manifest();
-    nested.records = vec![
+    nested.schemas.records = vec![
         record("Inner", vec![("value".into(), ValueType::Int)]),
         record("Outer", vec![("inner".into(), ValueType::RecordRef(0))]),
     ];
@@ -160,7 +170,7 @@ fn backward_record_references_across_schemas_are_accepted() {
     nested.validate().unwrap();
     let value: Value = serde_json::from_slice(&nested.encode().unwrap()).unwrap();
     let decoded = Directory::new().read_json(&value).unwrap();
-    assert_eq!(decoded.records.len(), 2);
+    assert_eq!(decoded.schemas.records.len(), 2);
     assert_eq!(decoded.state, ValueType::RecordRef(1));
 }
 
@@ -176,14 +186,14 @@ fn record_reply_expansion_rejects_unknown_schemas_and_node_overflow() {
     );
 
     let mut expanded = manifest();
-    expanded.records = vec![
+    expanded.schemas.records = vec![
         record("Inner", int_fields(8)),
         record("Outer", record_fields("in", 7, 0)),
     ];
     // 7 * (1 + 8) + 1 = 64 nodes: the maximum expansion stays valid.
     expanded.handlers[0].reply = Some(ValueType::RecordRef(1));
     expanded.validate().unwrap();
-    expanded.records[1]
+    expanded.schemas.records[1]
         .fields
         .push(("one_more".into(), ValueType::RecordRef(0)));
     assert!(
@@ -195,31 +205,70 @@ fn record_reply_expansion_rejects_unknown_schemas_and_node_overflow() {
 }
 
 #[test]
-fn explicit_completion_metadata_is_rejected_for_non_record_types() {
+fn explicit_completion_metadata_is_required_for_reply_and_rejected_elsewhere() {
     for ty in [
         ValueType::Int,
         ValueType::Bool,
         ValueType::Unit,
-        ValueType::ListRef,
+        ValueType::ListRef(0),
         ValueType::BytesRef,
         ValueType::StringRef,
         ValueType::Pid,
-        ValueType::RequestId,
     ] {
-        let mut manifest = manifest();
-        manifest.handlers[0].public = false;
-        manifest.handlers[0].kind = wings_abi::HandlerKind::Reply;
-        manifest.handlers[0].reply = None;
-        manifest.handlers[0].completion = Some(ty);
-        rejects(&manifest, "reserved for named records");
+        let mut ok = manifest();
+        ok.schemas.lists = vec![ValueType::Int];
+        ok.handlers[0].public = false;
+        ok.handlers[0].kind = wings_abi::HandlerKind::Reply;
+        ok.handlers[0].reply = None;
+        ok.handlers[0].completion = Some(ty);
+        ok.handlers[0].parameters = vec![
+            ("id".into(), ValueType::RequestId),
+            ("status".into(), ValueType::Int),
+            ("value".into(), ty),
+        ];
+        ok.validate().unwrap();
+
+        let mut missing = ok.clone();
+        missing.handlers[0].completion = None;
+        rejects(&missing, "explicit completion metadata");
+
+        let mut conflict = ok.clone();
+        conflict.handlers[0].completion = Some(if ty == ValueType::Int {
+            ValueType::Bool
+        } else {
+            ValueType::Int
+        });
+        rejects(&conflict, "invalid Reply handler signature");
     }
+
+    let mut req_completion = manifest();
+    req_completion.handlers[0].public = false;
+    req_completion.handlers[0].kind = wings_abi::HandlerKind::Reply;
+    req_completion.handlers[0].reply = None;
+    req_completion.handlers[0].completion = Some(ValueType::RequestId);
+    req_completion.handlers[0].parameters = vec![
+        ("id".into(), ValueType::RequestId),
+        ("status".into(), ValueType::Int),
+        ("value".into(), ValueType::RequestId),
+    ];
+    rejects(&req_completion, "RequestId is only allowed");
+
+    let mut on_request = manifest();
+    on_request.handlers[0].completion = Some(ValueType::Int);
+    rejects(&on_request, "invalid Request handler metadata");
+
+    let mut on_message = manifest();
+    on_message.handlers[0].kind = wings_abi::HandlerKind::Message;
+    on_message.handlers[0].reply = None;
+    on_message.handlers[0].completion = Some(ValueType::Int);
+    rejects(&on_message, "invalid Message handler metadata");
 }
 
 #[test]
 fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
     let base = |parameters: Vec<(String, ValueType)>| {
         let mut manifest = manifest();
-        manifest.records = vec![record("Done", vec![("value".into(), ValueType::Int)])];
+        manifest.schemas.records = vec![record("Done", vec![("value".into(), ValueType::Int)])];
         manifest.handlers[0].public = false;
         manifest.handlers[0].kind = wings_abi::HandlerKind::Reply;
         manifest.handlers[0].reply = None;
@@ -246,11 +295,11 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
 
     let mut wrong_first = valid.clone();
     wrong_first.handlers[0].parameters[0].1 = ValueType::Int;
-    rejects(&wrong_first, "invalid named record completion signature");
+    rejects(&wrong_first, "invalid Reply handler signature");
 
     let mut wrong_status = valid.clone();
     wrong_status.handlers[0].parameters[1].1 = ValueType::Bool;
-    rejects(&wrong_status, "invalid named record completion signature");
+    rejects(&wrong_status, "invalid Reply handler signature");
 
     let mut with_reply = valid.clone();
     with_reply.handlers[0].reply = Some(ValueType::Unit);
@@ -258,7 +307,7 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
 
     let mut too_short = valid.clone();
     too_short.handlers[0].parameters = vec![("id".into(), ValueType::RequestId)];
-    rejects(&too_short, "invalid named record completion signature");
+    rejects(&too_short, "invalid Reply handler signature");
 
     let mut wrong_leaf = valid.clone();
     wrong_leaf.handlers[0].parameters[2].1 = ValueType::Bool;
@@ -268,7 +317,7 @@ fn named_record_completion_requires_the_canonical_prefix_and_matching_fields() {
 #[test]
 fn source_parameters_reject_completion_handlers_and_record_free_shapes() {
     let mut on_completion = manifest();
-    on_completion.records = vec![record("Pair", vec![("left".into(), ValueType::Int)])];
+    on_completion.schemas.records = vec![record("Pair", vec![("left".into(), ValueType::Int)])];
     on_completion.handlers[0].public = false;
     on_completion.handlers[0].kind = wings_abi::HandlerKind::Reply;
     on_completion.handlers[0].reply = None;
@@ -286,7 +335,7 @@ fn source_parameters_reject_completion_handlers_and_record_free_shapes() {
     rejects(&record_free, "invalid source parameter schema");
 
     let mut leading_scalar = manifest();
-    leading_scalar.records = vec![record("Pair", vec![("left".into(), ValueType::Int)])];
+    leading_scalar.schemas.records = vec![record("Pair", vec![("left".into(), ValueType::Int)])];
     leading_scalar.handlers[0].kind = wings_abi::HandlerKind::Message;
     leading_scalar.handlers[0].parameters = vec![("left".into(), ValueType::Int)];
     leading_scalar.handlers[0].reply = None;
@@ -323,7 +372,7 @@ fn preflight_rejects_control_characters_inside_json_strings() {
 #[test]
 fn encode_rejects_manifests_with_too_many_record_schemas() {
     let mut manifest = manifest();
-    manifest.records = (0..=wings_abi::MAX_RECORD_SCHEMAS)
+    manifest.schemas.records = (0..=wings_abi::MAX_RECORD_SCHEMAS)
         .map(|index| record(&format!("R{index}"), vec![]))
         .collect();
     assert!(manifest.encode().unwrap_err().contains("schema count"));

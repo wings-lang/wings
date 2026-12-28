@@ -24,8 +24,10 @@ impl ShutdownSignalGuard {
     pub(super) fn install() -> Self {
         SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
         let mut fds = [-1; 2];
+        // SAFETY: `fds` is a valid 2-element `c_int` buffer for `pipe(2)`.
         let (read_fd, write_fd) = if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {
             for &fd in &fds {
+                // SAFETY: `fd` is one of the freshly created pipe descriptors from `pipe(2)`.
                 unsafe {
                     let flags = libc::fcntl(fd, libc::F_GETFL);
                     if flags >= 0 {
@@ -42,6 +44,8 @@ impl ShutdownSignalGuard {
         } else {
             (-1, -1)
         };
+        // SAFETY: `handle_shutdown_signal` is an async-signal-safe `extern "C"` handler;
+        // `sigaction` structs are zero-initialized and populated via `sigemptyset`.
         let (prev_sigterm, prev_sigint) = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
             action.sa_sigaction = handle_shutdown_signal as *const () as usize;
@@ -77,6 +81,7 @@ impl ShutdownSignalGuard {
 impl Drop for ShutdownSignalGuard {
     fn drop(&mut self) {
         SHUTDOWN_WAKE_FD.store(-1, Ordering::Release);
+        // SAFETY: `prev_sigterm`/`prev_sigint` are valid actions previously returned by `sigaction`.
         unsafe {
             if let Some(old) = self.prev_sigterm.as_ref() {
                 let _ = libc::sigaction(libc::SIGTERM, old, std::ptr::null_mut());
@@ -86,9 +91,11 @@ impl Drop for ShutdownSignalGuard {
             }
         }
         if self.read_fd >= 0 {
+            // SAFETY: `self.read_fd` is exclusively owned by this guard.
             unsafe { libc::close(self.read_fd) };
         }
         if self.write_fd >= 0 {
+            // SAFETY: `self.write_fd` is exclusively owned by this guard and was unpublished above.
             unsafe { libc::close(self.write_fd) };
         }
     }

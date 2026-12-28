@@ -1,7 +1,7 @@
 use wings_abi::ValueType;
 use wings_ir::{
-    ExternalActor, ExternalHandler, Function, Handler, Instruction, MAX_HANDLERS, MAX_PARAMETERS,
-    Operation, Operator, Program,
+    ActorTarget, ExternalActor, ExternalHandler, Function, Handler, Instruction, MAX_HANDLERS,
+    MAX_PARAMETERS, Operation, Operator, PidTarget, Program, SendTarget,
 };
 
 fn instruction(ty: ValueType, operation: Operation) -> Instruction {
@@ -26,12 +26,13 @@ fn read_int(value: usize) -> Operation {
 fn valid_program() -> Program {
     Program {
         source_files: Vec::new(),
-        records: vec![wings_abi::RecordSchema {
-            name: "Boxed".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        }],
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            records: vec![wings_abi::RecordSchema {
+                name: "Boxed".into(),
+                fields: vec![("value".into(), ValueType::Int)],
+            }],
+            ..Default::default()
+        },
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
@@ -116,7 +117,8 @@ fn timed_send_program() -> Program {
         instruction(ValueType::Pid, Operation::SelfPid),
         instruction(
             ValueType::Unit,
-            Operation::SendAfterSelf {
+            Operation::SendAfter {
+                target: SendTarget::SelfActor,
                 handler: 1,
                 delay: 1,
                 arguments: vec![1],
@@ -125,7 +127,7 @@ fn timed_send_program() -> Program {
         instruction(
             ValueType::Unit,
             Operation::SendAfter {
-                target: 3,
+                target: SendTarget::Pid(PidTarget::Local(3)),
                 handler: 1,
                 delay: 1,
                 arguments: vec![1],
@@ -144,55 +146,50 @@ fn timed_sends_validate_delay_target_and_one_way_handler_protocol() {
     program.validate().unwrap();
     for (delay, error) in [(2usize, "operand, type"), (usize::MAX, "operand")] {
         let mut invalid = program.clone();
-        invalid.handlers[0].function.instructions[4].operation = Operation::SendAfterSelf {
+        invalid.handlers[0].function.instructions[4].operation = Operation::SendAfter {
+            target: SendTarget::SelfActor,
             handler: 1,
             delay,
             arguments: vec![1],
         };
         rejects(&invalid, error);
-        invalid.handlers[0].function.instructions[4].operation = Operation::SendAfterSelf {
+        invalid.handlers[0].function.instructions[4].operation = Operation::SendAfter {
+            target: SendTarget::SelfActor,
             handler: 1,
             delay: 1,
             arguments: vec![1],
         };
         invalid.handlers[0].function.instructions[5].operation = Operation::SendAfter {
-            target: 3,
+            target: SendTarget::Pid(PidTarget::Local(3)),
             handler: 1,
             delay,
             arguments: vec![1],
         };
         rejects(&invalid, error);
     }
-    // Handler resolution mistakes are shared with the plain self-send path.
     for (handler, arguments, error) in [
         (usize::MAX, vec![1], "invalid self-send handler"),
         (0, vec![1], "one-way handler"),
         (1, vec![], "one-way handler"),
         (1, vec![3], "one-way handler"),
     ] {
-        for index in [4, 5] {
+        for (index, target) in [
+            (4, SendTarget::SelfActor),
+            (5, SendTarget::Pid(PidTarget::Local(3))),
+        ] {
             let mut invalid = program.clone();
-            invalid.handlers[0].function.instructions[index].operation = if index == 4 {
-                Operation::SendAfterSelf {
-                    handler,
-                    delay: 1,
-                    arguments: arguments.clone(),
-                }
-            } else {
-                Operation::SendAfter {
-                    target: 3,
-                    handler,
-                    delay: 1,
-                    arguments: arguments.clone(),
-                }
+            invalid.handlers[0].function.instructions[index].operation = Operation::SendAfter {
+                target,
+                handler,
+                delay: 1,
+                arguments: arguments.clone(),
             };
             rejects(&invalid, error);
         }
     }
-    // The cross-process timed send also requires a pid target.
     let mut invalid = program.clone();
     invalid.handlers[0].function.instructions[5].operation = Operation::SendAfter {
-        target: 1,
+        target: SendTarget::Pid(PidTarget::Local(1)),
         handler: 1,
         delay: 1,
         arguments: vec![1],
@@ -217,14 +214,15 @@ fn send_roots_reference_arguments_across_the_effect_boundary() {
         instruction(
             ValueType::Unit,
             Operation::Send {
-                target: 2,
+                target: SendTarget::Pid(PidTarget::Local(2)),
                 handler: 1,
                 arguments: vec![1],
             },
         ),
         instruction(
             ValueType::Unit,
-            Operation::SendAfterSelf {
+            Operation::SendAfter {
+                target: SendTarget::SelfActor,
                 handler: 1,
                 delay: 0,
                 arguments: vec![1],
@@ -257,7 +255,7 @@ fn send_arguments_reject_records_and_request_id_capabilities() {
         instruction(
             ValueType::Unit,
             Operation::Send {
-                target: 1,
+                target: SendTarget::Pid(PidTarget::Local(1)),
                 handler: 1,
                 arguments: vec![2],
             },
@@ -266,8 +264,6 @@ fn send_arguments_reject_records_and_request_id_capabilities() {
     ];
     function.state = 0;
     function.reply = 4;
-    // The record argument is not a sendable message type, so even though the
-    // handler signature is checked later the scalar typing rule fires first.
     rejects(&program, "operand, type");
 }
 
@@ -288,7 +284,13 @@ fn spawn_self_and_monitor_validate_pid_targets_and_handler_shape() {
     let function = &mut program.handlers[0].function;
     function.instructions = vec![
         instruction(ValueType::Int, Operation::State),
-        instruction(ValueType::Pid, Operation::SpawnSelf { arguments: vec![] }),
+        instruction(
+            ValueType::Pid,
+            Operation::Spawn {
+                target: ActorTarget::Local,
+                arguments: vec![],
+            },
+        ),
         instruction(
             ValueType::Unit,
             Operation::Monitor {
@@ -332,9 +334,7 @@ fn external_program() -> Program {
     let mut program = valid_program();
     program.external_actors = vec![ExternalActor {
         name: "Store".into(),
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: vec![],
         handlers: vec![
             ExternalHandler {
@@ -364,7 +364,7 @@ fn external_program() -> Program {
         reply: None,
         source_parameters: None,
         context: Vec::new(),
-        completion: None,
+        completion: Some(ValueType::Int),
         function: Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
@@ -383,25 +383,23 @@ fn external_program() -> Program {
         instruction(ValueType::Pid, Operation::NullPid),
         instruction(
             ValueType::Pid,
-            Operation::SpawnActor {
-                actor: 0,
+            Operation::Spawn {
+                target: ActorTarget::External(0),
                 arguments: vec![],
             },
         ),
         instruction(
             ValueType::Unit,
-            Operation::SendActor {
-                target: 3,
-                actor: 0,
+            Operation::Send {
+                target: SendTarget::Pid(PidTarget::External { actor: 0, pid: 3 }),
                 handler: 0,
                 arguments: vec![1],
             },
         ),
         instruction(
             ValueType::Unit,
-            Operation::SendAfterActor {
-                target: 3,
-                actor: 0,
+            Operation::SendAfter {
+                target: SendTarget::Pid(PidTarget::External { actor: 0, pid: 3 }),
                 handler: 0,
                 delay: 1,
                 arguments: vec![1],
@@ -409,9 +407,8 @@ fn external_program() -> Program {
         ),
         instruction(
             ValueType::RequestId,
-            Operation::RequestActor {
-                target: 3,
-                actor: 0,
+            Operation::Request {
+                target: PidTarget::External { actor: 0, pid: 3 },
                 handler: 1,
                 callback: 1,
                 timeout: 1,
@@ -431,10 +428,9 @@ fn external_spawn_send_and_request_validate_indices_and_protocols() {
     let program = external_program();
     program.validate().unwrap();
 
-    // Spawning an unknown external actor index is rejected.
     let mut invalid = program.clone();
-    invalid.handlers[0].function.instructions[3].operation = Operation::SpawnActor {
-        actor: 1,
+    invalid.handlers[0].function.instructions[3].operation = Operation::Spawn {
+        target: ActorTarget::External(1),
         arguments: vec![],
     };
     rejects(&invalid, "invalid external actor spawn index");
@@ -443,24 +439,21 @@ fn external_spawn_send_and_request_validate_indices_and_protocols() {
         for (actor, handler, arguments, error) in [
             (1usize, 0usize, vec![1usize], "invalid external actor index"),
             (0, 5, vec![1], "invalid external send handler"),
-            // A replying external handler cannot be a one-way send target.
             (0, 1, vec![1], "one-way handler parameters"),
-            // Argument count and type must match the external signature.
             (0, 0, vec![], "one-way handler parameters"),
             (0, 0, vec![3], "one-way handler parameters"),
         ] {
             let mut invalid = program.clone();
+            let target = SendTarget::Pid(PidTarget::External { actor, pid: 3 });
             invalid.handlers[0].function.instructions[index].operation = if index == 4 {
-                Operation::SendActor {
-                    target: 3,
-                    actor,
+                Operation::Send {
+                    target,
                     handler,
                     arguments,
                 }
             } else {
-                Operation::SendAfterActor {
-                    target: 3,
-                    actor,
+                Operation::SendAfter {
+                    target,
                     handler,
                     delay: 1,
                     arguments,
@@ -480,18 +473,14 @@ fn external_spawn_send_and_request_validate_indices_and_protocols() {
         ),
         (0, 9, 1, vec![1], "invalid external request handler"),
         (0, 1, 9, vec![1], "invalid request completion"),
-        // Handler 0 is not a completion event for integer replies.
         (0, 1, 0, vec![1], "matching completion event"),
-        // The one-way external handler has no supported reply for requests.
         (0, 0, 1, vec![1], "supported reply"),
-        // Argument count and type must match the external signature.
         (0, 1, 1, vec![], "matching parameters"),
         (0, 1, 1, vec![3], "matching parameters"),
     ] {
         let mut invalid = program.clone();
-        invalid.handlers[0].function.instructions[6].operation = Operation::RequestActor {
-            target: 3,
-            actor,
+        invalid.handlers[0].function.instructions[6].operation = Operation::Request {
+            target: PidTarget::External { actor, pid: 3 },
             handler,
             callback,
             timeout: 1,
@@ -500,11 +489,9 @@ fn external_spawn_send_and_request_validate_indices_and_protocols() {
         };
         rejects(&invalid, error);
     }
-    // The request target and timeout must be pid/int registers.
     let mut invalid = program.clone();
-    invalid.handlers[0].function.instructions[6].operation = Operation::RequestActor {
-        target: 1,
-        actor: 0,
+    invalid.handlers[0].function.instructions[6].operation = Operation::Request {
+        target: PidTarget::External { actor: 0, pid: 1 },
         handler: 1,
         callback: 1,
         timeout: 1,
@@ -519,9 +506,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     let mut program = valid_program();
     let external = ExternalActor {
         name: "Empty".into(),
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: vec![],
         handlers: vec![],
     };
@@ -539,9 +524,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     };
     program.external_actors = vec![ExternalActor {
         name: "Wide".into(),
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: vec![],
         handlers: vec![handler.clone(); MAX_HANDLERS],
     }];
@@ -552,9 +535,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     let mut program = valid_program();
     program.external_actors = vec![ExternalActor {
         name: "Deep".into(),
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: vec![],
         handlers: vec![ExternalHandler {
             name: "Wide".into(),
@@ -589,12 +570,12 @@ fn completion_metadata_is_reserved_for_expanded_named_record_events() {
     program.handlers[0].function.state = 0;
     program.handlers[0].function.reply = 1;
 
-    // Non-record explicit completion metadata is rejected outright.
-    let mut invalid = program.clone();
-    invalid.handlers[0].completion = Some(ValueType::Int);
-    rejects(&invalid, "reserved for named records");
-
-    // The single-field record expands to exactly one scalar value parameter.
+    rejects(&program, "explicit completion metadata");
+    let mut scalar = program.clone();
+    scalar.handlers[0].completion = Some(ValueType::Int);
+    scalar.validate().unwrap();
+    scalar.handlers[0].completion = Some(ValueType::Bool);
+    rejects(&scalar, "invalid Reply handler signature");
     program.handlers[0].completion = Some(ValueType::RecordRef(0));
     program.validate().unwrap();
 
@@ -859,12 +840,13 @@ fn external_record_program() -> Program {
     let mut program = valid_program();
     program.external_actors = vec![ExternalActor {
         name: "Store".into(),
-        records: vec![wings_abi::RecordSchema {
-            name: "Boxed".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        }],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            records: vec![wings_abi::RecordSchema {
+                name: "Boxed".into(),
+                fields: vec![("value".into(), ValueType::Int)],
+            }],
+            ..Default::default()
+        },
         init_parameters: vec![],
         handlers: vec![
             ExternalHandler {
@@ -914,16 +896,15 @@ fn external_record_program() -> Program {
         instruction(ValueType::Pid, Operation::NullPid),
         instruction(
             ValueType::Pid,
-            Operation::SpawnActor {
-                actor: 0,
+            Operation::Spawn {
+                target: ActorTarget::External(0),
                 arguments: vec![],
             },
         ),
         instruction(
             ValueType::RequestId,
-            Operation::RequestActor {
-                target: 3,
-                actor: 0,
+            Operation::Request {
+                target: PidTarget::External { actor: 0, pid: 3 },
                 handler: 1,
                 callback: 1,
                 timeout: 1,
@@ -940,24 +921,28 @@ fn external_record_program() -> Program {
 
 #[test]
 fn external_requests_match_record_replies_by_structural_schema_equivalence() {
-    // Both actors name their single-field record schema "Boxed" with an
-    // integer "value" field, so the record reply is a compatible completion.
     let program = external_record_program();
     program.validate().unwrap();
+    let mut shifted = program.clone();
+    let unrelated = wings_abi::RecordSchema {
+        name: "Unrelated".into(),
+        fields: vec![("flag".into(), ValueType::Bool)],
+    };
+    shifted.external_actors[0]
+        .schemas
+        .records
+        .insert(0, unrelated);
+    shifted.external_actors[0].handlers[1].reply = Some(ValueType::RecordRef(1));
+    shifted.validate().unwrap();
 
-    // Renaming the external record breaks structural equivalence even though
-    // the field shape is unchanged.
     let mut invalid = program.clone();
-    invalid.external_actors[0].records[0].name = "Crate".into();
+    invalid.external_actors[0].schemas.records[0].name = "Crate".into();
     rejects(&invalid, "matching completion event");
-    // Renaming a field breaks structural equivalence too.
     let mut invalid = program.clone();
-    invalid.external_actors[0].records[0].fields[0].0 = "payload".into();
+    invalid.external_actors[0].schemas.records[0].fields[0].0 = "payload".into();
     rejects(&invalid, "matching completion event");
-    // A record whose fields cannot expand into the completion arity is not a
-    // supported external request reply either.
     let mut invalid = program.clone();
-    invalid.external_actors[0].records[0].fields.clear();
+    invalid.external_actors[0].schemas.records[0].fields.clear();
     rejects(&invalid, "matching completion event");
 }
 

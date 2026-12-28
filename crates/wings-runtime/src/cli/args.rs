@@ -126,420 +126,9 @@ impl Startup {
         } else if embedded.is_none()
             && let [b"inspect", raw_addr, rest @ ..] = values
         {
-            let addr = std::str::from_utf8(raw_addr)
-                .ok()
-                .and_then(|value| value.parse::<SocketAddr>().ok())
-                .ok_or("inspect requires an <ip:port> admin address")?;
-            let mut token: Option<String> = None;
-            let mut json = false;
-            let mut i = 0;
-            while i < rest.len() {
-                match rest[i] {
-                    b"--json" if !json => {
-                        json = true;
-                        i += 1;
-                    }
-                    b"--token" if token.is_none() && i + 1 < rest.len() => {
-                        let raw = std::str::from_utf8(rest[i + 1])
-                            .map_err(|_| "--token requires valid UTF-8")?;
-                        if raw.is_empty() {
-                            return Err("--token must not be empty".into());
-                        }
-                        token = Some(raw.to_owned());
-                        i += 2;
-                    }
-                    _ => return Err("unknown or duplicate inspect option".into()),
-                }
-            }
-            let token = token.or_else(|| {
-                std::env::var("WINGS_ADMIN_TOKEN")
-                    .ok()
-                    .filter(|v| !v.is_empty())
-            });
-            Command::Inspect { addr, token, json }
+            parse_inspect(raw_addr, rest)?
         } else {
-            let (is_serve, options) = if embedded.is_some() {
-                if values.len() % 2 != 0 || values.len() > MAX_ARGUMENTS - 3 {
-                    return Err(APP_USAGE.into());
-                }
-                (true, values)
-            } else {
-                match values {
-                    [b"run", b"--trusted", _, rest @ ..] if matches!(rest.len(), 0 | 2 | 4) => {
-                        (false, rest)
-                    }
-                    [b"serve", b"--trusted", _, rest @ ..] if rest.len() % 2 == 0 => (true, rest),
-                    _ => return Err(USAGE.into()),
-                }
-            };
-            let mut steps = None;
-            let mut heap_records = None;
-            let mut spawn_heaps: Vec<(String, usize)> = Vec::new();
-            let mut workers = None;
-            let mut reactors = None;
-            let mut max_connections = None;
-            let mut idle_timeout = None;
-            let mut inbound_max_sockets = None;
-            let mut io_workers = None;
-            let mut max_spin = None;
-            let mut actors = None;
-            let mut messages = None;
-            let mut requests = None;
-            let mut entry_instances = None;
-            let mut rpc = None;
-            let mut http_route = None;
-            let mut http_local = None;
-            let mut keyed = false;
-            let mut route_messages = None;
-            let mut listen = None;
-            let mut admin_addr: Option<SocketAddr> = None;
-            let mut admin_token: Option<String> = None;
-            let mut host_io: Vec<String> = Vec::new();
-            let mut tcp_allow = None;
-            let mut store_dir = None;
-            let mut virtual_time = None;
-            let mut trace_out = None;
-            let mut trace_capacity = None;
-            for option in options.as_chunks::<2>().0 {
-                match option[0] {
-                    b"--max-steps" if steps.is_none() => {
-                        steps = Some(
-                            std::str::from_utf8(option[1])
-                                .ok()
-                                .and_then(|value| value.parse::<u64>().ok())
-                                .ok_or("--max-steps must be an unsigned 64-bit integer")?,
-                        );
-                    }
-                    b"--heap-records" if heap_records.is_none() => {
-                        heap_records = Some(
-                            std::str::from_utf8(option[1])
-                                .ok()
-                                .and_then(|value| value.parse::<usize>().ok())
-                                .filter(|value| (1..=1024).contains(value))
-                                .ok_or("--heap-records must be within 1..=1024")?,
-                        );
-                    }
-                    b"--spawn-heap" if is_serve => {
-                        let (actor, raw) = std::str::from_utf8(option[1])
-                            .ok()
-                            .and_then(|spec| spec.split_once('='))
-                            .filter(|(actor, _)| !actor.is_empty())
-                            .ok_or("--spawn-heap requires Actor=records")?;
-                        if spawn_heaps.iter().any(|(name, _)| name == actor) {
-                            return Err(format!("duplicate --spawn-heap for {actor}"));
-                        }
-                        let records = parse_bounded(raw.as_bytes(), 1..=1024, "--spawn-heap")?;
-                        spawn_heaps.push((actor.to_owned(), records));
-                    }
-                    b"--workers" if is_serve && workers.is_none() => {
-                        workers = Some(parse_bounded(option[1], 1..=16, "--workers")?);
-                    }
-                    b"--reactors" if is_serve && reactors.is_none() => {
-                        reactors = Some(parse_bounded(
-                            option[1],
-                            1..=wings_runtime::MAX_REACTOR_SHARDS,
-                            "--reactors",
-                        )?);
-                    }
-                    b"--max-connections" if is_serve && max_connections.is_none() => {
-                        max_connections = Some(parse_bounded(
-                            option[1],
-                            1..=ConnectionLimits::MAX,
-                            "--max-connections",
-                        )?);
-                    }
-                    b"--idle-timeout-secs" if is_serve && idle_timeout.is_none() => {
-                        idle_timeout =
-                            Some(parse_bounded(option[1], 1..=86400, "--idle-timeout-secs")?);
-                    }
-                    b"--io-workers" if is_serve && io_workers.is_none() => {
-                        io_workers = Some(parse_bounded(option[1], 1..=8, "--io-workers")?);
-                    }
-                    b"--inbound-max-sockets" if is_serve && inbound_max_sockets.is_none() => {
-                        inbound_max_sockets = Some(parse_bounded(
-                            option[1],
-                            1..=wings_runtime::MAX_INBOUND_SOCKETS,
-                            "--inbound-max-sockets",
-                        )?);
-                    }
-                    b"--spin-us" if is_serve && max_spin.is_none() => {
-                        let micros = parse_bounded(option[1], 0..=1500, "--spin-us")?;
-                        max_spin = Some(std::time::Duration::from_micros(micros as u64));
-                    }
-                    b"--actors" if is_serve && actors.is_none() => {
-                        actors = Some(parse_bounded(option[1], 1..=MAX_ACTORS, "--actors")?);
-                    }
-                    b"--messages" if is_serve && messages.is_none() => {
-                        messages = Some(parse_bounded(
-                            option[1],
-                            1..=MAX_ENTRY_MESSAGES,
-                            "--messages",
-                        )?);
-                    }
-                    b"--requests" if is_serve && requests.is_none() => {
-                        requests = Some(parse_bounded(
-                            option[1],
-                            1..=MAX_INGRESS_REQUESTS,
-                            "--requests",
-                        )?);
-                    }
-                    b"--entry-instances" if is_serve && entry_instances.is_none() => {
-                        entry_instances = Some(parse_bounded(
-                            option[1],
-                            1..=MAX_ENTRY_INSTANCES,
-                            "--entry-instances",
-                        )?);
-                    }
-                    b"--http-mode" if is_serve && http_local.is_none() => {
-                        http_local = Some(match option[1] {
-                            b"local" => true,
-                            b"split" => false,
-                            _ => return Err("--http-mode must be split or local".into()),
-                        });
-                    }
-                    b"--http-partition" if is_serve && !keyed => {
-                        if option[1] != b"first-int" {
-                            return Err("--http-partition must be first-int".into());
-                        }
-                        keyed = true;
-                    }
-                    b"--rpc" if is_serve && rpc.is_none() => {
-                        let spec = std::str::from_utf8(option[1])
-                            .map_err(|_| "--rpc requires a UTF-8 handler list")?;
-                        rpc = Some(Box::from(spec));
-                    }
-                    b"--http-route" if is_serve && http_route.is_none() => {
-                        let spec = std::str::from_utf8(option[1])
-                            .map_err(|_| "--http-route requires a UTF-8 route")?;
-                        http_route = Some(Box::from(spec));
-                    }
-                    b"--route-messages" if is_serve && route_messages.is_none() => {
-                        route_messages = Some(parse_bounded(
-                            option[1],
-                            1..=MAX_ENTRY_MESSAGES,
-                            "--route-messages",
-                        )?);
-                    }
-                    b"--tcp" if is_serve && listen.is_none() => {
-                        let addr = std::str::from_utf8(option[1])
-                            .ok()
-                            .and_then(|value| value.parse::<SocketAddr>().ok())
-                            .ok_or("--tcp must be an <ip:port> socket address")?;
-                        listen = Some(ListenEndpoint::Tcp(addr));
-                    }
-                    b"--http" if is_serve && listen.is_none() => {
-                        let addr = std::str::from_utf8(option[1])
-                            .ok()
-                            .and_then(|value| value.parse::<SocketAddr>().ok())
-                            .ok_or("--http must be an <ip:port> socket address")?;
-                        listen = Some(ListenEndpoint::Http(addr));
-                    }
-                    b"--admin-http" if is_serve && admin_addr.is_none() => {
-                        let addr = std::str::from_utf8(option[1])
-                            .ok()
-                            .and_then(|value| value.parse::<SocketAddr>().ok())
-                            .ok_or("--admin-http must be an <ip:port> socket address")?;
-                        admin_addr = Some(addr);
-                    }
-                    b"--admin-token" if is_serve && admin_token.is_none() => {
-                        let token = std::str::from_utf8(option[1])
-                            .map_err(|_| "--admin-token requires valid UTF-8")?;
-                        if token.is_empty() {
-                            return Err("--admin-token must not be empty".into());
-                        }
-                        admin_token = Some(token.to_owned());
-                    }
-                    b"--tcp-allow" if is_serve && tcp_allow.is_none() => {
-                        let spec = std::str::from_utf8(option[1])
-                            .map_err(|_| "--tcp-allow requires valid UTF-8")?;
-                        tcp_allow = Some(wings_runtime::OutboundTcpPolicy::parse_spec(spec)?);
-                    }
-                    b"--store-dir" if is_serve && store_dir.is_none() && !option[1].is_empty() => {
-                        store_dir = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
-                    }
-                    b"--virtual-time" if is_serve && virtual_time.is_none() => {
-                        virtual_time = Some(match option[1] {
-                            b"1" | b"true" => true,
-                            b"0" | b"false" => false,
-                            _ => return Err("--virtual-time must be 0 or 1".into()),
-                        });
-                    }
-                    b"--trace-out" if is_serve && trace_out.is_none() && !option[1].is_empty() => {
-                        trace_out = Some(std::ffi::OsStr::from_bytes(option[1]).to_owned());
-                    }
-                    b"--trace-capacity" if is_serve && trace_capacity.is_none() => {
-                        trace_capacity = Some(parse_bounded(
-                            option[1],
-                            1..=wings_runtime::MAX_TRACE_EVENTS,
-                            "--trace-capacity",
-                        )?);
-                    }
-                    b"--native" | b"--port" if is_serve && host_io.len() < 16 => {
-                        let spec = std::str::from_utf8(option[1])
-                            .map_err(|_| "expected UTF-8 port configuration")?;
-                        let prefix = if option[0] == b"--native" {
-                            "native"
-                        } else {
-                            "port"
-                        };
-                        host_io.push(format!("{prefix}.{spec}"));
-                    }
-                    b"--host-io" if is_serve => {
-                        let spec = std::str::from_utf8(option[1])
-                            .map_err(|_| "--host-io requires a UTF-8 capability list")?;
-                        for name in spec.split(',').map(str::trim) {
-                            if !matches!(
-                                name,
-                                wings_runtime::TCP_IO_CAPABILITY
-                                    | wings_runtime::TCP_LISTEN_CAPABILITY
-                                    | "clock.now_ms"
-                                    | "clock.monotonic_ms"
-                                    | wings_runtime::LOG_CAPABILITY
-                            ) {
-                                return Err(format!(
-                                    "unknown host I/O capability '{name}' (available: io.tcp, io.tcp.listen, clock.now_ms, clock.monotonic_ms, log.json)"
-                                ));
-                            }
-                            if !host_io.iter().any(|seen| seen == name) {
-                                host_io.push(name.to_owned());
-                            }
-                        }
-                    }
-                    _ => return Err("unknown or duplicate execution option".into()),
-                }
-            }
-            if is_serve {
-                if listen.is_none() && (max_connections.is_some() || idle_timeout.is_some()) {
-                    return Err("connection limits require --tcp or --http".into());
-                }
-                if virtual_time == Some(true) && listen.is_some() {
-                    return Err(
-                        "--virtual-time requires stdio serving without --tcp or --http".into(),
-                    );
-                }
-                if (trace_out.is_some() || trace_capacity.is_some()) && virtual_time != Some(true) {
-                    return Err("--trace-out and --trace-capacity require --virtual-time 1".into());
-                }
-                if http_local.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
-                    return Err("--http-mode requires --http".into());
-                }
-                let local = http_local.unwrap_or(false);
-                let workers = workers.unwrap_or(if local { 1 } else { 2 });
-                if local && (reactors.is_some_and(|count| count != workers) || max_spin.is_some()) {
-                    return Err(
-                        "--http-mode local requires one reactor per worker and no --spin-us".into(),
-                    );
-                }
-                let actors = actors.unwrap_or(DEFAULT_ACTORS);
-                let entry_instances = entry_instances.unwrap_or(1);
-                if route_messages.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
-                    return Err("--route-messages requires --http".into());
-                }
-                if keyed
-                    && (!matches!(listen, Some(ListenEndpoint::Http(_))) || entry_instances < 2)
-                {
-                    return Err(
-                        "--http-partition requires --http and multiple entry instances".into(),
-                    );
-                }
-                if http_route.is_some() && !matches!(listen, Some(ListenEndpoint::Http(_))) {
-                    return Err("--http-route requires --http".into());
-                }
-                if http_route.is_some() && entry_instances > 1 && !keyed {
-                    return Err(
-                        "multiple --http-route entries require --http-partition first-int".into(),
-                    );
-                }
-                if entry_instances > workers {
-                    return Err("--entry-instances must not exceed --workers".into());
-                }
-                if entry_instances > actors {
-                    return Err("--entry-instances must not exceed --actors".into());
-                }
-                if let Some(count) = reactors
-                    && (listen.is_none() || !(entry_instances..=workers).contains(&count))
-                {
-                    return Err("--reactors requires --tcp or --http and a count between --entry-instances and --workers".into());
-                }
-                if admin_token.is_some() && admin_addr.is_none() {
-                    return Err("--admin-token requires --admin-http".into());
-                }
-                let admin = admin_addr
-                    .map(|addr| {
-                        let token = admin_token.or_else(|| {
-                            std::env::var("WINGS_ADMIN_TOKEN")
-                                .ok()
-                                .filter(|v| !v.is_empty())
-                        });
-                        if !addr.ip().is_loopback() && token.is_none() {
-                            return Err(
-                                "--admin-http on a non-loopback address requires --admin-token or WINGS_ADMIN_TOKEN"
-                                    .into(),
-                            );
-                        }
-                        Ok::<_, String>(AdminConfig { addr, token })
-                    })
-                    .transpose()?;
-                let has_tcp_io = host_io
-                    .iter()
-                    .any(|name| name == wings_runtime::TCP_IO_CAPABILITY);
-                if tcp_allow.is_some() && !has_tcp_io {
-                    return Err("--tcp-allow requires --host-io io.tcp".into());
-                }
-                if has_tcp_io && tcp_allow.is_none() {
-                    return Err(
-                        "--host-io io.tcp requires --tcp-allow <rule,...> (use --tcp-allow '*' for unrestricted)"
-                            .into(),
-                    );
-                }
-                Command::Serve {
-                    application: match embedded {
-                        Some(data) => Application::Embedded(data),
-                        None => {
-                            Application::Directory(std::ffi::OsStr::from_bytes(values[2]).into())
-                        }
-                    },
-                    workers: workers as u8,
-                    max_spin: max_spin.unwrap_or_else(|| match listen {
-                        Some(ListenEndpoint::Http(_)) if local => std::time::Duration::ZERO,
-                        Some(ListenEndpoint::Http(_)) => std::time::Duration::from_micros(8),
-                        _ => wings_runtime::SchedulerConfig::default().max_spin,
-                    }),
-                    max_steps: steps.unwrap_or(DEFAULT_MAX_STEPS),
-                    heap_records,
-                    spawn_heaps,
-                    actors,
-                    messages: messages.unwrap_or(DEFAULT_ENTRY_MESSAGES),
-                    requests: requests.unwrap_or(DEFAULT_INGRESS_REQUESTS),
-                    entry_instances,
-                    rpc,
-                    http_route,
-                    route_messages,
-                    listen: listen.map(|endpoint| Network {
-                        endpoint,
-                        reactors: reactors.unwrap_or(workers) as u8,
-                        connections: ConnectionLimits::new(max_connections, idle_timeout),
-                        local,
-                        keyed,
-                    }),
-                    admin,
-                    inbound_max_sockets: inbound_max_sockets
-                        .unwrap_or(wings_runtime::DEFAULT_INBOUND_MAX_SOCKETS),
-                    io_workers: io_workers.unwrap_or(1) as u8,
-                    host_io,
-                    tcp_allow,
-                    store_dir,
-                    virtual_time: virtual_time.unwrap_or(false),
-                    trace_out,
-                    trace_capacity: trace_capacity.unwrap_or(0),
-                }
-            } else {
-                Command::Run {
-                    directory: std::ffi::OsStr::from_bytes(values[2]).to_os_string(),
-                    max_steps: steps.unwrap_or(DEFAULT_MAX_STEPS),
-                    heap_records,
-                }
-            }
+            parse_run_or_serve(values, embedded)?
         };
         Ok(Self {
             command,
@@ -550,6 +139,432 @@ impl Startup {
     pub fn command(&self) -> &Command {
         &self.command
     }
+}
+
+fn parse_inspect(raw_addr: &[u8], rest: &[&[u8]]) -> Result<Command, String> {
+    let addr = parse_socket_addr(raw_addr, "inspect requires an <ip:port> admin address")?;
+    let mut token: Option<String> = None;
+    let mut json = false;
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            b"--json" if !json => {
+                json = true;
+                i += 1;
+            }
+            b"--token" if token.is_none() && i + 1 < rest.len() => {
+                token = Some(parse_non_empty_utf8(rest[i + 1], "--token")?);
+                i += 2;
+            }
+            _ => return Err("unknown or duplicate inspect option".into()),
+        }
+    }
+    Ok(Command::Inspect {
+        addr,
+        token: token.or_else(env_admin_token),
+        json,
+    })
+}
+
+fn parse_run_or_serve(values: &[&[u8]], embedded: Option<Embedded>) -> Result<Command, String> {
+    let (is_serve, options) = if embedded.is_some() {
+        if !values.len().is_multiple_of(2) || values.len() > MAX_ARGUMENTS - 3 {
+            return Err(APP_USAGE.into());
+        }
+        (true, values)
+    } else {
+        match values {
+            [b"run", b"--trusted", _, rest @ ..] if matches!(rest.len(), 0 | 2 | 4) => {
+                (false, rest)
+            }
+            [b"serve", b"--trusted", _, rest @ ..] if rest.len().is_multiple_of(2) => (true, rest),
+            _ => return Err(USAGE.into()),
+        }
+    };
+    let mut parsed = ParsedOptions::default();
+    for option in options.as_chunks::<2>().0 {
+        parsed.apply(option[0], option[1], is_serve)?;
+    }
+    if is_serve {
+        let application = match embedded {
+            Some(data) => Application::Embedded(data),
+            None => Application::Directory(std::ffi::OsStr::from_bytes(values[2]).into()),
+        };
+        parsed.into_serve(application)
+    } else {
+        Ok(Command::Run {
+            directory: std::ffi::OsStr::from_bytes(values[2]).to_os_string(),
+            max_steps: parsed.steps.unwrap_or(DEFAULT_MAX_STEPS),
+            heap_records: parsed.heap_records,
+        })
+    }
+}
+
+#[derive(Default)]
+struct ParsedOptions {
+    steps: Option<u64>,
+    heap_records: Option<usize>,
+    spawn_heaps: Vec<(String, usize)>,
+    workers: Option<usize>,
+    reactors: Option<usize>,
+    max_connections: Option<usize>,
+    idle_timeout: Option<usize>,
+    inbound_max_sockets: Option<usize>,
+    io_workers: Option<usize>,
+    max_spin: Option<std::time::Duration>,
+    actors: Option<usize>,
+    messages: Option<usize>,
+    requests: Option<usize>,
+    entry_instances: Option<usize>,
+    rpc: Option<Box<str>>,
+    http_route: Option<Box<str>>,
+    http_local: Option<bool>,
+    keyed: bool,
+    route_messages: Option<usize>,
+    listen: Option<ListenEndpoint>,
+    admin_addr: Option<SocketAddr>,
+    admin_token: Option<String>,
+    host_io: Vec<String>,
+    tcp_allow: Option<wings_runtime::OutboundTcpPolicy>,
+    store_dir: Option<OsString>,
+    virtual_time: Option<bool>,
+    trace_out: Option<OsString>,
+    trace_capacity: Option<usize>,
+}
+
+impl ParsedOptions {
+    fn apply(&mut self, flag: &[u8], value: &[u8], is_serve: bool) -> Result<(), String> {
+        match flag {
+            b"--max-steps" if self.steps.is_none() => {
+                self.steps = Some(
+                    std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or("--max-steps must be an unsigned 64-bit integer")?,
+                );
+            }
+            b"--heap-records" if self.heap_records.is_none() => {
+                self.heap_records = Some(parse_bounded(value, 1..=1024, "--heap-records")?);
+            }
+            b"--spawn-heap" if is_serve => {
+                let (actor, raw) = std::str::from_utf8(value)
+                    .ok()
+                    .and_then(|spec| spec.split_once('='))
+                    .filter(|(actor, _)| !actor.is_empty())
+                    .ok_or("--spawn-heap requires Actor=records")?;
+                if self.spawn_heaps.iter().any(|(name, _)| name == actor) {
+                    return Err(format!("duplicate --spawn-heap for {actor}"));
+                }
+                let records = parse_bounded(raw.as_bytes(), 1..=1024, "--spawn-heap")?;
+                self.spawn_heaps.push((actor.to_owned(), records));
+            }
+            b"--workers" if is_serve && self.workers.is_none() => {
+                self.workers = Some(parse_bounded(value, 1..=16, "--workers")?);
+            }
+            b"--reactors" if is_serve && self.reactors.is_none() => {
+                self.reactors = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_REACTOR_SHARDS,
+                    "--reactors",
+                )?);
+            }
+            b"--max-connections" if is_serve && self.max_connections.is_none() => {
+                self.max_connections = Some(parse_bounded(
+                    value,
+                    1..=ConnectionLimits::MAX,
+                    "--max-connections",
+                )?);
+            }
+            b"--idle-timeout-secs" if is_serve && self.idle_timeout.is_none() => {
+                self.idle_timeout = Some(parse_bounded(value, 1..=86400, "--idle-timeout-secs")?);
+            }
+            b"--io-workers" if is_serve && self.io_workers.is_none() => {
+                self.io_workers = Some(parse_bounded(value, 1..=8, "--io-workers")?);
+            }
+            b"--inbound-max-sockets" if is_serve && self.inbound_max_sockets.is_none() => {
+                self.inbound_max_sockets = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_INBOUND_SOCKETS,
+                    "--inbound-max-sockets",
+                )?);
+            }
+            b"--spin-us" if is_serve && self.max_spin.is_none() => {
+                let micros = parse_bounded(value, 0..=1500, "--spin-us")?;
+                self.max_spin = Some(std::time::Duration::from_micros(micros as u64));
+            }
+            b"--actors" if is_serve && self.actors.is_none() => {
+                self.actors = Some(parse_bounded(value, 1..=MAX_ACTORS, "--actors")?);
+            }
+            b"--messages" if is_serve && self.messages.is_none() => {
+                self.messages = Some(parse_bounded(value, 1..=MAX_ENTRY_MESSAGES, "--messages")?);
+            }
+            b"--requests" if is_serve && self.requests.is_none() => {
+                self.requests = Some(parse_bounded(
+                    value,
+                    1..=MAX_INGRESS_REQUESTS,
+                    "--requests",
+                )?);
+            }
+            b"--entry-instances" if is_serve && self.entry_instances.is_none() => {
+                self.entry_instances = Some(parse_bounded(
+                    value,
+                    1..=MAX_ENTRY_INSTANCES,
+                    "--entry-instances",
+                )?);
+            }
+            b"--http-mode" if is_serve && self.http_local.is_none() => {
+                self.http_local = Some(match value {
+                    b"local" => true,
+                    b"split" => false,
+                    _ => return Err("--http-mode must be split or local".into()),
+                });
+            }
+            b"--http-partition" if is_serve && !self.keyed => {
+                if value != b"first-int" {
+                    return Err("--http-partition must be first-int".into());
+                }
+                self.keyed = true;
+            }
+            b"--rpc" if is_serve && self.rpc.is_none() => {
+                let spec = std::str::from_utf8(value)
+                    .map_err(|_| "--rpc requires a UTF-8 handler list")?;
+                self.rpc = Some(Box::from(spec));
+            }
+            b"--http-route" if is_serve && self.http_route.is_none() => {
+                let spec = std::str::from_utf8(value)
+                    .map_err(|_| "--http-route requires a UTF-8 route")?;
+                self.http_route = Some(Box::from(spec));
+            }
+            b"--route-messages" if is_serve && self.route_messages.is_none() => {
+                self.route_messages = Some(parse_bounded(
+                    value,
+                    1..=MAX_ENTRY_MESSAGES,
+                    "--route-messages",
+                )?);
+            }
+            b"--tcp" if is_serve && self.listen.is_none() => {
+                self.listen = Some(ListenEndpoint::Tcp(parse_socket_addr(
+                    value,
+                    "--tcp must be an <ip:port> socket address",
+                )?));
+            }
+            b"--http" if is_serve && self.listen.is_none() => {
+                self.listen = Some(ListenEndpoint::Http(parse_socket_addr(
+                    value,
+                    "--http must be an <ip:port> socket address",
+                )?));
+            }
+            b"--admin-http" if is_serve && self.admin_addr.is_none() => {
+                self.admin_addr = Some(parse_socket_addr(
+                    value,
+                    "--admin-http must be an <ip:port> socket address",
+                )?);
+            }
+            b"--admin-token" if is_serve && self.admin_token.is_none() => {
+                self.admin_token = Some(parse_non_empty_utf8(value, "--admin-token")?);
+            }
+            b"--tcp-allow" if is_serve && self.tcp_allow.is_none() => {
+                let spec =
+                    std::str::from_utf8(value).map_err(|_| "--tcp-allow requires valid UTF-8")?;
+                self.tcp_allow = Some(wings_runtime::OutboundTcpPolicy::parse_spec(spec)?);
+            }
+            b"--store-dir" if is_serve && self.store_dir.is_none() && !value.is_empty() => {
+                self.store_dir = Some(std::ffi::OsStr::from_bytes(value).to_owned());
+            }
+            b"--virtual-time" if is_serve && self.virtual_time.is_none() => {
+                self.virtual_time = Some(match value {
+                    b"1" | b"true" => true,
+                    b"0" | b"false" => false,
+                    _ => return Err("--virtual-time must be 0 or 1".into()),
+                });
+            }
+            b"--trace-out" if is_serve && self.trace_out.is_none() && !value.is_empty() => {
+                self.trace_out = Some(std::ffi::OsStr::from_bytes(value).to_owned());
+            }
+            b"--trace-capacity" if is_serve && self.trace_capacity.is_none() => {
+                self.trace_capacity = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_TRACE_EVENTS,
+                    "--trace-capacity",
+                )?);
+            }
+            b"--native" | b"--port" if is_serve && self.host_io.len() < 16 => {
+                let spec =
+                    std::str::from_utf8(value).map_err(|_| "expected UTF-8 port configuration")?;
+                let prefix = if flag == b"--native" {
+                    "native"
+                } else {
+                    "port"
+                };
+                self.host_io.push(format!("{prefix}.{spec}"));
+            }
+            b"--host-io" if is_serve => self.add_host_io(value)?,
+            _ => return Err("unknown or duplicate execution option".into()),
+        }
+        Ok(())
+    }
+
+    fn add_host_io(&mut self, value: &[u8]) -> Result<(), String> {
+        let spec =
+            std::str::from_utf8(value).map_err(|_| "--host-io requires a UTF-8 capability list")?;
+        for name in spec.split(',').map(str::trim) {
+            if !matches!(
+                name,
+                wings_runtime::TCP_IO_CAPABILITY
+                    | wings_runtime::TCP_LISTEN_CAPABILITY
+                    | "clock.now_ms"
+                    | "clock.monotonic_ms"
+                    | wings_runtime::LOG_CAPABILITY
+            ) {
+                return Err(format!(
+                    "unknown host I/O capability '{name}' (available: io.tcp, io.tcp.listen, clock.now_ms, clock.monotonic_ms, log.json)"
+                ));
+            }
+            if !self.host_io.iter().any(|seen| seen == name) {
+                self.host_io.push(name.to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    fn into_serve(self, application: Application) -> Result<Command, String> {
+        if self.listen.is_none() && (self.max_connections.is_some() || self.idle_timeout.is_some())
+        {
+            return Err("connection limits require --tcp or --http".into());
+        }
+        if self.virtual_time == Some(true) && self.listen.is_some() {
+            return Err("--virtual-time requires stdio serving without --tcp or --http".into());
+        }
+        if (self.trace_out.is_some() || self.trace_capacity.is_some())
+            && self.virtual_time != Some(true)
+        {
+            return Err("--trace-out and --trace-capacity require --virtual-time 1".into());
+        }
+        let is_http = matches!(self.listen, Some(ListenEndpoint::Http(_)));
+        if self.http_local.is_some() && !is_http {
+            return Err("--http-mode requires --http".into());
+        }
+        let local = self.http_local.unwrap_or(false);
+        let workers = self.workers.unwrap_or(if local { 1 } else { 2 });
+        if local && (self.reactors.is_some_and(|count| count != workers) || self.max_spin.is_some())
+        {
+            return Err(
+                "--http-mode local requires one reactor per worker and no --spin-us".into(),
+            );
+        }
+        let actors = self.actors.unwrap_or(DEFAULT_ACTORS);
+        let entry_instances = self.entry_instances.unwrap_or(1);
+        if self.route_messages.is_some() && !is_http {
+            return Err("--route-messages requires --http".into());
+        }
+        if self.keyed && (!is_http || entry_instances < 2) {
+            return Err("--http-partition requires --http and multiple entry instances".into());
+        }
+        if self.http_route.is_some() && !is_http {
+            return Err("--http-route requires --http".into());
+        }
+        if self.http_route.is_some() && entry_instances > 1 && !self.keyed {
+            return Err("multiple --http-route entries require --http-partition first-int".into());
+        }
+        if entry_instances > workers {
+            return Err("--entry-instances must not exceed --workers".into());
+        }
+        if entry_instances > actors {
+            return Err("--entry-instances must not exceed --actors".into());
+        }
+        if let Some(count) = self.reactors
+            && (self.listen.is_none() || !(entry_instances..=workers).contains(&count))
+        {
+            return Err("--reactors requires --tcp or --http and a count between --entry-instances and --workers".into());
+        }
+        if self.admin_token.is_some() && self.admin_addr.is_none() {
+            return Err("--admin-token requires --admin-http".into());
+        }
+        let admin = self
+            .admin_addr
+            .map(|addr| {
+                let token = self.admin_token.or_else(env_admin_token);
+                if !addr.ip().is_loopback() && token.is_none() {
+                    return Err(
+                        "--admin-http on a non-loopback address requires --admin-token or WINGS_ADMIN_TOKEN"
+                            .into(),
+                    );
+                }
+                Ok::<_, String>(AdminConfig { addr, token })
+            })
+            .transpose()?;
+        let has_tcp_io = self
+            .host_io
+            .iter()
+            .any(|name| name == wings_runtime::TCP_IO_CAPABILITY);
+        if self.tcp_allow.is_some() && !has_tcp_io {
+            return Err("--tcp-allow requires --host-io io.tcp".into());
+        }
+        if has_tcp_io && self.tcp_allow.is_none() {
+            return Err(
+                "--host-io io.tcp requires --tcp-allow <rule,...> (use --tcp-allow '*' for unrestricted)"
+                    .into(),
+            );
+        }
+        Ok(Command::Serve {
+            application,
+            workers: workers as u8,
+            max_spin: self.max_spin.unwrap_or_else(|| match self.listen {
+                Some(ListenEndpoint::Http(_)) if local => std::time::Duration::ZERO,
+                Some(ListenEndpoint::Http(_)) => std::time::Duration::from_micros(8),
+                _ => wings_runtime::SchedulerConfig::default().max_spin,
+            }),
+            max_steps: self.steps.unwrap_or(DEFAULT_MAX_STEPS),
+            heap_records: self.heap_records,
+            spawn_heaps: self.spawn_heaps,
+            actors,
+            messages: self.messages.unwrap_or(DEFAULT_ENTRY_MESSAGES),
+            requests: self.requests.unwrap_or(DEFAULT_INGRESS_REQUESTS),
+            entry_instances,
+            rpc: self.rpc,
+            http_route: self.http_route,
+            route_messages: self.route_messages,
+            listen: self.listen.map(|endpoint| Network {
+                endpoint,
+                reactors: self.reactors.unwrap_or(workers) as u8,
+                connections: ConnectionLimits::new(self.max_connections, self.idle_timeout),
+                local,
+                keyed: self.keyed,
+            }),
+            admin,
+            inbound_max_sockets: self
+                .inbound_max_sockets
+                .unwrap_or(wings_runtime::DEFAULT_INBOUND_MAX_SOCKETS),
+            io_workers: self.io_workers.unwrap_or(1) as u8,
+            host_io: self.host_io,
+            tcp_allow: self.tcp_allow,
+            store_dir: self.store_dir,
+            virtual_time: self.virtual_time.unwrap_or(false),
+            trace_out: self.trace_out,
+            trace_capacity: self.trace_capacity.unwrap_or(0),
+        })
+    }
+}
+
+fn parse_socket_addr(raw: &[u8], error: &str) -> Result<SocketAddr, String> {
+    std::str::from_utf8(raw)
+        .ok()
+        .and_then(|value| value.parse::<SocketAddr>().ok())
+        .ok_or_else(|| error.into())
+}
+
+fn parse_non_empty_utf8(raw: &[u8], flag: &str) -> Result<String, String> {
+    let text = std::str::from_utf8(raw).map_err(|_| format!("{flag} requires valid UTF-8"))?;
+    if text.is_empty() {
+        return Err(format!("{flag} must not be empty"));
+    }
+    Ok(text.to_owned())
+}
+
+fn env_admin_token() -> Option<String> {
+    std::env::var("WINGS_ADMIN_TOKEN")
+        .ok()
+        .filter(|v| !v.is_empty())
 }
 
 fn parse_bounded(
@@ -592,8 +607,9 @@ mod tests {
             .iter()
             .map(|value| value.as_ptr())
             .collect::<Vec<_>>();
-        Startup::read(account, None, || unsafe {
-            Arguments::from_raw(pointers.len() as libc::c_int, pointers.as_ptr())
+        Startup::read(account, None, || {
+            // SAFETY: `pointers` holds `pointers.len()` live NUL-terminated `CString` pointers for this call.
+            unsafe { Arguments::from_raw(pointers.len() as libc::c_int, pointers.as_ptr()) }
         })
     }
 
@@ -777,13 +793,14 @@ mod tests {
     #[test]
     fn raw_count_null_pointer_and_exact_nul_inclusive_byte_limits_are_checked() {
         for count in [-1, 0, MAX_ARGUMENTS as libc::c_int + 2, libc::c_int::MAX] {
+            // SAFETY: Out-of-range `count` is rejected before `pointers` is ever dereferenced.
             assert!(unsafe { Arguments::from_raw(count, std::ptr::null()) }.is_err());
         }
+        // SAFETY: Null `pointers` is explicitly checked and rejected before any dereference.
         assert!(unsafe { Arguments::from_raw(1, std::ptr::null()) }.is_err());
-        assert!(
-            unsafe { Arguments::from_raw(2, [std::ptr::null(), std::ptr::null()].as_ptr()) }
-                .is_err()
-        );
+        let null_pair = [std::ptr::null(), std::ptr::null()];
+        // SAFETY: `null_pair` is valid for 2 pointers; `from_raw` checks the entry for null before reading.
+        assert!(unsafe { Arguments::from_raw(2, null_pair.as_ptr()) }.is_err());
         let (_, _, account) = accounts();
         let exact = vec![b'x'; MAX_BYTES - b"run\0--trusted\0".len() - 1];
         let startup = parse(&account, &[b"run", b"--trusted", &exact]).unwrap();
@@ -803,6 +820,7 @@ mod tests {
         assert_eq!(account.used(), before);
         let first = CString::new("--help").unwrap();
         let pointers = [std::ptr::null(), first.as_ptr()];
+        // SAFETY: `pointers` has 2 entries and entry 1 points to the live NUL-terminated `first`.
         let view = unsafe { Arguments::from_raw(2, pointers.as_ptr()) }.unwrap();
         assert_eq!(view.values[0], b"--help");
     }

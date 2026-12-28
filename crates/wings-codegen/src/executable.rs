@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wings_artifact::MAX_LIBRARY_BYTES;
+use wings_artifact::{MANIFEST_FILE, MAX_LIBRARY_BYTES};
 use wings_ir::Program;
 
 struct Staging(PathBuf);
@@ -107,7 +107,7 @@ pub fn build_exe(
     let parent = output.parent().ok_or("missing output filename")?;
     let staging = Staging::new(parent).map_err(|error| format!("stage executable: {error}"))?;
     let directory = &staging.0;
-    fs::write(directory.join("bundle.json"), &manifest)
+    fs::write(directory.join(MANIFEST_FILE), &manifest)
         .and_then(|_| {
             fs::write(
                 directory.join("drivers.h"),

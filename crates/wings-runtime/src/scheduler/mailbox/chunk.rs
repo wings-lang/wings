@@ -213,7 +213,9 @@ pub(in crate::scheduler) struct Chunk {
     pub(super) slots: [UnsafeCell<std::mem::MaybeUninit<Envelope>>; MAILBOX_CHUNK_SIZE],
 }
 
+// SAFETY: `Chunk` owns `Envelope` (`Send`) slots written once and consumed once across threads.
 unsafe impl Send for Chunk {}
+// SAFETY: Each `slots[i]` is written once before `ready[i]` releases and read once after `ready[i]` acquires.
 unsafe impl Sync for Chunk {}
 
 impl SharedMailboxInner {
@@ -241,6 +243,7 @@ impl SharedMailboxInner {
             if !spare.is_null() {
                 #[cfg(feature = "transfer-probe")]
                 crate::scheduler::pool_probe::record_chunk_spare_hit();
+                // SAFETY: `spare` was atomically detached from `spare_chunk` with all slots already consumed.
                 unsafe {
                     Self::reset_chunk(spare, base);
                 }
@@ -250,8 +253,11 @@ impl SharedMailboxInner {
         self.alloc_chunk(base)
     }
 
+    /// # Safety
+    /// `chunk` must be a uniquely owned, valid `Chunk` allocation whose slots contain no live `Envelope`s.
     #[inline]
     unsafe fn reset_chunk(chunk: *mut Chunk, base: usize) {
+        // SAFETY: Caller guarantees exclusive ownership of `chunk`.
         unsafe {
             (*chunk).base = base;
             (*chunk).next.store(std::ptr::null_mut(), Ordering::Relaxed);
@@ -272,6 +278,7 @@ impl SharedMailboxInner {
                 .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
+            // SAFETY: `Chunk` has non-zero size (`layout.size() > 0`).
             let raw = unsafe { std::alloc::alloc(layout) }.cast::<Chunk>();
             if raw.is_null() {
                 let prev = self.queue().chunk_tokens.fetch_sub(1, Ordering::AcqRel);
@@ -280,6 +287,7 @@ impl SharedMailboxInner {
                 }
                 return std::ptr::null_mut();
             }
+            // SAFETY: `raw` is a fresh non-null allocation with `Layout::new::<Chunk>()`.
             unsafe {
                 Self::init_chunk(raw, base);
             }
@@ -293,10 +301,12 @@ impl SharedMailboxInner {
         let Ok(charge) = self.account.reserve_bytes(Self::CHUNK_BYTES) else {
             return std::ptr::null_mut();
         };
+        // SAFETY: `Chunk` has non-zero size (`layout.size() > 0`).
         let raw = unsafe { std::alloc::alloc(layout) }.cast::<Chunk>();
         if raw.is_null() {
             return std::ptr::null_mut();
         }
+        // SAFETY: `raw` is a fresh non-null allocation with `Layout::new::<Chunk>()`.
         unsafe {
             Self::init_chunk(raw, base);
         }
@@ -312,8 +322,11 @@ impl SharedMailboxInner {
         raw
     }
 
+    /// # Safety
+    /// `raw` must be a non-null, uniquely owned allocation matching `Layout::new::<Chunk>()`.
     #[inline]
     unsafe fn init_chunk(raw: *mut Chunk, base: usize) {
+        // SAFETY: Caller guarantees `raw` is valid and aligned for writing a `Chunk`.
         unsafe {
             raw.write(Chunk {
                 base,
@@ -373,6 +386,8 @@ impl SharedMailboxInner {
         #[cfg(feature = "transfer-probe")]
         crate::scheduler::pool_probe::record_chunk_free(chunk as usize);
         let layout = std::alloc::Layout::new::<Chunk>();
+        // SAFETY: `chunk` was allocated with `layout` in `alloc_chunk`, all live envelopes were
+        // drained, and no producer or consumer holds a reference to it anymore.
         unsafe {
             std::alloc::dealloc(chunk.cast::<u8>(), layout);
         }

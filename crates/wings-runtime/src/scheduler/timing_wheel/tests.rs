@@ -45,9 +45,7 @@ impl TimerFixture {
             32,
             None,
             Reply::NONE,
-            charge_bytes,
-            true,
-            false,
+            EnvelopeAccounting::message(charge_bytes),
         )
         .unwrap();
         let node_charge = self
@@ -78,15 +76,15 @@ impl TimerFixture {
     fn admit(&self, hub: &TimerHub, target: SchedulerPid, deadline: Instant) {
         assert!(hub.try_reserve_slot(64));
         let (envelope, node_charge) = self.parts();
-        hub.push_admitted(
-            target,
+        hub.push_admitted(AdmittedTimer {
+            owner: target,
             target,
             deadline,
             envelope,
-            self.account.clone(),
-            self.replies.clone(),
+            account: self.account.clone(),
+            replies: self.replies.clone(),
             node_charge,
-        );
+        });
     }
 
     fn teardown(self) {

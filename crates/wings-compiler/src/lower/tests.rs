@@ -59,6 +59,7 @@ fn named_message_parameters_expand_to_typed_leaves_and_rebuild_independent_recor
         "#,
     ))
     .unwrap();
+    assert_eq!(program.schemas.lists, vec![ValueType::Int]);
     for index in [0, 2] {
         assert_eq!(
             program.handlers[index]
@@ -68,7 +69,7 @@ fn named_message_parameters_expand_to_typed_leaves_and_rebuild_independent_recor
                 .collect::<Vec<_>>(),
             vec![
                 ValueType::StringRef,
-                ValueType::ListRef,
+                ValueType::ListRef(0),
                 ValueType::Int,
                 ValueType::BytesRef,
                 ValueType::Bool,
@@ -88,7 +89,11 @@ fn named_message_parameters_expand_to_typed_leaves_and_rebuild_independent_recor
     let start = &program.handlers[1].function;
     assert!(start.instructions.iter().any(|instruction| matches!(
         &instruction.operation,
-        Operation::SendSelf { arguments, .. } if arguments.len() == 6
+        Operation::Send {
+            target: SendTarget::SelfActor,
+            arguments,
+            ..
+        } if arguments.len() == 6
     )));
 }
 
@@ -127,7 +132,7 @@ fn multi_state_and_loops_and_deep_assign_validate_cleanly() {
     ))
     .unwrap();
     program.validate().unwrap();
-    assert_eq!(program.records.len(), 3); // Inner, Outer, $State
+    assert_eq!(program.schemas.records.len(), 3); // Inner, Outer, $State
     // read_only handler does not allocate a new $State record!
     assert!(
         !program.handlers[1]
@@ -231,6 +236,7 @@ fn capturing_closures_lower_as_records_with_payload_slots() {
     ))
     .unwrap();
     let schema = program
+        .schemas
         .records
         .iter()
         .find(|record| record.name == "$Closure$fn(int)->int")

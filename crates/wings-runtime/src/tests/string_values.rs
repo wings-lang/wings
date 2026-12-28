@@ -8,12 +8,15 @@ unsafe extern "C" fn string_candidate(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
     let Some(call) = (unsafe { (*context).heap_call }) else {
         return STATUS_INVALID_CONTROL;
     };
+    // SAFETY: Callers pass a valid pointer to at least one `i64` argument (`"Bump"` / `string_initialize`).
     let value = unsafe { *arguments };
     let mut scratch = [8, 97, 0];
     let mut bytes = 0;
+    // SAFETY: `context` is valid, `scratch` is a stack `[i64; 3]`, and `bytes` is writable.
     let mut status = unsafe {
         call(
             context,
@@ -26,14 +29,18 @@ unsafe extern "C" fn string_candidate(
         return status;
     }
     let roots = [bytes];
+    // SAFETY: `context` is valid for reading the current shadow-root chain head.
+    let previous = unsafe { (*context).roots };
     let frame = wings_abi::ShadowFrame {
-        previous: unsafe { (*context).roots },
+        previous,
         slots: roots.as_ptr(),
         count: 1,
     };
+    // SAFETY: `frame` stays pinned on this stack until `roots` is restored right after `call`.
     unsafe { (*context).roots = &frame };
     scratch[0] = bytes as i64;
     let mut string = 0;
+    // SAFETY: `context` is valid, `scratch` is a stack `[i64; 3]`, and `string` is disjoint from `roots`.
     status = unsafe {
         call(
             context,
@@ -42,10 +49,12 @@ unsafe extern "C" fn string_candidate(
             &mut string,
         )
     };
+    // SAFETY: Unlinks `frame` before it leaves scope, restoring the prior shadow-root chain.
     unsafe { (*context).roots = frame.previous };
     if status != STATUS_OK {
         return status;
     }
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe {
         (*context).output = ScalarOutput {
             state: string as i64,
@@ -67,7 +76,9 @@ unsafe extern "C" fn string_initialize(
     _arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
-    unsafe { string_candidate(state, 0, 0, 0, [0].as_ptr(), context) }
+    let args = [0i64];
+    // SAFETY: `args` is a live 1-element array and `context` is the runtime's valid `ScalarContext`.
+    unsafe { string_candidate(state, 0, 0, 0, args.as_ptr(), context) }
 }
 
 #[test]

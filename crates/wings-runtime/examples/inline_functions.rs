@@ -8,6 +8,7 @@ use wings_runtime::{
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     assert!(arguments.len() == 2 && arguments[0] == "--trusted");
+    // SAFETY: `arguments[1]` is a trusted Wings artifact passed via `--trusted`.
     let module = unsafe { ScalarModule::load_trusted(Path::new(&arguments[1])) }.unwrap();
     assert!(module.handler("fresh").is_err());
     assert!(!module.has_symbol("wings_managed_function_0"));

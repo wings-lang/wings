@@ -13,7 +13,7 @@ impl Lowerer<'_> {
         schema: u16,
         variant: &str,
     ) -> Result<(i64, usize, ValueType), String> {
-        let layout = self.enum_layout(&self.records[usize::from(schema)].name)?;
+        let layout = self.enum_layout(&self.schemas.records[usize::from(schema)].name)?;
         let branch = layout
             .variants
             .iter()
@@ -69,7 +69,7 @@ impl Lowerer<'_> {
                 let (_, field, failure) = lower.result_payload(source, "Err")?;
                 let (_, slot, _) = lower.result_payload(destination, "Err")?;
                 let error = lower.push(failure, Operation::RecordField { value, field })?;
-                let name = lower.records[usize::from(destination)].name.clone();
+                let name = lower.schemas.records[usize::from(destination)].name.clone();
                 let reply = lower.lower_enum_variant(&name, "Err", vec![(slot, failure, error)])?;
                 lower.normal_return(reply)
             },

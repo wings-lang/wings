@@ -99,7 +99,7 @@ impl Histogram {
     }
 }
 
-/// Point-in-time copy of a [`Histogram`]. `buckets` are per-bucket counts, not
+/// Point-in-time copy of a latency `Histogram`. `buckets` are per-bucket counts, not
 /// cumulative.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistogramSnapshot {

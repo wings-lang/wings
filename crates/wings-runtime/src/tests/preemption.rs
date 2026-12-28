@@ -231,7 +231,9 @@ unsafe extern "C" fn effect_without_checkpoint(
         context_count: 0,
     };
     let mut ignored = 0;
+    // SAFETY: Runtime installs `effect_call` on this valid `ScalarContext`; `request`/`ignored` are live.
     let status = unsafe { ((*context).effect_call.unwrap())(context, &request, &mut ignored) };
+    // SAFETY: `context` is exclusively owned by this invocation for writing its output.
     unsafe { (*context).output = ScalarOutput { state, reply: 0 } };
     status
 }

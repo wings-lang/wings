@@ -240,7 +240,7 @@ fn retract_elided_recursively_unelides_nested_operands() {
                 },
             ), // 4: r2
             inst(ValueType::Int, Operation::Constant(0)),      // 5: zero
-            inst(ValueType::ListRef, Operation::EmptyInts),    // 6: d (live: r2)
+            inst(ValueType::ListRef(0), Operation::EmptyInts), // 6: d (live: r2)
             inst(ValueType::Bool, Operation::IsEmptyInts(6)), // 7: live: r2, d -> expands to a,b,c,d (4 > 3)
             inst(
                 ValueType::RecordRef(0),
@@ -272,12 +272,12 @@ fn head_and_tail_reads_forward_through_prepend_constructors() {
     // tail forwards to the prior list, eliding the prepend allocation.
     let function = Function {
         instructions: vec![
-            inst(ValueType::Int, Operation::Constant(1)),   // 0
-            inst(ValueType::ListRef, Operation::EmptyInts), // 1
-            inst(ValueType::ListRef, Operation::PrependInt(0, 1)), // 2
-            inst(ValueType::Int, Operation::HeadInt(2)),    // 3 -> 0
-            inst(ValueType::ListRef, Operation::TailInts(2)), // 4 -> 1
-            inst(ValueType::Bool, Operation::IsEmptyInts(4)), // 5
+            inst(ValueType::Int, Operation::Constant(1)),      // 0
+            inst(ValueType::ListRef(0), Operation::EmptyInts), // 1
+            inst(ValueType::ListRef(0), Operation::PrependInt(0, 1)), // 2
+            inst(ValueType::Int, Operation::HeadInt(2)),       // 3 -> 0
+            inst(ValueType::ListRef(0), Operation::TailInts(2)), // 4 -> 1
+            inst(ValueType::Bool, Operation::IsEmptyInts(4)),  // 5
         ],
         state: 5,
         reply: 3,
@@ -292,13 +292,13 @@ fn head_and_tail_reads_forward_through_prepend_constructors() {
 fn head_and_tail_ref_reads_forward_through_prepend_ref() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::ListRef, Operation::EmptyInts), // 0
-            inst(ValueType::ListRef, Operation::EmptyInts), // 1
-            inst(ValueType::ListRef, Operation::PrependRef(0, 1)), // 2
-            inst(ValueType::ListRef, Operation::HeadRef(2)), // 3 -> 0
-            inst(ValueType::ListRef, Operation::TailRefs(2)), // 4 -> 1
-            inst(ValueType::Bool, Operation::IsEmptyInts(3)), // 5
-            inst(ValueType::Bool, Operation::IsEmptyInts(4)), // 6
+            inst(ValueType::ListRef(0), Operation::EmptyInts), // 0
+            inst(ValueType::ListRef(0), Operation::EmptyInts), // 1
+            inst(ValueType::ListRef(0), Operation::PrependRef(0, 1)), // 2
+            inst(ValueType::ListRef(0), Operation::HeadRef(2)), // 3 -> 0
+            inst(ValueType::ListRef(0), Operation::TailRefs(2)), // 4 -> 1
+            inst(ValueType::Bool, Operation::IsEmptyInts(3)),  // 5
+            inst(ValueType::Bool, Operation::IsEmptyInts(4)),  // 6
             inst(ValueType::Bool, Operation::Binary(Operator::Add, 5, 6)), // 7 keeps both reads alive
         ],
         state: 7,
@@ -315,8 +315,8 @@ fn prepend_survives_when_it_escapes_as_reply() {
     let function = Function {
         instructions: vec![
             inst(ValueType::Int, Operation::Constant(1)),
-            inst(ValueType::ListRef, Operation::EmptyInts),
-            inst(ValueType::ListRef, Operation::PrependInt(0, 1)),
+            inst(ValueType::ListRef(0), Operation::EmptyInts),
+            inst(ValueType::ListRef(0), Operation::PrependInt(0, 1)),
             inst(ValueType::Int, Operation::HeadInt(2)),
         ],
         state: 2,
@@ -399,12 +399,12 @@ fn straight_line_reuse_selects_dead_donor_for_prepend() {
         instructions: vec![
             inst(ValueType::RecordRef(0), Operation::Argument(0)), // 0: r
             inst(ValueType::Int, Operation::Constant(7)),          // 1
-            inst(ValueType::ListRef, Operation::EmptyInts),        // 2
+            inst(ValueType::ListRef(0), Operation::EmptyInts),     // 2
             inst(
                 ValueType::Int,
                 Operation::RecordField { value: 0, field: 0 },
             ), // 3: r dies here
-            inst(ValueType::ListRef, Operation::PrependInt(1, 2)), // 4: reuse 0
+            inst(ValueType::ListRef(0), Operation::PrependInt(1, 2)), // 4: reuse 0
         ],
         state: 4,
         reply: 4,

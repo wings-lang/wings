@@ -129,13 +129,13 @@ fn compiles_parameterized_spawn_and_cross_actor_generic_lists() {
     );
     let output = directory.artifact();
     build_app(&analysis, &output).unwrap();
-    let bundle_json = fs::read_to_string(output.join("bundle.json")).unwrap();
+    let bundle_json = fs::read_to_string(output.join("manifest.json")).unwrap();
     assert!(
         bundle_json.contains("\"process\": \"Worker\"")
             || bundle_json.contains("\"process\":\"Worker\"")
     );
     assert!(bundle_json.contains("\"init_parameters\""));
-    assert!(bundle_json.contains("\"list_schemas\""));
+    assert!(bundle_json.contains("\"lists\""));
 }
 
 #[test]
@@ -253,7 +253,7 @@ fn compiles_cross_actor_float_messages_records_and_lists() {
     );
     let output = directory.artifact();
     build_app(&analysis, &output).unwrap();
-    let manifest_json = fs::read_to_string(output.join("bundle.json")).unwrap();
+    let manifest_json = fs::read_to_string(output.join("manifest.json")).unwrap();
     assert!(manifest_json.contains("\"Float\""), "{manifest_json}");
 }
 
@@ -305,7 +305,7 @@ fn compiles_cross_actor_map_spawn_tell_and_ask_reply() {
     );
     let output = directory.artifact();
     build_app(&analysis, &output).unwrap();
-    let bundle_json = fs::read_to_string(output.join("bundle.json")).unwrap();
-    assert!(bundle_json.contains("\"map_schemas\""), "{bundle_json}");
+    let bundle_json = fs::read_to_string(output.join("manifest.json")).unwrap();
+    assert!(bundle_json.contains("\"maps\""), "{bundle_json}");
     assert!(bundle_json.contains("\"MapRef\""), "{bundle_json}");
 }

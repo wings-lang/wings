@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner() {
     for reply_type in [
-        ValueType::ListRef,
+        ValueType::ListRef(0),
         ValueType::BytesRef,
         ValueType::StringRef,
     ] {
@@ -31,7 +31,8 @@ fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner
                 let mut module = module();
                 let data = Arc::get_mut(&mut module.inner).unwrap();
                 data.manifest.handlers[0].parameters[2].1 = reply_type;
-                data.entries[0] = if reply_type == ValueType::ListRef {
+                data.manifest.handlers[0].completion = Some(reply_type);
+                data.entries[0] = if reply_type == ValueType::ListRef(0) {
                     crate::tests::list_completion
                 } else if reply_type == ValueType::StringRef {
                     crate::tests::string_completion
@@ -51,7 +52,6 @@ fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner
                     128,
                     ListPayload::default(),
                     BytePayload::default(),
-                    false,
                     Reply::NONE,
                 )
                 .unwrap();
@@ -62,7 +62,7 @@ fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner
                     .account()
                     .clone();
                 let target_baseline = target_account.used();
-                let retained = if reply_type == ValueType::ListRef {
+                let retained = if reply_type == ValueType::ListRef(0) {
                     RequestOutcome::ReplyList(
                         crate::IntListReply::copy(&target_account, &[i64::MIN, i64::MAX]).unwrap(),
                     )
@@ -151,7 +151,7 @@ fn reference_completion_is_delivered_without_waiting_or_discarded_with_its_owner
                     );
                     let lists = message.lists();
                     let bytes = message.bytes();
-                    if reply_type == ValueType::ListRef {
+                    if reply_type == ValueType::ListRef(0) {
                         assert!(lists.valid(&message.arguments()[..3], 4));
                         assert_eq!(lists.values[..2], [i64::MIN, i64::MAX]);
                     } else if reply_type == ValueType::StringRef {
@@ -189,7 +189,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
             ValueType::Bool,
             ValueType::Unit,
             ValueType::Pid,
-            ValueType::ListRef,
+            ValueType::ListRef(0),
             ValueType::BytesRef,
             ValueType::StringRef,
         ] {
@@ -198,7 +198,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                 ValueType::Bool,
                 ValueType::Unit,
                 ValueType::Pid,
-                ValueType::ListRef,
+                ValueType::ListRef(0),
                 ValueType::BytesRef,
                 ValueType::StringRef,
             ] {
@@ -231,8 +231,9 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                     let mut module = module();
                     let data = Arc::get_mut(&mut module.inner).unwrap();
                     data.manifest.handlers[0].parameters[2].1 = callback;
+                    data.manifest.handlers[0].completion = Some(callback);
                     data.manifest.handlers[3].reply = Some(reply);
-                    data.entries[0] = if callback == ValueType::ListRef {
+                    data.entries[0] = if callback == ValueType::ListRef(0) {
                         crate::tests::list_completion
                     } else if callback == ValueType::StringRef {
                         crate::tests::string_completion
@@ -243,7 +244,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                     };
                     if corrupt {
                         data.entries[3] = invalid_scalar_reply;
-                    } else if reply == ValueType::ListRef {
+                    } else if reply == ValueType::ListRef(0) {
                         data.entries[3] = crate::tests::list_reply;
                     } else if reply == ValueType::StringRef {
                         data.entries[3] = crate::tests::string_reply;
@@ -261,7 +262,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                         .capability();
                     let baseline = root.used();
                     let effect = crate::execution::ProcessEffect {
-                        operation: wings_abi::EFFECT_REQUEST,
+                        operation: wings_abi::DecodedEffectOp::plain(wings_abi::EffectOp::Request),
                         target: target_capability,
                         handler: 3,
                         arguments: MessageArguments::default(),
@@ -309,7 +310,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                                 SchedulerExitReason::Managed(
                                     if matches!(
                                         reply,
-                                        ValueType::ListRef
+                                        ValueType::ListRef(_)
                                             | ValueType::BytesRef
                                             | ValueType::StringRef
                                     ) {
@@ -449,7 +450,6 @@ fn typed_host_preparation_cannot_publish_to_stopped_reused_or_closed_targets() {
                 32,
                 ListPayload::default(),
                 BytePayload::default(),
-                false,
                 Reply::NONE,
             )
             .unwrap();

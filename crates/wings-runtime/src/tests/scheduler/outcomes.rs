@@ -181,7 +181,7 @@ fn scheduler_reference_exit_does_not_expose_heap_handle_and_active_stop_preserve
     let handle = scheduler.handle();
     let mut module = spinning_module();
     let data = Arc::get_mut(&mut module.inner).unwrap();
-    data.manifest.records = super::super::persistent_state::box_schema();
+    data.manifest.schemas.records = super::super::persistent_state::box_schema();
     data.manifest.state = ValueType::RecordRef(0);
     data.initializer = super::super::persistent_state::record_initializer;
     let pid = handle.spawn_with_heap(&module, quota(), 8).unwrap();

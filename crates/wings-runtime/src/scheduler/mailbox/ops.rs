@@ -1,5 +1,14 @@
 use super::*;
 
+pub(in crate::scheduler) struct MailboxInit {
+    pub image: Option<DetachedProcess>,
+    pub template_state: Option<i64>,
+    pub committed_state: Option<i64>,
+    pub prefetch_limit: usize,
+    pub heap_records: Option<std::num::NonZeroU16>,
+    pub actor_charge_bytes: u32,
+}
+
 fn prefix_len(position: usize, requested: usize) -> usize {
     requested.min(MAILBOX_CHUNK_SIZE - (position & MAILBOX_CHUNK_MASK))
 }
@@ -83,6 +92,8 @@ impl SharedMailbox {
                 ) {
                     Ok(_) => {
                         debug_assert!(!chunk.is_null());
+                        // SAFETY: CAS succeeded from `pos` (non-boundary, non-cold), so `chunk` is
+                        // the live tail chunk covering `pos` and cannot be retired before `ready` is set.
                         debug_assert_eq!(unsafe { (*chunk).base }, pos & !MAILBOX_CHUNK_MASK);
                         break Some((chunk, pos));
                     }
@@ -113,6 +124,7 @@ impl SharedMailbox {
     /// mailbox; `chunk` remains alive until the consumer reads `ready[off] == 1`.
     unsafe fn publish_position(&self, chunk: *mut Chunk, pos: usize, message: Envelope) {
         let off = pos & MAILBOX_CHUNK_MASK;
+        // SAFETY: Caller reserved `(chunk, pos)` exclusively; `chunk` stays alive until `ready[off]` publishes.
         unsafe {
             (*(*chunk).slots[off].get()).write(message);
             (*chunk).ready[off].store(1, Ordering::Release);
@@ -141,6 +153,7 @@ impl SharedMailbox {
             Ok(position) => position,
             Err(error) => return Err((error, message)),
         };
+        // SAFETY: `(chunk, pos)` was just reserved by `reserve_fast_position` on this mailbox.
         unsafe {
             self.publish_position(chunk, pos, message);
         }
@@ -174,6 +187,7 @@ impl SharedMailbox {
             match self.reserve_fast_position(closed) {
                 Ok((chunk, pos)) => {
                     let message = Envelope::inline_send(handler, arguments, max_steps);
+                    // SAFETY: `(chunk, pos)` was just reserved by `reserve_fast_position` on this mailbox.
                     unsafe { self.publish_position(chunk, pos, message) };
                     return Ok(Some(self.mark_published(pos)));
                 }
@@ -251,6 +265,8 @@ impl SharedMailbox {
         let start = pos & MAILBOX_CHUNK_MASK;
         for (offset, row) in rows[..count].iter().enumerate().rev() {
             let envelope = Envelope::inline_send(handler, row, max_steps);
+            // SAFETY: `reserve_positions` reserved `start..start + count` inside `chunk`, which stays
+            // live until the consumer observes `ready[start + offset] == 1`.
             unsafe {
                 (*(*chunk).slots[start + offset].get()).write(envelope);
                 (*chunk).ready[start + offset].store(1, Ordering::Release);
@@ -281,6 +297,7 @@ impl SharedMailbox {
         let Some((chunk, pos)) = self.reserve_positions::<false>(1) else {
             return Some(message);
         };
+        // SAFETY: `(chunk, pos)` was just reserved by `reserve_positions` on this mailbox.
         unsafe {
             self.publish_position(chunk, pos, message);
         }
@@ -295,6 +312,7 @@ impl SharedMailbox {
     pub(super) unsafe fn ensure_head_chunk(&self, pos: usize) -> *mut Chunk {
         let mut backoff = locks::Backoff::new();
         loop {
+            // SAFETY: Caller upholds exclusive consumer ownership for `pos < tail`.
             if let Some(chunk) = unsafe { self.try_head_chunk(pos) } {
                 return chunk;
             }
@@ -303,20 +321,27 @@ impl SharedMailbox {
     }
 
     /// Owner-only non-blocking variant of `ensure_head_chunk`.
+    ///
+    /// # Safety
+    /// Caller must have exclusive consumer ownership of this mailbox.
     unsafe fn try_head_chunk(&self, pos: usize) -> Option<*mut Chunk> {
         let first = &self.inner.queue().first_chunk;
         let mut chunk = first.load(Ordering::Acquire);
         if chunk.is_null() {
             return None;
         }
-        while pos >= unsafe { (*chunk).base } + MAILBOX_CHUNK_SIZE {
-            let next = unsafe { (*chunk).next.load(Ordering::Acquire) };
-            if next.is_null() {
-                return None;
+        // SAFETY: Exclusive consumer owns `first_chunk` and every linked successor; no producer
+        // touches a chunk once `next` is published and all prior slots have been consumed.
+        unsafe {
+            while pos >= (*chunk).base + MAILBOX_CHUNK_SIZE {
+                let next = (*chunk).next.load(Ordering::Acquire);
+                if next.is_null() {
+                    return None;
+                }
+                first.store(next, Ordering::Release);
+                self.inner.recycle_or_free_chunk(chunk);
+                chunk = next;
             }
-            first.store(next, Ordering::Release);
-            self.inner.recycle_or_free_chunk(chunk);
-            chunk = next;
         }
         Some(chunk)
     }
@@ -333,6 +358,7 @@ impl SharedMailbox {
     }
 
     fn pop_with_budget(&self, remaining: usize) -> Envelope {
+        // SAFETY: Caller holds exclusive consumer ownership of `stash`.
         let stashed = unsafe {
             (*self.inner.queue().stash.get())
                 .as_deref_mut()
@@ -341,15 +367,19 @@ impl SharedMailbox {
         let message = match stashed {
             Some(message) => message,
             None => {
-                let pos = unsafe { *self.inner.queue().head.get() };
-                let chunk = unsafe { self.ensure_head_chunk(pos) };
-                let off = pos & MAILBOX_CHUNK_MASK;
-                let ready = unsafe { &(*chunk).ready[off] };
-                let mut backoff = locks::Backoff::new();
-                while ready.load(Ordering::Acquire) == 0 {
-                    backoff.snooze();
-                }
-                let message = unsafe { (*(*chunk).slots[off].get()).assume_init_read() };
+                // SAFETY: Exclusive consumer owns `head` and `chunk`; `ready[off]` Acquire-synchronizes
+                // with the producer's slot initialization before `assume_init_read`.
+                let (pos, message) = unsafe {
+                    let pos = *self.inner.queue().head.get();
+                    let chunk = self.ensure_head_chunk(pos);
+                    let off = pos & MAILBOX_CHUNK_MASK;
+                    let ready = &(*chunk).ready[off];
+                    let mut backoff = locks::Backoff::new();
+                    while ready.load(Ordering::Acquire) == 0 {
+                        backoff.snooze();
+                    }
+                    (pos, (*(*chunk).slots[off].get()).assume_init_read())
+                };
                 self.prefetch(pos + 1, remaining);
                 message
             }
@@ -384,12 +414,14 @@ impl SharedMailbox {
     /// the moved messages are still unpopped, so nothing is published here.
     fn prefetch(&self, head: usize, remaining: usize) {
         let limit = usize::from(self.inner.prefetch_limit);
+        // SAFETY: Caller holds exclusive consumer ownership of `head`.
         unsafe { *self.inner.queue().head.get() = head };
         let tail = self.inner.tail_pos();
         if limit <= 1 || remaining <= 1 || head >= tail {
             return;
         }
         let mut moved = 0usize;
+        // SAFETY: Caller holds exclusive consumer ownership of `stash`.
         let stash_slot = unsafe { &mut *self.inner.queue().stash.get() };
         if stash_slot.is_none() && tail - head >= 4 && remaining >= 4 {
             *stash_slot = Prefetch::try_new(&self.inner.account, limit);
@@ -397,24 +429,26 @@ impl SharedMailbox {
         let Some(stash) = stash_slot.as_deref_mut() else {
             return;
         };
-        for pos in head..head.saturating_add(limit.min(remaining) - 1).min(tail) {
-            let Some(chunk) = (unsafe { self.try_head_chunk(pos) }) else {
-                break;
-            };
-            let off = pos & MAILBOX_CHUNK_MASK;
-            if unsafe { (*chunk).ready[off].load(Ordering::Acquire) } == 0 {
-                break;
-            }
-            let message = unsafe { (*(*chunk).slots[off].get()).assume_init_read() };
-            stash.messages.push_back(message);
-            moved += 1;
-        }
-        let new_head = head + moved;
-        // If we stopped right on a chunk boundary and the successor chunk is
-        // already linked, recycle the finished chunk eagerly so burst memory
-        // drops as soon as the consumer drains each chunk.
-        let _ = unsafe { self.try_head_chunk(new_head) };
+        // SAFETY: Exclusive consumer owns `first_chunk`, `head`, and reads each slot once after `ready[off]` acquires.
         unsafe {
+            for pos in head..head.saturating_add(limit.min(remaining) - 1).min(tail) {
+                let Some(chunk) = self.try_head_chunk(pos) else {
+                    break;
+                };
+                let off = pos & MAILBOX_CHUNK_MASK;
+                if (*chunk).ready[off].load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                stash
+                    .messages
+                    .push_back((*(*chunk).slots[off].get()).assume_init_read());
+                moved += 1;
+            }
+            let new_head = head + moved;
+            // If we stopped right on a chunk boundary and the successor chunk is
+            // already linked, recycle the finished chunk eagerly so burst memory
+            // drops as soon as the consumer drains each chunk.
+            let _ = self.try_head_chunk(new_head);
             *self.inner.queue().head.get() = new_head;
         }
     }
@@ -432,20 +466,23 @@ impl SharedMailbox {
     /// Owner-only: metadata for the front envelope (stash first), or `None`
     /// when nothing is published at the head.
     fn front_message(&self) -> Option<&Envelope> {
-        if let Some(stashed) = unsafe {
-            (*self.inner.queue().stash.get())
+        // SAFETY: Caller holds exclusive consumer ownership of `stash`, `head`, and `first_chunk`;
+        // `ready[off]` Acquire-synchronizes with slot initialization before `assume_init_ref`.
+        unsafe {
+            if let Some(stashed) = (*self.inner.queue().stash.get())
                 .as_deref()
                 .and_then(|buf| buf.messages.front())
-        } {
-            return Some(stashed);
+            {
+                return Some(stashed);
+            }
+            let pos = *self.inner.queue().head.get();
+            let chunk = self.try_head_chunk(pos)?;
+            let off = pos & MAILBOX_CHUNK_MASK;
+            if (*chunk).ready[off].load(Ordering::Acquire) == 0 {
+                return None;
+            }
+            Some((*(*chunk).slots[off].get()).assume_init_ref())
         }
-        let pos = unsafe { *self.inner.queue().head.get() };
-        let chunk = unsafe { self.try_head_chunk(pos) }?;
-        let off = pos & MAILBOX_CHUNK_MASK;
-        if unsafe { (*chunk).ready[off].load(Ordering::Acquire) } == 0 {
-            return None;
-        }
-        Some(unsafe { (*(*chunk).slots[off].get()).assume_init_ref() })
     }
 
     pub(in crate::scheduler) fn front_is_fast(&self) -> bool {
@@ -462,6 +499,7 @@ impl SharedMailbox {
         if self.inner.stopping.load(Ordering::Relaxed) {
             return None;
         }
+        // SAFETY: Caller holds exclusive consumer ownership of `stash`.
         if let Some(stash) = unsafe { (*self.inner.queue().stash.get()).as_deref_mut() }
             && let Some(front) = stash.messages.front()
         {
@@ -483,6 +521,7 @@ impl SharedMailbox {
         let Some(queue) = self.inner.active_queue() else {
             return 0;
         };
+        // SAFETY: Test/probe caller inspects `stash` only while quiescent or as the consumer.
         unsafe {
             (*queue.stash.get())
                 .as_deref()
@@ -492,6 +531,7 @@ impl SharedMailbox {
 
     /// Owner-only: return the last claim before releasing the consumer.
     pub(in crate::scheduler) fn restore(&self, message: Envelope) {
+        // SAFETY: Caller holds exclusive consumer ownership of `stash`.
         let stash_slot = unsafe { &mut *self.inner.queue().stash.get() };
         if let Some(stash) = stash_slot.as_deref_mut() {
             debug_assert!(stash.messages.len() < stash.messages.capacity());
@@ -499,6 +539,7 @@ impl SharedMailbox {
         } else {
             // Without a stash prefetch never crosses the claimed slot. Only
             // the consumer touches its data after the producer marked it ready.
+            // SAFETY: Exclusive consumer owns `head` and `first_chunk`, whose base matches `*head - 1`.
             unsafe {
                 let head = &mut *self.inner.queue().head.get();
                 *head -= 1;
@@ -520,6 +561,7 @@ impl SharedMailbox {
     pub(in crate::scheduler) fn with_slot0_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> R {
         let chunk = self.inner.queue().first_chunk.load(Ordering::Acquire);
         assert!(!chunk.is_null(), "first mailbox chunk allocated");
+        // SAFETY: Test caller ensures slot 0 of `first_chunk` is initialized and unpopped.
         f(&unsafe { (*(*chunk).slots[0].get()).assume_init_ref() }
             .bytes()
             .data)

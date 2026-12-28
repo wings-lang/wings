@@ -1,9 +1,8 @@
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::poller::ReactorPoller;
-use super::reactor::{IdleConn, run_reactor_shard};
-use super::slab::{ChargedVec, ConnSlab};
+use super::reactor::{IdleConn, ReactorIoState, ShardRunConfig, run_reactor_shard};
+use super::slab::ChargedVec;
 use super::*;
 use cli::args::{ListenEndpoint, Network};
 
@@ -67,10 +66,12 @@ pub(super) struct ReplyWakePipe<'a> {
 impl<'a> ReplyWakePipe<'a> {
     pub(super) fn install_shard(handle: &'a SchedulerHandle, shard: usize) -> Option<Self> {
         let mut fds = [-1; 2];
+        // SAFETY: `fds` is a valid 2-element `c_int` buffer for `pipe(2)`.
         if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
             return None;
         }
         for &fd in &fds {
+            // SAFETY: `fd` is one of the freshly opened pipe descriptors from `pipe(2)`.
             unsafe {
                 let flags = libc::fcntl(fd, libc::F_GETFL);
                 if flags >= 0 {
@@ -101,6 +102,7 @@ impl<'a> ReplyWakePipe<'a> {
     fn drain(&self) {
         let mut buf = [0u8; 64];
         loop {
+            // SAFETY: `self.read_fd` is our owned non-blocking pipe read end and `buf` is valid for 64 bytes.
             let n = unsafe { libc::read(self.read_fd, buf.as_mut_ptr().cast(), buf.len()) };
             if n < buf.len() as isize {
                 break;
@@ -112,6 +114,7 @@ impl<'a> ReplyWakePipe<'a> {
 impl Drop for ReplyWakePipe<'_> {
     fn drop(&mut self) {
         self.handle.set_reply_wake_fd_shard(self.shard, -1);
+        // SAFETY: `set_reply_wake_fd_shard(-1)` drained all concurrent writers, so both fds are exclusively ours.
         unsafe {
             libc::close(self.read_fd);
             libc::close(self.write_fd);
@@ -154,17 +157,43 @@ impl HandoffQueue {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn serve_reactor(
-    protocol: ServeProtocol,
-    network: Network,
-    admin_addr: Option<SocketAddr>,
-    app_tenant: &ResourceAccount,
-    entry: ShardEntry<'_>,
-    supervisor: &mut SchedulerSupervisor,
-    local: Option<&mut wings_runtime::LocalWorker>,
-    max_steps: u64,
-) -> Result<(), String> {
+pub(super) struct ServeReactorConfig<'a> {
+    pub(super) protocol: ServeProtocol,
+    pub(super) network: Network,
+    pub(super) admin_addr: Option<SocketAddr>,
+    pub(super) app_tenant: &'a ResourceAccount,
+    pub(super) entry: ShardEntry<'a>,
+    pub(super) supervisor: &'a mut SchedulerSupervisor,
+    pub(super) local: Option<&'a mut wings_runtime::LocalWorker>,
+    pub(super) max_steps: u64,
+}
+
+pub(super) struct ListenerReactorConfig<'a> {
+    pub(super) protocol: ServeProtocol,
+    pub(super) listener: TcpListener,
+    pub(super) admin_addr: Option<SocketAddr>,
+    pub(super) desired_shards: usize,
+    pub(super) limits: ConnectionLimits,
+    pub(super) stop_flag: &'a AtomicBool,
+    pub(super) wake_fd: Option<libc::c_int>,
+    pub(super) app_tenant: &'a ResourceAccount,
+    pub(super) entries: Option<(ShardEntry<'a>, &'a mut SchedulerSupervisor)>,
+    pub(super) local: Option<&'a mut wings_runtime::LocalWorker>,
+    pub(super) handle: &'a SchedulerHandle,
+    pub(super) max_steps: u64,
+}
+
+pub(super) fn serve_reactor(cfg: ServeReactorConfig<'_>) -> Result<(), String> {
+    let ServeReactorConfig {
+        protocol,
+        network,
+        admin_addr,
+        app_tenant,
+        entry,
+        supervisor,
+        local,
+        max_steps,
+    } = cfg;
     let addr = match network.endpoint {
         ListenEndpoint::Tcp(addr) | ListenEndpoint::Http(addr) => addr,
     };
@@ -175,20 +204,20 @@ pub(super) fn serve_reactor(
         .map_err(|e| format!("failed to configure {} listener: {e}", protocol.label()))?;
     let signal_guard = ShutdownSignalGuard::install();
     let handle = supervisor.handle();
-    serve_reactor_on_listener(
+    serve_reactor_on_listener(ListenerReactorConfig {
         protocol,
         listener,
         admin_addr,
-        network.reactors.into(),
-        network.connections,
-        &SHUTDOWN_REQUESTED,
-        Some(signal_guard.wake_fd()),
+        desired_shards: network.reactors.into(),
+        limits: network.connections,
+        stop_flag: &SHUTDOWN_REQUESTED,
+        wake_fd: Some(signal_guard.wake_fd()),
         app_tenant,
-        Some((entry, supervisor)),
+        entries: Some((entry, supervisor)),
         local,
-        &handle,
+        handle: &handle,
         max_steps,
-    )
+    })
 }
 
 struct ReactorGroup<'worker> {
@@ -205,21 +234,21 @@ impl Drop for ReactorGroup<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn serve_reactor_on_listener(
-    protocol: ServeProtocol,
-    listener: TcpListener,
-    admin_addr: Option<SocketAddr>,
-    desired_shards: usize,
-    limits: ConnectionLimits,
-    stop_flag: &AtomicBool,
-    wake_fd: Option<libc::c_int>,
-    app_tenant: &ResourceAccount,
-    entries: Option<(ShardEntry<'_>, &mut SchedulerSupervisor)>,
-    local: Option<&mut wings_runtime::LocalWorker>,
-    handle: &SchedulerHandle,
-    max_steps: u64,
-) -> Result<(), String> {
+pub(super) fn serve_reactor_on_listener(cfg: ListenerReactorConfig<'_>) -> Result<(), String> {
+    let ListenerReactorConfig {
+        protocol,
+        listener,
+        admin_addr,
+        desired_shards,
+        limits,
+        stop_flag,
+        wake_fd,
+        app_tenant,
+        entries,
+        local,
+        handle,
+        max_steps,
+    } = cfg;
     let (entry, supervisor) = entries.unzip();
     let adapter_account = app_tenant.process_accounted(Resources {
         bytes: CONNECTION_QUOTA_BYTES,
@@ -286,27 +315,27 @@ pub(super) fn serve_reactor_on_listener(
                 let _account = worker_account;
                 let _stack = stack_charge;
                 let wake = worker_wake;
-                let result = run_reactor_shard(
-                    shard_idx as u8,
+                let result = run_reactor_shard(ShardRunConfig {
+                    shard: shard_idx as u8,
                     protocol,
-                    None,
-                    None,
-                    Some(&queue_rx),
-                    &[],
-                    shared,
+                    listener: None,
+                    admin_addr: None,
+                    handoff_rx: Some(&queue_rx),
+                    handoff_tx: &[],
+                    connections: shared,
                     stop_flag,
-                    shard_stop_ref,
-                    None,
+                    shard_stop: shard_stop_ref,
+                    wake_fd: None,
                     app_tenant,
-                    entry.map(|entry| entry.for_shard(shard_idx as u8)),
-                    None,
+                    entry: entry.map(|entry| entry.for_shard(shard_idx as u8)),
+                    supervisor: None,
                     handle,
                     max_steps,
-                    &worker_adapter,
-                    Some(&wake),
-                    worker,
-                    Some(ready),
-                );
+                    adapter: &worker_adapter,
+                    reply_wake: Some(&wake),
+                    local: worker,
+                    ready: Some(ready),
+                });
                 if result.is_err() {
                     shard_stop_ref.store(true, Ordering::Release);
                     handle.notify_reactor_shard(0);
@@ -337,27 +366,27 @@ pub(super) fn serve_reactor_on_listener(
             if handoff_tx.len() + 1 != desired_shards {
                 return Err(format!("could not start {desired_shards} network reactors"));
             }
-            run_reactor_shard(
-                0,
+            run_reactor_shard(ShardRunConfig {
+                shard: 0,
                 protocol,
-                Some(&listener),
+                listener: Some(&listener),
                 admin_addr,
-                None,
-                &handoff_tx,
-                &connections,
+                handoff_rx: None,
+                handoff_tx: &handoff_tx,
+                connections: &connections,
                 stop_flag,
-                &shard_stop,
+                shard_stop: &shard_stop,
                 wake_fd,
                 app_tenant,
                 entry,
                 supervisor,
                 handle,
                 max_steps,
-                &adapter,
-                reply_wake_0.as_ref(),
-                group.local.as_deref_mut(),
-                None,
-            )
+                adapter: &adapter,
+                reply_wake: reply_wake_0.as_ref(),
+                local: group.local.as_deref_mut(),
+                ready: None,
+            })
         })();
 
         shard_stop.store(true, Ordering::Release);
@@ -395,15 +424,13 @@ pub(super) fn serve_reactor_on_listener(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn accept_connections(
     protocol: ServeProtocol,
     listener: &TcpListener,
     connections: &Connections,
     handoff_tx: &[Arc<HandoffQueue>],
     rr_cursor: &mut usize,
-    slab: &mut ConnSlab,
-    poller: &mut ReactorPoller,
+    io: &mut ReactorIoState,
     now: Instant,
 ) {
     let total_shards = 1 + handoff_tx.len();
@@ -433,7 +460,7 @@ pub(super) fn accept_connections(
         let target = *rr_cursor % total_shards;
         *rr_cursor = rr_cursor.wrapping_add(1);
         if target == 0 {
-            slab.register(conn, poller, protocol);
+            io.slab.register(conn, &mut io.poller, protocol);
         } else if let Err(mut conn) =
             handoff_tx[target - 1].push_and_wake(&connections.storage, conn)
         {

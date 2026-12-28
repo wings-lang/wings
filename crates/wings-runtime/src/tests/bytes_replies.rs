@@ -8,11 +8,15 @@ unsafe extern "C" fn return_bytes(
     arguments: *const i64,
     context: *mut wings_abi::ScalarContext,
 ) -> u32 {
-    let scratch = [unsafe { *arguments }, 255, 0];
+    // SAFETY: Runtime passes a 1-element `arguments` array matching the `"Get"` manifest signature.
+    let length = unsafe { *arguments };
+    let scratch = [length, 255, 0];
     let mut reference = 0;
+    // SAFETY: Runtime passes a valid mutable `ScalarContext` for this handler invocation.
     let Some(call) = (unsafe { (*context).heap_call }) else {
         return STATUS_INVALID_CONTROL;
     };
+    // SAFETY: `context` is valid, `scratch` is a stack `[i64; 3]`, and `reference` is writable.
     let status = unsafe {
         call(
             context,
@@ -22,6 +26,7 @@ unsafe extern "C" fn return_bytes(
         )
     };
     if status == STATUS_OK {
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput {
                 state: 77,

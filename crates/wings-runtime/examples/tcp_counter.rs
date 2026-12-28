@@ -54,8 +54,9 @@ impl Adapter {
         connections: usize,
         frames: usize,
     ) -> Result<Self, String> {
-        let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
-            .map_err(|_| "cannot query adapter page size")?;
+        // SAFETY: `sysconf(_SC_PAGESIZE)` is a read-only POSIX query taking no pointers.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page = usize::try_from(page_size).map_err(|_| "cannot query adapter page size")?;
         if !page.is_power_of_two() {
             return Err("unsupported adapter page size".into());
         }
@@ -67,7 +68,9 @@ impl Adapter {
             .map_err(|error| error.to_string())?;
         let mut report = Report::default();
         configure_socket(&listener, &mut report).map_err(|error| error.to_string())?;
-        if unsafe { libc::listen(listener.as_raw_fd(), 1) } != 0 {
+        // SAFETY: `listener` owns an open, bound TCP socket FD for the duration of this call.
+        let listen_status = unsafe { libc::listen(listener.as_raw_fd(), 1) };
+        if listen_status != 0 {
             return Err(std::io::Error::last_os_error().to_string());
         }
         listener
@@ -77,22 +80,17 @@ impl Adapter {
         let stopped = Arc::new(AtomicBool::new(false));
         let signal = stopped.clone();
         let account = account.clone();
+        let target = ServerTarget {
+            handle,
+            pid,
+            handler,
+            max_connections: connections,
+            frames,
+        };
         let thread = thread::Builder::new()
             .name("wings-tcp-example".into())
             .stack_size(THREAD_BYTES)
-            .spawn(move || {
-                serve(
-                    listener,
-                    handle,
-                    pid,
-                    handler,
-                    &account,
-                    connections,
-                    frames,
-                    &signal,
-                    report,
-                )
-            })
+            .spawn(move || serve(listener, target, &account, &signal, report))
             .map_err(|error| error.to_string())?;
         Ok(Self {
             thread: Some(thread),
@@ -120,19 +118,22 @@ impl Drop for Adapter {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn serve(
-    listener: TcpListener,
+struct ServerTarget {
     handle: SchedulerHandle,
     pid: SchedulerPid,
     handler: HandlerId,
-    account: &ResourceAccount,
     max_connections: usize,
     frames: usize,
+}
+
+fn serve(
+    listener: TcpListener,
+    target: ServerTarget,
+    account: &ResourceAccount,
     stopped: &AtomicBool,
     mut report: Report,
 ) -> Result<Report, String> {
-    for _ in 0..max_connections {
+    for _ in 0..target.max_connections {
         let _connection_charge = account.reserve(Resources {
             bytes: 256 * 1024,
             ..Resources::default()
@@ -150,6 +151,7 @@ fn serve(
                         events: libc::POLLIN,
                         revents: 0,
                     };
+                    // SAFETY: `descriptor` is a valid single `pollfd` for the live `listener` FD.
                     let result = unsafe { libc::poll(&mut descriptor, 1, 20) };
                     if result < 0
                         && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
@@ -162,8 +164,7 @@ fn serve(
             }
         };
         report.connections += 1;
-        if let Err(error) =
-            handle_connection(stream, &handle, pid, &handler, frames, stopped, &mut report)
+        if let Err(error) = handle_connection(stream, &target, stopped, &mut report)
             && error.kind() != std::io::ErrorKind::UnexpectedEof
         {
             report.io_errors += 1;
@@ -174,10 +175,7 @@ fn serve(
 
 fn handle_connection(
     mut stream: TcpStream,
-    handle: &SchedulerHandle,
-    pid: SchedulerPid,
-    handler: &HandlerId,
-    max_frames: usize,
+    target: &ServerTarget,
     stopped: &AtomicBool,
     report: &mut Report,
 ) -> std::io::Result<()> {
@@ -187,7 +185,7 @@ fn handle_connection(
     }
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
-    for _ in 0..max_frames {
+    for _ in 0..target.frames {
         if stopped.load(Ordering::SeqCst) {
             break;
         }
@@ -201,9 +199,9 @@ fn handle_connection(
             report.invalid += 1;
             break;
         }
-        let outcome = match handle.request(
-            pid,
-            handler,
+        let outcome = match target.handle.request(
+            target.pid,
+            &target.handler,
             &[value, i64::from(operation == 2)],
             4096,
             Duration::from_millis(50),
@@ -258,6 +256,8 @@ fn configure_connection(stream: &TcpStream, report: &mut Report) -> std::io::Res
     {
         let mut segment: libc::c_int = 0;
         let mut length = std::mem::size_of_val(&segment) as libc::socklen_t;
+        // SAFETY: `stream` is a live TCP socket FD; `segment` and `length` are
+        // valid writable buffers sized to `libc::c_int`.
         let result = unsafe {
             libc::getsockopt(
                 stream.as_raw_fd(),
@@ -274,6 +274,8 @@ fn configure_connection(stream: &TcpStream, report: &mut Report) -> std::io::Res
             return Err(std::io::Error::other("invalid TCP segment size"));
         }
         segment = segment.min(TCP_SEGMENT_CEILING);
+        // SAFETY: `stream` is a live TCP socket FD and `length` was verified to
+        // match `size_of_val(&segment)` above.
         let result = unsafe {
             libc::setsockopt(
                 stream.as_raw_fd(),
@@ -286,6 +288,8 @@ fn configure_connection(stream: &TcpStream, report: &mut Report) -> std::io::Res
         if result != 0 {
             return Err(std::io::Error::last_os_error());
         }
+        // SAFETY: `stream` is a live TCP socket FD; `segment` and `length` remain
+        // valid writable buffers sized to `libc::c_int`.
         let result = unsafe {
             libc::getsockopt(
                 stream.as_raw_fd(),
@@ -310,6 +314,8 @@ fn configure_connection(stream: &TcpStream, report: &mut Report) -> std::io::Res
 
 fn configure_socket(socket: &impl AsRawFd, report: &mut Report) -> std::io::Result<()> {
     for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+        // SAFETY: `socket` is a live socket FD and `SOCKET_BUFFER_BYTES` is a
+        // valid `libc::c_int` matching the passed option length.
         let result = unsafe {
             libc::setsockopt(
                 socket.as_raw_fd(),
@@ -330,6 +336,8 @@ fn observe_socket_buffers(socket: &impl AsRawFd, report: &mut Report) -> std::io
     for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
         let mut actual: libc::c_int = 0;
         let mut length = std::mem::size_of_val(&actual) as libc::socklen_t;
+        // SAFETY: `socket` is a live socket FD; `actual` and `length` are valid
+        // writable buffers sized to `libc::c_int`.
         let result = unsafe {
             libc::getsockopt(
                 socket.as_raw_fd(),
@@ -444,6 +452,8 @@ fn run(
     let runtime = ResourceAccount::runtime_accounted(limits)?;
     let bootstrap = runtime.used();
     let tenant = runtime.tenant_accounted(limits)?;
+    // SAFETY: `directory` is a trusted Wings artifact passed via `--trusted`
+    // and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let handler = module.handler("apply")?;
     if module.manifest().state != state_bytes.map_or(ValueType::Int, |_| ValueType::BytesRef)
@@ -621,18 +631,18 @@ mod tests {
                 for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
                     let mut actual: libc::c_int = 0;
                     let mut length = std::mem::size_of_val(&actual) as libc::socklen_t;
-                    assert_eq!(
-                        unsafe {
-                            libc::getsockopt(
-                                server.as_raw_fd(),
-                                libc::SOL_SOCKET,
-                                option,
-                                (&mut actual as *mut libc::c_int).cast(),
-                                &mut length,
-                            )
-                        },
-                        0
-                    );
+                    // SAFETY: `server` is a live socket FD; `actual` and `length`
+                    // are valid writable buffers sized to `libc::c_int`.
+                    let status = unsafe {
+                        libc::getsockopt(
+                            server.as_raw_fd(),
+                            libc::SOL_SOCKET,
+                            option,
+                            (&mut actual as *mut libc::c_int).cast(),
+                            &mut length,
+                        )
+                    };
+                    assert_eq!(status, 0);
                     assert!(
                         (1..=SOCKET_BUFFER_CEILING).contains(&actual),
                         "buffer {option} grew to {actual} after read"
@@ -663,18 +673,18 @@ mod tests {
             let mut report = Report::default();
             configure_connection(&server, &mut report).unwrap();
             let excess: libc::c_int = 128 * 1024;
-            assert_eq!(
-                unsafe {
-                    libc::setsockopt(
-                        server.as_raw_fd(),
-                        libc::SOL_SOCKET,
-                        libc::SO_RCVBUF,
-                        (&excess as *const libc::c_int).cast(),
-                        std::mem::size_of_val(&excess) as libc::socklen_t,
-                    )
-                },
-                0
-            );
+            // SAFETY: `server` is a live socket FD and `excess` is a valid
+            // `libc::c_int` matching the passed option length.
+            let status = unsafe {
+                libc::setsockopt(
+                    server.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_RCVBUF,
+                    (&excess as *const libc::c_int).cast(),
+                    std::mem::size_of_val(&excess) as libc::socklen_t,
+                )
+            };
+            assert_eq!(status, 0);
             let result = if reading {
                 client.write_all(&[7; 32]).unwrap();
                 read_frame(&mut server, &mut [0; 32], &mut report)

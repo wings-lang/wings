@@ -61,8 +61,10 @@ impl Drop for Stdio {
 
 pub(super) fn duplicate(descriptor: libc::c_int) -> io::Result<File> {
     loop {
+        // SAFETY: `fcntl(F_DUPFD_CLOEXEC)` either duplicates `descriptor` to a fresh fd >= 3 or returns -1.
         let copied = unsafe { libc::fcntl(descriptor, libc::F_DUPFD_CLOEXEC, 3) };
         if copied >= 0 {
+            // SAFETY: `copied >= 0` is a newly created, exclusively owned descriptor.
             return Ok(unsafe { File::from_raw_fd(copied) });
         }
         let error = io::Error::last_os_error();
@@ -201,9 +203,11 @@ mod tests {
         let original = null().unwrap();
         let copied = duplicate(original.as_raw_fd()).unwrap();
         assert_ne!(original.as_raw_fd(), copied.as_raw_fd());
+        // SAFETY: `copied` is a live `File` descriptor owned by this test.
         let flags = unsafe { libc::fcntl(copied.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
         drop(copied);
+        // SAFETY: `original` is still a live `File` descriptor owned by this test.
         assert!(unsafe { libc::fcntl(original.as_raw_fd(), libc::F_GETFD) } >= 0);
         assert_eq!(duplicate(-1).unwrap_err().raw_os_error(), Some(libc::EBADF));
     }

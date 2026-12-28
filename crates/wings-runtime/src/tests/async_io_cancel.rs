@@ -67,9 +67,11 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
         // a0 = 0 => submit slow, a0 = 1 => cancel req_id in a1, a0 = 2 => submit fast
+        // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
         let Some(heap_call) = (unsafe { (*context).heap_call }) else {
             return STATUS_INVALID_CONTROL;
         };
+        // SAFETY: Runtime passes a valid mutable `ScalarContext` for this invocation.
         let Some(effect_call) = (unsafe { (*context).effect_call }) else {
             return STATUS_INVALID_CONTROL;
         };
@@ -88,10 +90,12 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
                 string_mask: 0,
             };
             let mut dummy = 0i64;
+            // SAFETY: `context` is valid and unaliased; `cancel_req` and `dummy` live for the call.
             let status = unsafe { effect_call(context, &cancel_req, &mut dummy) };
             if status != STATUS_OK {
                 return status;
             }
+            // SAFETY: `context` is exclusively owned by this invocation for writing its output.
             unsafe {
                 (*context).output = ScalarOutput { state, reply: 0 };
             }
@@ -104,6 +108,7 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
             0,
         ];
         let mut cap_ref = 0u64;
+        // SAFETY: `context` is valid, `cap_scratch` points to static UTF-8 bytes, and `cap_ref` is writable.
         let status = unsafe {
             heap_call(
                 context,
@@ -118,6 +123,7 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
         let body: &[u8] = if a0 == 2 { b"fast" } else { b"slow" };
         let body_scratch = [body.as_ptr() as usize as i64, body.len() as i64, 0];
         let mut body_ref = 0u64;
+        // SAFETY: `context` is valid, `body_scratch` points to static bytes, and `body_ref` is writable.
         let status = unsafe {
             heap_call(
                 context,
@@ -144,6 +150,7 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
             string_mask: 0b01,
         };
         let mut req_id = 0i64;
+        // SAFETY: `context` is valid and unaliased; `all_args`, `req`, and `req_id` live for the call.
         let status = unsafe { effect_call(context, &req, &mut req_id) };
         if status != STATUS_OK {
             return status;
@@ -151,6 +158,7 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
         if a0 == 0 {
             LAST_REQ_IDS.lock().unwrap().push(req_id);
         }
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput { state, reply: 0 };
         }
@@ -165,8 +173,11 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
         _arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
-        assert_eq!(a1, 2, "expected Reply::Cancelled");
+        if a1 != 2 {
+            return STATUS_INVALID_CONTROL;
+        }
         CALLBACKS.fetch_add(1, Ordering::AcqRel);
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput { state, reply: 0 };
         }
@@ -181,8 +192,11 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
         _arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
-        assert_eq!(a1, 0, "expected Reply::Ok for actor B");
+        if a1 != 0 {
+            return STATUS_INVALID_CONTROL;
+        }
         B_DONE.fetch_add(1, Ordering::AcqRel);
+        // SAFETY: `context` is exclusively owned by this invocation for writing its output.
         unsafe {
             (*context).output = ScalarOutput { state, reply: 0 };
         }
@@ -250,7 +264,7 @@ fn per_request_async_cancellation_skips_queued_exits_running_and_refunds() {
                 reply: None,
                 source_parameters: None,
                 context: Vec::new(),
-                completion: None,
+                completion: Some(ValueType::BytesRef),
             });
         }
         let mut entries = data.entries.to_vec();

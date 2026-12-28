@@ -33,7 +33,7 @@ fn builds_loop_countdown_handler_without_direct_entry() {
     let manifest = build_and_read(&program, &directory);
     assert_eq!(manifest.handlers.len(), 1);
     // Loops are not eligible for the direct scalar DAG entry.
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn builds_multi_value_branch_merge_with_phi_results() {
     program.validate().unwrap();
     build_and_read(&program, &directory);
     // Multi-value merges are still a pure scalar DAG: direct entry emitted.
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -162,7 +162,7 @@ fn builds_nested_if_inside_if() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn builds_string_literal_and_length_handler_without_direct_entry() {
     program.validate().unwrap();
     build_and_read(&program, &directory);
     // Heap-touching handlers never receive a direct scalar entry.
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -226,7 +226,7 @@ fn builds_bytes_literal_and_byte_manipulation_handler() {
     ));
     program.validate().unwrap();
     build_and_read(&program, &directory);
-    assert!(!library_contains(&directory, &direct_handler_symbol(0)));
+    assert!(!library_contains(&directory, &direct_handler_symbol(0, 0)));
 }
 
 #[test]
@@ -292,6 +292,7 @@ fn builds_string_slice_handler() {
 fn builds_list_operations_handler() {
     let directory = Directory::new();
     let mut program = program();
+    program.schemas.lists = vec![ValueType::Int];
     program.handlers.push(handler(
         "Lists",
         vec![],
@@ -299,13 +300,13 @@ fn builds_list_operations_handler() {
         Function {
             instructions: vec![
                 instruction(ValueType::Int, Operation::State),
-                instruction(ValueType::ListRef, Operation::EmptyInts),
+                instruction(ValueType::ListRef(0), Operation::EmptyInts),
                 int(Operation::Constant(7)),
-                instruction(ValueType::ListRef, Operation::PrependInt(2, 1)),
+                instruction(ValueType::ListRef(0), Operation::PrependInt(2, 1)),
                 int(Operation::Constant(8)),
-                instruction(ValueType::ListRef, Operation::PrependInt(4, 3)),
+                instruction(ValueType::ListRef(0), Operation::PrependInt(4, 3)),
                 int(Operation::HeadInt(5)),
-                instruction(ValueType::ListRef, Operation::TailInts(5)),
+                instruction(ValueType::ListRef(0), Operation::TailInts(5)),
                 instruction(ValueType::Bool, Operation::IsEmptyInts(7)),
                 int(Operation::HeadInt(7)),
                 int(Operation::Binary(Operator::Add, 6, 9)),
@@ -322,7 +323,7 @@ fn builds_list_operations_handler() {
 fn builds_record_roundtrip_handler_and_preserves_schemas_in_manifest() {
     let directory = Directory::new();
     let mut program = program();
-    program.records = vec![pair_record()];
+    program.schemas.records = vec![pair_record()];
     program.handlers.push(handler(
         "Records",
         vec![("delta", ValueType::Int)],
@@ -348,16 +349,16 @@ fn builds_record_roundtrip_handler_and_preserves_schemas_in_manifest() {
     ));
     program.validate().unwrap();
     let manifest = build_and_read(&program, &directory);
-    assert_eq!(manifest.records.len(), 1);
-    assert_eq!(manifest.records[0].name, "Pair");
-    assert_eq!(manifest.records[0].fields.len(), 2);
+    assert_eq!(manifest.schemas.records.len(), 1);
+    assert_eq!(manifest.schemas.records[0].name, "Pair");
+    assert_eq!(manifest.schemas.records[0].fields.len(), 2);
 }
 
 #[test]
 fn builds_handler_replying_with_escaping_record() {
     let directory = Directory::new();
     let mut program = program();
-    program.records = vec![pair_record()];
+    program.schemas.records = vec![pair_record()];
     program.handlers.push(handler(
         "MakePair",
         vec![("delta", ValueType::Int)],

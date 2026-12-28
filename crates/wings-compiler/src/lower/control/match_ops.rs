@@ -161,7 +161,7 @@ impl Lowerer<'_> {
                 let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
                     return Err("expected tuple record in match".into());
                 };
-                let schema_fields = self.records[usize::from(schema_idx)].fields.clone();
+                let schema_fields = self.schemas.records[usize::from(schema_idx)].fields.clone();
                 let subs: Vec<(usize, ValueType, &MatchPattern)> = elements
                     .iter()
                     .enumerate()
@@ -179,7 +179,7 @@ impl Lowerer<'_> {
                 let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
                     return Err("expected struct record in match".into());
                 };
-                let schema_fields = self.records[usize::from(schema_idx)].fields.clone();
+                let schema_fields = self.schemas.records[usize::from(schema_idx)].fields.clone();
                 let mut subs = Vec::new();
                 for (fname, subpat) in fields {
                     if matches!(subpat, MatchPattern::Wildcard(_) | MatchPattern::Binding(_)) {
@@ -490,7 +490,7 @@ impl Lowerer<'_> {
                 let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
                     return Err("expected tuple record in match".into());
                 };
-                let schema_fields = self.records[usize::from(schema_idx)].fields.clone();
+                let schema_fields = self.schemas.records[usize::from(schema_idx)].fields.clone();
                 for (slot, subpat) in elements.iter().enumerate() {
                     if matches!(subpat, MatchPattern::Wildcard(_)) {
                         continue;
@@ -510,7 +510,7 @@ impl Lowerer<'_> {
                 let ValueType::RecordRef(schema_idx) = self.instructions[scrutinee].ty else {
                     return Err("expected struct record in match".into());
                 };
-                let schema_fields = self.records[usize::from(schema_idx)].fields.clone();
+                let schema_fields = self.schemas.records[usize::from(schema_idx)].fields.clone();
                 for (fname, subpat) in fields {
                     if matches!(subpat, MatchPattern::Wildcard(_)) {
                         continue;

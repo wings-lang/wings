@@ -1,5 +1,7 @@
 use wings_abi::ValueType;
-use wings_ir::{Comparison, Function, Instruction, Operation, Operator};
+use wings_ir::{
+    ActorTarget, Comparison, Function, Instruction, Operation, Operator, PidTarget, SendTarget,
+};
 
 use super::{DirectSummary, summarize_direct_function};
 use crate::sra::RecordAnalysis;
@@ -209,10 +211,10 @@ fn bounded_literals_and_scalar_maps_are_eligible_with_tight_branch_max() {
 fn heap_reads_mark_heap_usage_and_charge_two_steps() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::ListRef, Operation::Argument(0)),
+            inst(ValueType::ListRef(0), Operation::Argument(0)),
             inst(ValueType::Bool, Operation::IsEmptyInts(0)),
             int(Operation::HeadInt(0)),
-            inst(ValueType::ListRef, Operation::TailInts(0)),
+            inst(ValueType::ListRef(0), Operation::TailInts(0)),
         ],
         state: 2,
         reply: 2,
@@ -230,8 +232,8 @@ fn heap_allocations_count_record_allocs() {
     let function = Function {
         instructions: vec![
             int(Operation::Constant(1)),
-            inst(ValueType::ListRef, Operation::EmptyInts),
-            inst(ValueType::ListRef, Operation::PrependInt(0, 1)),
+            inst(ValueType::ListRef(0), Operation::EmptyInts),
+            inst(ValueType::ListRef(0), Operation::PrependInt(0, 1)),
             inst(
                 ValueType::RecordRef(0),
                 Operation::RecordNew {
@@ -331,7 +333,8 @@ fn send_with_scalar_arguments_is_eligible_but_uses_inline_effects() {
             int(Operation::Constant(7)),
             inst(
                 ValueType::Unit,
-                Operation::SendSelf {
+                Operation::Send {
+                    target: SendTarget::SelfActor,
                     handler: 0,
                     arguments: vec![0],
                 },
@@ -349,10 +352,11 @@ fn send_with_scalar_arguments_is_eligible_but_uses_inline_effects() {
 fn send_carrying_a_reference_argument_is_ineligible() {
     let function = Function {
         instructions: vec![
-            inst(ValueType::ListRef, Operation::EmptyInts),
+            inst(ValueType::ListRef(0), Operation::EmptyInts),
             inst(
                 ValueType::Unit,
-                Operation::SendSelf {
+                Operation::Send {
+                    target: SendTarget::SelfActor,
                     handler: 0,
                     arguments: vec![0],
                 },
@@ -369,7 +373,15 @@ fn send_carrying_a_reference_argument_is_ineligible() {
 fn unsupported_operations_are_ineligible() {
     for operation in [
         Operation::Loop(vec![0]),
-        Operation::SpawnSelf { arguments: vec![] },
+        Operation::Spawn {
+            target: ActorTarget::Local,
+            arguments: vec![],
+        },
+        Operation::Send {
+            target: SendTarget::Pid(PidTarget::External { actor: 0, pid: 0 }),
+            handler: 0,
+            arguments: vec![],
+        },
         Operation::Collect,
         Operation::Hostcall {
             timeout: 0,

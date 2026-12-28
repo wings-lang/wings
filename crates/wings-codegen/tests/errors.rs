@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use wings_abi::ValueType;
-use wings_artifact::BundleManifest;
+use wings_artifact::ArtifactManifest;
 use wings_codegen::{MAX_SCALAR_FRAME_BYTES, build, build_app, build_with_frame_limit};
 use wings_ir::{Function, Handler, Instruction, Operation, Program};
 
@@ -64,9 +64,7 @@ fn unit_function() -> Function {
 fn program_named(name: &str) -> Program {
     Program {
         source_files: Vec::new(),
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         external_actors: Vec::new(),
         name: name.into(),
         state: ValueType::Int,
@@ -151,7 +149,7 @@ fn bundle_entry_prefers_the_main_actor() {
     let directory = Directory::new();
     let programs = vec![program_named("Worker"), program_named("Main")];
     build_app(&programs, &directory.artifact(), None).unwrap();
-    let bundle = BundleManifest::read(&directory.artifact()).unwrap();
+    let bundle = ArtifactManifest::read(&directory.artifact()).unwrap();
     assert_eq!(bundle.entry, "Main");
     assert_eq!(bundle.actors.len(), 2);
 }
@@ -161,7 +159,7 @@ fn bundle_entry_falls_back_to_the_last_actor_without_main() {
     let directory = Directory::new();
     let programs = vec![program_named("First"), program_named("Last")];
     build_app(&programs, &directory.artifact(), None).unwrap();
-    let bundle = BundleManifest::read(&directory.artifact()).unwrap();
+    let bundle = ArtifactManifest::read(&directory.artifact()).unwrap();
     assert_eq!(bundle.entry, "Last");
 }
 
@@ -170,7 +168,7 @@ fn single_actor_bundle_uses_its_only_actor_as_entry() {
     let directory = Directory::new();
     let programs = vec![program_named("Solo")];
     build_app(&programs, &directory.artifact(), None).unwrap();
-    let bundle = BundleManifest::read(&directory.artifact()).unwrap();
+    let bundle = ArtifactManifest::read(&directory.artifact()).unwrap();
     assert_eq!(bundle.entry, "Solo");
 }
 

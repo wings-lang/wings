@@ -205,52 +205,52 @@ impl PendingTracker {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn poll_entry_at(
     idx: usize,
     now: Instant,
-    protocol: ServeProtocol,
-    adapter: &cli::Adapter,
-    entry: Option<ShardEntry<'_>>,
-    handle: &SchedulerHandle,
+    env: &DispatchEnv<'_>,
     storage: &ResourceAccount,
-    max_steps: u64,
     draining: bool,
-    slab: &mut ConnSlab,
-    tracker: &mut PendingTracker,
+    state: &mut ReactorIoState,
     flush_queue: &mut FlushQueue,
-    poller: &mut ReactorPoller,
-    bufs: &mut ReactorBuffers,
 ) -> bool {
-    let token = tracker.entries.items[idx].token;
-    let Some((slot, conn)) = slab.get_mut_by_token(token) else {
-        tracker.remove_at(idx);
+    let token = state.pending_tracker.entries.items[idx].token;
+    let Some((slot, conn)) = state.slab.get_mut_by_token(token) else {
+        state.pending_tracker.remove_at(idx);
         return true;
     };
     let Some(pending) = conn.pending.as_mut() else {
         conn.set_in_pending_list(false);
-        tracker.remove_at(idx);
+        state.pending_tracker.remove_at(idx);
         return true;
     };
     let Some(outcome) = pending.request.poll(now).transpose() else {
         return false;
     };
     let mut pending = conn.pending.take().expect("polled a pending response");
-    match pending.finish(outcome, entry, conn, adapter, handle, max_steps, bufs, now) {
+    match pending.finish(env, outcome, conn, &mut state.bufs, now) {
         Ok(false) => {
             let next_slot = pending.request.slot();
             let next_deadline = pending.request.deadline();
             conn.pending = Some(pending);
-            tracker.update_slot(storage, idx, next_slot, next_deadline);
+            state
+                .pending_tracker
+                .update_slot(storage, idx, next_slot, next_deadline);
             return false;
         }
-        Ok(true) => match protocol.http {
-            false => conn.queue_bytes(&[], &bufs.out),
+        Ok(true) => match env.protocol.http {
+            false => conn.queue_bytes(&[], &state.bufs.out),
             true => {
-                conn.queue_http_json(200, "OK", &bufs.out, pending.http_close, now);
+                conn.queue_http_json(200, "OK", &state.bufs.out, pending.http_close, now);
             }
         },
-        Err(err) => conn.queue_rpc_error(protocol, &err, pending.http_close, &mut bufs.out, now),
+        Err(err) => conn.queue_rpc_error(
+            env.protocol,
+            &err,
+            pending.http_close,
+            &mut state.bufs.out,
+            now,
+        ),
     }
     conn.set_mute_read_while_pending(false);
     let mut alive = true;
@@ -259,57 +259,53 @@ fn poll_entry_at(
         && conn.pending_write_len() < REACTOR_WRITE_COALESCE_BYTES
         && conn.has_unconsumed_read()
     {
-        alive = drain_buffered_frames(
-            protocol, conn, adapter, entry, handle, max_steps, bufs, None, now,
-        );
+        alive = drain_buffered_frames(env, conn, &mut state.bufs, None, now);
     }
     if alive && conn.eof_seen() && conn.pending.is_none() && !conn.has_write_pending() {
         alive = false;
     }
     if !alive {
         conn.set_in_pending_list(false);
-        tracker.remove_at(idx);
-        slab.close_slot(slot, poller);
+        state.pending_tracker.remove_at(idx);
+        state.slab.close_slot(slot, &mut state.poller);
         true
     } else if let Some(next_pending) = conn.pending.as_ref() {
         let next_slot = next_pending.request.slot();
         let next_deadline = next_pending.request.deadline();
-        tracker.update_slot(storage, idx, next_slot, next_deadline);
+        state
+            .pending_tracker
+            .update_slot(storage, idx, next_slot, next_deadline);
         flush_queue.enqueue(token, conn);
         false
     } else {
         conn.set_in_pending_list(false);
-        tracker.remove_at(idx);
+        state.pending_tracker.remove_at(idx);
         flush_queue.enqueue(token, conn);
         true
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn poll_pending_requests(
-    protocol: ServeProtocol,
-    adapter: &cli::Adapter,
-    entry: Option<ShardEntry<'_>>,
-    handle: &SchedulerHandle,
+    env: &DispatchEnv<'_>,
     storage: &ResourceAccount,
-    max_steps: u64,
     draining: bool,
     has_reply_wake: bool,
-    slab: &mut ConnSlab,
-    tracker: &mut PendingTracker,
+    state: &mut ReactorIoState,
     flush_queue: &mut FlushQueue,
-    poller: &mut ReactorPoller,
-    bufs: &mut ReactorBuffers,
     now: Instant,
 ) {
-    if tracker.is_empty() {
+    if state.pending_tracker.is_empty() {
         return;
     }
     let mut full_scan_reason = if draining {
         Some(FullScanReason::Draining)
     } else if !has_reply_wake {
         Some(FullScanReason::NoWake)
-    } else if tracker.min_deadline.is_some_and(|min_dl| now >= min_dl) {
+    } else if state
+        .pending_tracker
+        .min_deadline
+        .is_some_and(|min_dl| now >= min_dl)
+    {
         Some(FullScanReason::Deadline)
     } else {
         None
@@ -318,7 +314,7 @@ pub(super) fn poll_pending_requests(
     #[cfg(unix)]
     if has_reply_wake {
         let mut ready = [0u16; wings_runtime::REACTOR_READY_QUEUE_CAP];
-        let (count, overflow) = handle.drain_ready_reply_slots(&mut ready);
+        let (count, overflow) = env.handle.drain_ready_reply_slots(&mut ready);
         if overflow {
             full_scan_reason.get_or_insert(FullScanReason::Overflow);
         } else if full_scan_reason.is_none() {
@@ -331,23 +327,8 @@ pub(super) fn poll_pending_requests(
                     .fetch_add(count as u64, Ordering::Relaxed);
             }
             for &req_slot in &ready[..count] {
-                if let Some(idx) = tracker.pos_for_slot(req_slot) {
-                    poll_entry_at(
-                        idx,
-                        now,
-                        protocol,
-                        adapter,
-                        entry,
-                        handle,
-                        storage,
-                        max_steps,
-                        draining,
-                        slab,
-                        tracker,
-                        flush_queue,
-                        poller,
-                        bufs,
-                    );
+                if let Some(idx) = state.pending_tracker.pos_for_slot(req_slot) {
+                    poll_entry_at(idx, now, env, storage, draining, state, flush_queue);
                 }
             }
             return;
@@ -361,26 +342,11 @@ pub(super) fn poll_pending_requests(
     let mut scanned_items: u64 = 0;
     let mut next_min_deadline: Option<Instant> = None;
     let mut i = 0;
-    while i < tracker.entries.items.len() {
+    while i < state.pending_tracker.entries.items.len() {
         scanned_items += 1;
-        let removed = poll_entry_at(
-            i,
-            now,
-            protocol,
-            adapter,
-            entry,
-            handle,
-            storage,
-            max_steps,
-            draining,
-            slab,
-            tracker,
-            flush_queue,
-            poller,
-            bufs,
-        );
+        let removed = poll_entry_at(i, now, env, storage, draining, state, flush_queue);
         if !removed {
-            let dl = tracker.entries.items[i].deadline;
+            let dl = state.pending_tracker.entries.items[i].deadline;
             next_min_deadline = Some(match next_min_deadline {
                 Some(cur) => cur.min(dl),
                 None => dl,
@@ -388,7 +354,7 @@ pub(super) fn poll_pending_requests(
             i += 1;
         }
     }
-    tracker.min_deadline = next_min_deadline;
+    state.pending_tracker.min_deadline = next_min_deadline;
     match reason {
         FullScanReason::Draining => {
             PENDING_SCAN_COUNTERS

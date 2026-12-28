@@ -1,19 +1,18 @@
+use super::super::context::HeapContext;
 use super::{as_bool, as_float, as_int, json_document, lookup, snapshot};
-use wings_abi::{
-    HEAP_JSON_AS_BOOL, HEAP_JSON_AS_FLOAT, HEAP_JSON_AS_INT, STATUS_INVALID_ROOT, ScalarContext,
-};
+use wings_abi::{HEAP_JSON_AS_BOOL, HEAP_JSON_AS_FLOAT, HEAP_JSON_AS_INT, STATUS_INVALID_ROOT};
 
-pub(super) unsafe fn convert(
-    context: &mut ScalarContext,
+pub(super) fn convert(
+    ctx: &mut HeapContext<'_>,
     [conversion, value, key]: [i64; 3],
 ) -> Result<(u64, u64), u32> {
     let storage;
     let text = if key == 0 {
-        unsafe { json_document(context, value) }?.1
+        json_document(ctx, value)?.1
     } else {
-        let key = unsafe { snapshot(context, key) }?;
-        storage = unsafe { snapshot(context, value) }?;
-        let Some(found) = (unsafe { lookup(context, value as u64, &storage, &key) })? else {
+        let key = snapshot(ctx, key)?;
+        storage = snapshot(ctx, value)?;
+        let Some(found) = lookup(ctx, value as u64, &storage, &key)? else {
             return Ok((0, 0));
         };
         found

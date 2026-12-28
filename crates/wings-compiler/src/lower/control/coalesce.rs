@@ -30,7 +30,11 @@ impl Lowerer<'_> {
         {
             let list = self.expression(receiver)?;
             let index_reg = self.expression(index)?;
-            if self.instructions[list].ty == ValueType::ListRef {
+            if self
+                .schemas
+                .as_ref()
+                .is_int_list(self.instructions[list].ty)
+            {
                 return self.lower_list_index_coalesce(
                     list,
                     index_reg,

@@ -10,9 +10,11 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
         arguments: *const i64,
         context: *mut wings_abi::ScalarContext,
     ) -> u32 {
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
         let Some(effect_call) = (unsafe { (*context).effect_call }) else {
             return wings_abi::STATUS_INVALID_CONTROL;
         };
+        // SAFETY: `Call` handler declares 2 parameters, so runtime supplies 2 readable `i64` args.
         let args = unsafe { std::slice::from_raw_parts(arguments, 2) };
         let roots = [args[0] as u64, args[1] as u64];
         let frame = wings_abi::ShadowFrame {
@@ -20,6 +22,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
             slots: roots.as_ptr(),
             count: roots.len(),
         };
+        // SAFETY: `frame` and `roots` stay live on this stack frame until cleared below.
         unsafe {
             (*context).roots = &frame;
         }
@@ -37,7 +40,9 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
             string_mask: 0b01,
         };
         let mut reply_ref = 0i64;
+        // SAFETY: `effect_call` came from `context`; `request` (2 valid args) and `reply_ref` are valid.
         let status = unsafe { effect_call(context, &request, &mut reply_ref) };
+        // SAFETY: `context` is valid; unlinking `frame` before return prevents dangling `roots`.
         unsafe {
             (*context).roots = std::ptr::null();
             if status == wings_abi::STATUS_OK {
@@ -49,9 +54,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
     }
 
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,
@@ -87,7 +90,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),
@@ -318,7 +321,9 @@ fn reply_wake_fd_notifies_immediately_on_request_completion() {
     let pid = handle.spawn(&module, limits).unwrap();
 
     let mut fds = [-1; 2];
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    // SAFETY: `fds` is a writable 2-element `c_int` array for `pipe(2)`.
+    let pipe_rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    assert_eq!(pipe_rc, 0);
     handle.set_reply_wake_fd_shard(0, fds[1]);
     let mut req = handle
         .request(pid, &get, &[], 64, Duration::from_secs(5))
@@ -328,19 +333,20 @@ fn reply_wake_fd_notifies_immediately_on_request_completion() {
         events: libc::POLLIN,
         revents: 0,
     };
+    // SAFETY: `pfd` points to 1 valid `pollfd` referencing the open read end `fds[0]`.
     let ready = unsafe { libc::poll(&mut pfd, 1, 2000) };
     assert!(ready > 0 && (pfd.revents & libc::POLLIN) != 0);
     let mut byte = 0u8;
-    assert_eq!(
-        unsafe { libc::read(fds[0], std::ptr::from_mut(&mut byte).cast(), 1) },
-        1
-    );
+    // SAFETY: `fds[0]` is an open pipe read end and `byte` is a valid 1-byte output buffer.
+    let nread = unsafe { libc::read(fds[0], std::ptr::from_mut(&mut byte).cast(), 1) };
+    assert_eq!(nread, 1);
     handle.ack_reply_wake_shard(0);
     assert_eq!(
         req.wait(Duration::ZERO).unwrap(),
         Some(RequestOutcome::Reply(0))
     );
     handle.set_reply_wake_fd_shard(0, -1);
+    // SAFETY: Both pipe fds were created by `pipe(2)` above and `fds[1]` has been detached.
     unsafe {
         libc::close(fds[0]);
         libc::close(fds[1]);

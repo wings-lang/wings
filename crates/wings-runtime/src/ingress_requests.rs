@@ -98,9 +98,9 @@ struct ReplySlot {
     state: UnsafeCell<SlotState>,
 }
 
-// Safety: `SlotState` is only accessed while `locked` is held with Acquire/Release ordering,
-// and `SlotState` (`u64` + `Option<Pending>` + `Option<Thread>`) is `Send`.
+// SAFETY: `SlotState` (`u32` + `Option<Pending>` + `Option<Thread>`) is `Send`.
 unsafe impl Send for ReplySlot {}
+// SAFETY: `SlotState` is only accessed while `locked` is held with Acquire/Release ordering.
 unsafe impl Sync for ReplySlot {}
 
 struct SlotState {
@@ -117,12 +117,14 @@ impl Deref for SlotGuard<'_> {
     type Target = SlotState;
 
     fn deref(&self) -> &Self::Target {
+        // SAFETY: `SlotGuard` holds `self.slot.lock` with Acquire/Release synchronization.
         unsafe { &*self.slot.state.get() }
     }
 }
 
 impl DerefMut for SlotGuard<'_> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: `SlotGuard` holds `self.slot.lock` exclusively and `&mut self` prevents aliasing.
         unsafe { &mut *self.slot.state.get() }
     }
 }

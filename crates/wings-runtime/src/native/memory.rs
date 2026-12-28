@@ -25,6 +25,7 @@ pub fn native_memory_ledger(runtime: &ResourceAccount) -> NativeMemoryLedger {
 #[cfg(target_os = "macos")]
 pub fn sample_process_memory() -> Option<NativeProcessMemory> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v0>::zeroed();
+    // SAFETY: `usage` is a properly aligned `rusage_info_v0` buffer matching `RUSAGE_INFO_V0`.
     let rc = unsafe {
         libc::proc_pid_rusage(
             libc::getpid(),
@@ -35,6 +36,7 @@ pub fn sample_process_memory() -> Option<NativeProcessMemory> {
     if rc != 0 {
         return None;
     }
+    // SAFETY: `proc_pid_rusage` returned 0 and initialized `usage`.
     let usage = unsafe { usage.assume_init() };
     Some(NativeProcessMemory {
         resident_bytes: usage.ri_resident_size,
@@ -44,6 +46,7 @@ pub fn sample_process_memory() -> Option<NativeProcessMemory> {
 
 #[cfg(target_os = "linux")]
 pub fn sample_process_memory() -> Option<NativeProcessMemory> {
+    // SAFETY: Querying `_SC_PAGESIZE` has no pointer arguments or preconditions.
     let page_size = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).ok()?;
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
     let rss_pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
@@ -73,11 +76,17 @@ pub fn sample_process_memory() -> Option<NativeProcessMemory> {
     None
 }
 
+/// Advises the OS that anonymous pages inside `[ptr, ptr + len)` may be reclaimed.
+///
+/// # Safety
+/// `[ptr, ptr + len)` must be an exclusively owned, idle anonymous mapping whose
+/// contents may be discarded or zeroed by the kernel (`MADV_DONTNEED`/`MADV_FREE*`).
 #[cfg(unix)]
-pub(crate) fn reclaim_pages(ptr: *mut u8, len: usize) -> bool {
+pub(crate) unsafe fn reclaim_pages(ptr: *mut u8, len: usize) -> bool {
     if ptr.is_null() || len == 0 {
         return false;
     }
+    // SAFETY: Querying `_SC_PAGESIZE` has no pointer arguments or preconditions.
     let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
     if !page_size.is_power_of_two() {
         return false;
@@ -86,7 +95,10 @@ pub(crate) fn reclaim_pages(ptr: *mut u8, len: usize) -> bool {
     let Some(end) = start.checked_add(len) else {
         return false;
     };
-    let aligned_start = (start.saturating_add(page_size - 1)) & !(page_size - 1);
+    let Some(rounded_start) = start.checked_add(page_size - 1) else {
+        return false;
+    };
+    let aligned_start = rounded_start & !(page_size - 1);
     let aligned_end = end & !(page_size - 1);
     if aligned_end <= aligned_start {
         return false;
@@ -95,6 +107,7 @@ pub(crate) fn reclaim_pages(ptr: *mut u8, len: usize) -> bool {
     let addr = aligned_start as *mut libc::c_void;
     #[cfg(target_os = "linux")]
     {
+        // SAFETY: Caller guarantees `[addr, addr + aligned_len)` is an idle owned anonymous mapping.
         unsafe { libc::madvise(addr, aligned_len, libc::MADV_DONTNEED) == 0 }
     }
     #[cfg(target_os = "macos")]
@@ -102,22 +115,30 @@ pub(crate) fn reclaim_pages(ptr: *mut u8, len: usize) -> bool {
         // Prefer `MADV_FREE_REUSABLE` so XNU immediately deducts reclaimed
         // pages from `ri_phys_footprint`. Fall back to `MADV_FREE` if the
         // underlying VM map entry rejects reusable marking.
+        // SAFETY: Caller guarantees `[addr, addr + aligned_len)` is an idle owned anonymous mapping.
         if unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE_REUSABLE) } == 0 {
             return true;
         }
+        // SAFETY: Same idle page-aligned range as above.
         unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE) == 0 }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
+        // SAFETY: Caller guarantees `[addr, addr + aligned_len)` is an idle owned anonymous mapping.
         unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE) == 0 }
     }
 }
 
+/// Marks previously reclaimed pages in `[ptr, ptr + len)` as active for reuse.
+///
+/// # Safety
+/// `[ptr, ptr + len)` must be an exclusively owned anonymous mapping.
 #[cfg(target_os = "macos")]
-pub(crate) fn reuse_pages(ptr: *mut u8, len: usize) -> bool {
+pub(crate) unsafe fn reuse_pages(ptr: *mut u8, len: usize) -> bool {
     if ptr.is_null() || len == 0 {
         return false;
     }
+    // SAFETY: Querying `_SC_PAGESIZE` has no pointer arguments or preconditions.
     let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(0);
     if !page_size.is_power_of_two() {
         return false;
@@ -126,18 +147,22 @@ pub(crate) fn reuse_pages(ptr: *mut u8, len: usize) -> bool {
     let Some(end) = start.checked_add(len) else {
         return false;
     };
-    let aligned_start = (start.saturating_add(page_size - 1)) & !(page_size - 1);
+    let Some(rounded_start) = start.checked_add(page_size - 1) else {
+        return false;
+    };
+    let aligned_start = rounded_start & !(page_size - 1);
     let aligned_end = end & !(page_size - 1);
     if aligned_end <= aligned_start {
         return false;
     }
     let aligned_len = aligned_end - aligned_start;
     let addr = aligned_start as *mut libc::c_void;
+    // SAFETY: Caller guarantees `[addr, addr + aligned_len)` is an owned anonymous mapping.
     unsafe { libc::madvise(addr, aligned_len, libc::MADV_FREE_REUSE) == 0 }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn reclaim_pages(_ptr: *mut u8, _len: usize) -> bool {
+pub(crate) unsafe fn reclaim_pages(_ptr: *mut u8, _len: usize) -> bool {
     false
 }
 
@@ -165,8 +190,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn reclaim_pages_releases_anonymous_mapping_cleanly() {
+        // SAFETY: Querying `_SC_PAGESIZE` has no preconditions.
         let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
         let len = page_size * 4;
+        // SAFETY: Allocates a fresh anonymous RW mapping for this test.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -178,17 +205,16 @@ mod tests {
             )
         };
         assert_ne!(ptr, libc::MAP_FAILED);
+        // SAFETY: `ptr` is a live anonymous RW mapping of `len` bytes exclusively owned by this test.
         unsafe {
             std::ptr::write_bytes(ptr.cast::<u8>(), 0xA5, len);
-        }
-        assert!(reclaim_pages(ptr.cast::<u8>(), len));
-        #[cfg(target_os = "macos")]
-        assert!(reuse_pages(ptr.cast::<u8>(), len));
-        // Sub-page range is a safe no-op returning false.
-        assert!(!reclaim_pages(ptr.cast::<u8>(), page_size / 2));
-        #[cfg(target_os = "macos")]
-        assert!(!reuse_pages(ptr.cast::<u8>(), page_size / 2));
-        unsafe {
+            assert!(reclaim_pages(ptr.cast::<u8>(), len));
+            #[cfg(target_os = "macos")]
+            assert!(reuse_pages(ptr.cast::<u8>(), len));
+            // Sub-page range is a safe no-op returning false.
+            assert!(!reclaim_pages(ptr.cast::<u8>(), page_size / 2));
+            #[cfg(target_os = "macos")]
+            assert!(!reuse_pages(ptr.cast::<u8>(), page_size / 2));
             libc::munmap(ptr, len);
         }
     }
@@ -197,6 +223,7 @@ mod tests {
     #[test]
     fn reclaim_pages_reduces_macos_physical_footprint() {
         let len = 4 << 20;
+        // SAFETY: Allocates a fresh anonymous RW mapping for this test.
         let ptr = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -208,13 +235,15 @@ mod tests {
             )
         };
         assert_ne!(ptr, libc::MAP_FAILED);
+        // SAFETY: `ptr` is a live anonymous RW mapping of `len` bytes exclusively owned by this test.
         unsafe {
             std::ptr::write_bytes(ptr.cast::<u8>(), 0x5A, len);
         }
         let peak = sample_process_memory()
             .expect("macos rusage")
             .footprint_bytes;
-        assert!(reclaim_pages(ptr.cast::<u8>(), len));
+        // SAFETY: `ptr` is an exclusively owned anonymous mapping of `len` bytes.
+        assert!(unsafe { reclaim_pages(ptr.cast::<u8>(), len) });
         let reclaimed = sample_process_memory()
             .expect("macos rusage")
             .footprint_bytes;
@@ -222,8 +251,9 @@ mod tests {
             reclaimed + (2 << 20) <= peak,
             "expected footprint drop after MADV_FREE_REUSABLE: peak={peak}, reclaimed={reclaimed}"
         );
-        assert!(reuse_pages(ptr.cast::<u8>(), len));
+        // SAFETY: `ptr` is the test's exclusively owned mapping of `len` bytes.
         unsafe {
+            assert!(reuse_pages(ptr.cast::<u8>(), len));
             libc::munmap(ptr, len);
         }
     }

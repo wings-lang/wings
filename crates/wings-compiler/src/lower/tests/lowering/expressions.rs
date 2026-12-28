@@ -380,11 +380,12 @@ fn list_index_coalesce_skips_the_optional_record() {
     );
     assert!(
         !program
+            .schemas
             .records
             .iter()
             .any(|record| record.name == "$Opt$int"),
         "{:?}",
-        program.records
+        program.schemas.records
     );
     let function = &handler(&program, "pick").function;
     assert_eq!(
@@ -410,6 +411,7 @@ fn list_index_coalesce_with_optional_fallback_builds_one_optional_record() {
         "#,
     );
     let schema = program
+        .schemas
         .records
         .iter()
         .position(|record| record.name == "$Opt$int")
@@ -442,11 +444,12 @@ fn nested_list_index_coalesce_stays_linear() {
     for program in [&seven, &sixteen] {
         assert!(
             !program
+                .schemas
                 .records
                 .iter()
                 .any(|record| record.name == "$Opt$int"),
             "{:?}",
-            program.records
+            program.schemas.records
         );
     }
     for (depth, program) in [(7, &seven), (16, &sixteen)] {
@@ -501,11 +504,12 @@ fn list_index_if_let_and_let_else_avoid_optional_records() {
     );
     assert!(
         !program
+            .schemas
             .records
             .iter()
             .any(|record| record.name == "$Opt$int"),
         "{:?}",
-        program.records
+        program.schemas.records
     );
     for name in ["branch", "guard_chain", "early", "loop_let"] {
         let function = &handler(&program, name).function;

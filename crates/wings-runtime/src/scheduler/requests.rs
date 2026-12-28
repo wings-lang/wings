@@ -15,6 +15,7 @@ use crate::RequestOutcome;
 use crate::lazy_table::RequestTable;
 
 pub(super) use cancellation::RequestCancel;
+pub(super) use delivery::FastRequestParams;
 pub use stats::RetireProbeStats;
 
 static NEXT_REQ_WORKER_HINT: AtomicUsize = AtomicUsize::new(0);

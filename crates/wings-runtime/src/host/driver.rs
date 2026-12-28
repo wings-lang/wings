@@ -114,29 +114,31 @@ fn start(
         } => {
             serve(
                 &account,
-                application,
-                usize::from(*workers),
-                *max_spin,
-                *max_steps,
-                *heap_records,
-                spawn_heaps,
-                *actors,
-                *messages,
-                *requests,
-                *entry_instances,
-                rpc.as_deref(),
-                http_route.as_deref(),
-                *route_messages,
-                *listen,
-                admin.as_ref(),
-                *inbound_max_sockets,
-                usize::from(*io_workers),
-                host_io,
-                tcp_allow.as_ref(),
-                store_dir.as_deref().map(Path::new),
-                *virtual_time,
-                trace_out.as_deref().map(Path::new),
-                *trace_capacity,
+                ServeConfig {
+                    application,
+                    workers: usize::from(*workers),
+                    max_spin: *max_spin,
+                    max_steps: *max_steps,
+                    heap_records: *heap_records,
+                    spawn_heaps,
+                    actors: *actors,
+                    messages: *messages,
+                    requests: *requests,
+                    entry_instances: *entry_instances,
+                    rpc: rpc.as_deref(),
+                    http_route: http_route.as_deref(),
+                    route_messages: *route_messages,
+                    listen: *listen,
+                    admin: admin.as_ref(),
+                    inbound_max_sockets: *inbound_max_sockets,
+                    io_workers: usize::from(*io_workers),
+                    host_io,
+                    tcp_allow: tcp_allow.as_ref(),
+                    store_dir: store_dir.as_deref().map(Path::new),
+                    virtual_time: *virtual_time,
+                    trace_out: trace_out.as_deref().map(Path::new),
+                    trace_capacity: *trace_capacity,
+                },
                 extensions,
                 drivers,
             )?;
@@ -145,35 +147,63 @@ fn start(
     Ok(0)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn serve(
-    cli_account: &ResourceAccount,
-    application: &cli_args::Application,
+struct ServeConfig<'a> {
+    application: &'a cli_args::Application,
     workers: usize,
     max_spin: std::time::Duration,
     max_steps: u64,
     heap_records: Option<usize>,
-    spawn_heaps: &[(String, usize)],
+    spawn_heaps: &'a [(String, usize)],
     actors: usize,
     messages: usize,
     requests: usize,
     entry_instances: usize,
-    rpc: Option<&str>,
-    http_route: Option<&str>,
+    rpc: Option<&'a str>,
+    http_route: Option<&'a str>,
     route_messages: Option<usize>,
     listen: Option<cli_args::Network>,
-    admin: Option<&cli_args::AdminConfig>,
+    admin: Option<&'a cli_args::AdminConfig>,
     inbound_max_sockets: usize,
     io_workers: usize,
-    host_io: &[String],
-    tcp_allow: Option<&wings_runtime::OutboundTcpPolicy>,
-    store_dir: Option<&Path>,
+    host_io: &'a [String],
+    tcp_allow: Option<&'a wings_runtime::OutboundTcpPolicy>,
+    store_dir: Option<&'a Path>,
     virtual_time: bool,
-    trace_out: Option<&Path>,
+    trace_out: Option<&'a Path>,
     trace_capacity: usize,
+}
+
+fn serve(
+    cli_account: &ResourceAccount,
+    config: ServeConfig<'_>,
     extensions: &Extensions,
     drivers: crate::Drivers,
 ) -> Result<(), String> {
+    let ServeConfig {
+        application,
+        workers,
+        max_spin,
+        max_steps,
+        heap_records,
+        spawn_heaps,
+        actors,
+        messages,
+        requests,
+        entry_instances,
+        rpc,
+        http_route,
+        route_messages,
+        listen,
+        admin,
+        inbound_max_sockets,
+        io_workers,
+        host_io,
+        tcp_allow,
+        store_dir,
+        virtual_time,
+        trace_out,
+        trace_capacity,
+    } = config;
     let listener = listen
         .map(|network| match network.endpoint {
             cli_args::ListenEndpoint::Http(_) => drivers
@@ -214,18 +244,14 @@ fn serve(
     let app_runtime = ResourceAccount::runtime_accounted(app_limits)?;
     let app_tenant = app_runtime.tenant_accounted(app_limits)?;
     let (modules, entry_idx) = match application {
+        // SAFETY: Embedded object was compiled and linked directly into this executable by `wings build-exe`.
         cli_args::Application::Embedded(data) => unsafe {
             ScalarModule::load_embedded_accounted(data.manifest, data.object, &app_runtime)?
         },
-        cli_args::Application::Directory(directory) => {
-            let path = Path::new(directory);
-            if path.join("bundle.json").exists() {
-                unsafe { ScalarModule::load_bundle_accounted(path, &app_runtime) }?
-            } else {
-                let single = unsafe { ScalarModule::load_accounted(path, &app_runtime) }?;
-                (vec![single], 0)
-            }
-        }
+        // SAFETY: CLI `--trusted` contract guarantees `directory` holds a trusted Wings artifact.
+        cli_args::Application::Directory(directory) => unsafe {
+            ScalarModule::load_bundle_accounted(Path::new(directory), &app_runtime)?
+        },
     };
     let effective_trace_capacity = if trace_capacity > 0 {
         trace_capacity
@@ -419,20 +445,20 @@ fn serve(
         let admin_addr = _admin_server.as_ref().map(cli_serve::AdminServer::addr);
         handle.register_modules(&modules)?;
         grants(&handle)?;
-        serve_network(
+        serve_network(cli_serve::NetworkServeRequest {
             network,
             admin_addr,
-            &app_tenant,
-            entry_module,
-            entry_instances,
-            actor_limits,
+            tenant: &app_tenant,
+            module: entry_module,
+            instances: entry_instances,
+            limits: actor_limits,
             heap,
             allowlist,
             route,
             supervisor,
             local,
             max_steps,
-        )
+        })
     };
     if network.local {
         SchedulerSupervisor::run_local(&app_tenant, config, entry_instances, |supervisor, local| {
@@ -454,6 +480,7 @@ fn run(
     heap_records: Option<usize>,
 ) -> Result<(), String> {
     let pool = StackPool::new_accounted(tenant, 1, 0)?.for_process(account)?;
+    // SAFETY: CLI `run --trusted` contract guarantees `directory` holds a trusted Wings artifact.
     let module = unsafe { ScalarModule::load_accounted(directory, runtime) }?;
     if let Some((name, _)) = module.manifest().capabilities.first() {
         return Err(format!(

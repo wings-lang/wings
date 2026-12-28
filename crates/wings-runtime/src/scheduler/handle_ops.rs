@@ -152,9 +152,7 @@ impl SchedulerHandle {
                         max_steps,
                         box_envelope_payload(message.lists, message.bytes),
                         Reply::NONE,
-                        charge_bytes,
-                        true,
-                        false,
+                        EnvelopeAccounting::message(charge_bytes),
                     ) {
                         Ok(envelope) => envelope,
                         Err(err) => {
@@ -255,9 +253,7 @@ impl SchedulerHandle {
                         max_steps,
                         box_envelope_payload(message.lists, message.bytes),
                         reply,
-                        charge_bytes,
-                        true,
-                        false,
+                        EnvelopeAccounting::message(charge_bytes),
                     ) {
                         Ok(envelope) => envelope,
                         Err(err) => {
@@ -342,7 +338,6 @@ impl SchedulerHandle {
             max_steps,
             message.lists,
             message.bytes,
-            false,
             Reply::NONE,
         )?;
         let request = if let Some(deadline) = deadline {

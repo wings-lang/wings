@@ -36,6 +36,8 @@ fn run(directory: &Path, count: usize, rounds: usize) -> Result<(), String> {
     }
     let limits = || limits(count);
     let runtime = ResourceAccount::runtime(limits());
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(limits())?;
     let scheduler = Scheduler::new(
@@ -202,6 +204,8 @@ fn capacity_probe(directory: &Path) -> Result<(), String> {
         ..limits(100_000)
     };
     let runtime = ResourceAccount::runtime(limit);
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let tenant = runtime.tenant_accounted(limit)?;
     let scheduler = Scheduler::new(
@@ -308,6 +312,8 @@ fn breakdown_probe(directory: &Path, count: usize) -> Result<(), String> {
         requests: 256,
     };
     let runtime = ResourceAccount::runtime(lim);
+    // SAFETY: `directory` is a trusted Wings benchmark artifact passed via
+    // `--trusted` and remains unchanged while loaded into `runtime`.
     let module = unsafe { ScalarModule::load_accounted(directory, &runtime) }?;
     let uses_heap = module.manifest().uses_heap;
     let tenant = runtime.tenant_accounted(lim)?;

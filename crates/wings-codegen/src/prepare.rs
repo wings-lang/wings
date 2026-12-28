@@ -10,7 +10,7 @@ pub(super) struct PreparedProcedure {
 }
 
 pub(super) struct PreparedActor {
-    pub index: Option<usize>,
+    pub index: usize,
     pub manifest: Manifest,
     pub source_files: Vec<String>,
     pub procedures: Vec<PreparedProcedure>,
@@ -70,13 +70,11 @@ impl PreparedBody {
 }
 
 impl PreparedActor {
-    pub fn new(program: &Program, index: Option<usize>) -> Result<Self, String> {
+    pub fn new(program: &Program, index: usize) -> Result<Self, String> {
         program.validate()?;
         let mut manifest = Manifest {
             capabilities: program.capabilities.clone(),
-            records: program.records.clone(),
-            list_schemas: program.list_schemas.clone(),
-            map_schemas: program.map_schemas.clone(),
+            schemas: program.schemas.clone(),
             format: FORMAT_VERSION,
             abi: SCALAR_ABI_VERSION,
             target: host_target()?.into(),
@@ -123,7 +121,13 @@ impl PreparedActor {
             borrowed,
         } = value_flow::CallPlan::new(&procedures);
         let prepare = |body, procedure, source_line| {
-            PreparedBody::new(body, procedure, &borrowed, &program.records, source_line)
+            PreparedBody::new(
+                body,
+                procedure,
+                &borrowed,
+                &program.schemas.records,
+                source_line,
+            )
         };
         let initializer = prepare(initializer, false, None);
         let handlers = handlers

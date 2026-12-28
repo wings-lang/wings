@@ -8,8 +8,8 @@ impl Shared {
         mut effect: crate::execution::ProcessEffect,
         budget: u64,
     ) -> (u32, i64) {
-        let is_try = wings_abi::effect_is_try(effect.operation);
-        let base_op = wings_abi::effect_base_op(effect.operation);
+        let is_try = effect.operation.is_try;
+        let base_op = effect.operation.op;
         let reject = |code: i64| {
             if is_try {
                 (wings_abi::STATUS_OK, code)
@@ -20,7 +20,7 @@ impl Shared {
         if !(0..=86_400_000).contains(&effect.timeout_ms) {
             return reject(wings_abi::SUBMIT_REJECT_OTHER);
         }
-        let target = if base_op == wings_abi::EFFECT_SEND_AFTER_SELF {
+        let target = if base_op == wings_abi::EffectOp::SendAfterSelf {
             pid
         } else {
             let Some((slot, generation)) =
@@ -63,9 +63,7 @@ impl Shared {
             true,
             &effect.lists,
             &effect.bytes,
-            &sender_module.manifest().records,
-            &sender_module.manifest().list_schemas,
-            &sender_module.manifest().map_schemas,
+            sender_module.manifest().schema_set(),
         )
         .is_err()
         {
@@ -131,9 +129,7 @@ impl Shared {
                     budget,
                     box_envelope_payload(local_lists, local_bytes),
                     Reply::NONE,
-                    charge_bytes,
-                    true,
-                    false,
+                    EnvelopeAccounting::message(charge_bytes),
                 ) else {
                     mailbox
                         .inner
@@ -146,15 +142,15 @@ impl Shared {
                     .inner
                     .has_scheduled_timer
                     .store(true, Ordering::Release);
-                let (shard_idx, seq) = self.timers.push_admitted(
-                    pid,
+                let (shard_idx, seq) = self.timers.push_admitted(AdmittedTimer {
+                    owner: pid,
                     target,
                     deadline,
                     envelope,
-                    mailbox.inner.account.clone(),
-                    self.replies.clone(),
+                    account: mailbox.inner.account.clone(),
+                    replies: self.replies.clone(),
                     node_charge,
-                );
+                });
                 Ok(wings_abi::encode_timer_handle(self.identity, shard_idx, seq).unwrap_or(0))
             });
         let timer_handle = match pushed {

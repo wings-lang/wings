@@ -105,17 +105,16 @@ impl Worker {
             }
             if let Some(active) = local.pop_front() {
                 let allow_continue = local.is_empty() && shared.run_queues.local_len(index) == 0;
-                if let Some(fused) = run_active_slice(
+                let mut run_ctx = WorkerRunCtx {
                     shared,
                     index,
-                    active,
                     pool,
                     timer,
                     fibers,
                     local,
-                    &mut self.sampler,
-                    allow_continue,
-                ) {
+                    sampler: &mut self.sampler,
+                };
+                if let Some(fused) = run_active_slice(&mut run_ctx, active, allow_continue) {
                     self.pending_claim = Some(fused);
                 }
                 self.prefer_local = false;
@@ -203,18 +202,17 @@ impl Worker {
         let attempted = claim.is_some();
         if let Some(fast_claim) = claim.take_if(|claim| claim.message.fast_eligible()) {
             let max_batch = if had_local { 1 } else { batch_limit };
-            let (progressed, continued) = run_fast_claim(
+            let mut run_ctx = WorkerRunCtx {
                 shared,
                 index,
-                fast_claim,
                 pool,
                 timer,
                 fibers,
                 local,
-                &mut self.sampler,
-                yield_observed,
-                max_batch,
-            );
+                sampler: &mut self.sampler,
+            };
+            let (progressed, continued) =
+                run_fast_claim(&mut run_ctx, fast_claim, yield_observed, max_batch);
             self.pending_claim = continued;
             if had_local {
                 self.prefer_local = true;
@@ -267,17 +265,16 @@ impl Worker {
                 let allow_continue = self.pending_claim.is_none()
                     && local.is_empty()
                     && shared.run_queues.local_len(index) == 0;
-                if let Some(fused) = run_active_slice(
+                let mut run_ctx = WorkerRunCtx {
                     shared,
                     index,
-                    active,
                     pool,
                     timer,
                     fibers,
                     local,
-                    &mut self.sampler,
-                    allow_continue,
-                ) {
+                    sampler: &mut self.sampler,
+                };
+                if let Some(fused) = run_active_slice(&mut run_ctx, active, allow_continue) {
                     self.pending_claim = Some(fused);
                 }
                 self.prefer_local = false;
