@@ -26,6 +26,14 @@ pub(super) fn rewrite_simple_early_returns(function: &Function) -> Option<Functi
         .instructions
         .iter()
         .any(|inst| matches!(inst.operation, Operation::Return { .. }))
+        || !function
+            .instructions
+            .iter()
+            .any(|inst| matches!(inst.operation, Operation::If(_)))
+        || matches!(
+            function.instructions.last().map(|i| &i.operation),
+            Some(Operation::Return { .. })
+        )
     {
         return None;
     }
