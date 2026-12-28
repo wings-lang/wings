@@ -1,6 +1,6 @@
 ---
 order: 6
-measured: '2026-12-27'
+measured: '2026-12-28'
 ---
 
 # Runtime comparison
@@ -13,11 +13,11 @@ We measured an HTTP counter and 100,000 idle counters separately on a shared App
 
 | Runtime | RPS | p50 (ms) | p99 (ms) | Idle RSS (MiB) | Peak RSS (MiB) |
 |---|---:|---:|---:|---:|---:|
-| Wings | 280,395 | 0.053 | 0.102 | 3.53 | 3.72 |
-| Bun | 154,114 | 0.085 | 0.201 | 16.25 | 45.72 |
-| Go | 149,181 | 0.095 | 0.297 | 10.38 | 22.70 |
-| BEAM | 131,052 | 0.116 | 0.218 | 60.53 | 66.38 |
-| Node.js | 84,223 | 0.167 | 0.350 | 54.72 | 82.94 |
+| Wings | 282,819 | 0.052 | 0.101 | 3.55 | 3.75 |
+| Bun | 155,764 | 0.084 | 0.200 | 16.25 | 42.14 |
+| Go | 150,230 | 0.096 | 0.299 | 10.47 | 22.88 |
+| BEAM | 130,302 | 0.117 | 0.220 | 60.58 | 67.94 |
+| Node.js | 84,874 | 0.165 | 0.347 | 54.72 | 82.98 |
 
 Latency includes the HTTP round trip as measured by the client. Idle RSS is read when the server starts listening. Peak RSS is the largest server process sample taken roughly every 10 ms during measurement. Both exclude the load generator.
 
@@ -34,16 +34,16 @@ The probe reads whole-process RSS after creating 100,000 counters, before proces
 | Runtime | Counter model | Memory isolation | RSS |
 |---|---|---|---:|
 | Wings | Actor | Private heap | 26.75 MiB |
-| Bun | JS object | Shared heap | 25.72 MiB |
-| Go | Goroutine + channel | Shared heap | 286.45 MiB |
-| BEAM | Erlang process | Private heap | 344.56 MiB |
-| Node.js | JS object | Shared heap | 56.52 MiB |
+| Bun | JS object | Shared heap | 25.47 MiB |
+| Go | Goroutine + channel | Shared heap | 286.41 MiB |
+| BEAM | Erlang process | Private heap | 344.13 MiB |
+| Node.js | JS object | Shared heap | 56.53 MiB |
 
 Wings actors and BEAM processes each have a mailbox, independent scheduling and per-entity GC. Idle scalar actors in Wings borrow a stack only when running. Go goroutines have their own stacks, receive requests over channels and share a garbage-collected heap. Bun and Node.js retain plain objects without creating a worker for each one. These objects are not independently scheduled or isolated.
 
 ## Reproduction
 
-Both probes used Wings (`main`, 2026-12-27), Rust 1.100.1 and Python `psutil 5.9.0`. Install the runtimes and `oha` listed above, then run from the repository root. The script binds only to ephemeral ports on `127.0.0.1` and prints each round followed by the medians.
+Both probes used Wings (`main`, 2026-12-28), Rust 1.100.1 and Python `psutil 5.9.0`. Install the runtimes and `oha` listed above, then run from the repository root. The script binds only to ephemeral ports on `127.0.0.1` and prints each round followed by the medians.
 
 ```sh
 cargo build --release --locked -p wings-compiler -p wings-runtime --bins --example scheduler_sparse
