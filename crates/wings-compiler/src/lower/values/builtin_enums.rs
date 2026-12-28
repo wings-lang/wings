@@ -9,9 +9,7 @@ pub(crate) struct HandlerParamBridge {
 
 pub(crate) fn resolve_handler_params(
     signature: &wings_sema::HandlerSignature,
-    records: &mut Vec<wings_abi::RecordSchema>,
-    list_schemas: &mut Vec<ValueType>,
-    map_schemas: &mut Vec<wings_abi::MapSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<HandlerParamBridge, String> {
     let mut reply_bridge = None;
@@ -23,13 +21,7 @@ pub(crate) fn resolve_handler_params(
             let Type::Reply(inner) = &signature.parameters[last].1 else {
                 return Err("on reply handler requires Reply<T> final parameter".into());
             };
-            let inner_vty = schema::sema_type_to_value_type_mut(
-                inner,
-                records,
-                list_schemas,
-                map_schemas,
-                opt_schemas,
-            )?;
+            let inner_vty = schema::sema_type_to_value_type_mut(inner, schemas, opt_schemas)?;
             let res_name = positional_parameter_name(&signature.parameters[last].0, last);
             reply_bridge = Some((res_name, inner_vty));
             let mut params = vec![
@@ -41,13 +33,7 @@ pub(crate) fn resolve_handler_params(
                 ("$value".to_owned(), inner_vty),
             ];
             for (index, (name, ty)) in signature.parameters[1..last].iter().enumerate() {
-                let ctx_vty = schema::sema_type_to_value_type_mut(
-                    ty,
-                    records,
-                    list_schemas,
-                    map_schemas,
-                    opt_schemas,
-                )?;
+                let ctx_vty = schema::sema_type_to_value_type_mut(ty, schemas, opt_schemas)?;
                 context_types.push(ctx_vty);
                 params.push((positional_parameter_name(name, index + 1), ctx_vty));
             }
@@ -71,13 +57,7 @@ pub(crate) fn resolve_handler_params(
             .map(|(index, (name, ty))| {
                 Ok((
                     positional_parameter_name(name, index),
-                    schema::sema_type_to_value_type_mut(
-                        ty,
-                        records,
-                        list_schemas,
-                        map_schemas,
-                        opt_schemas,
-                    )?,
+                    schema::sema_type_to_value_type_mut(ty, schemas, opt_schemas)?,
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?,
@@ -129,7 +109,7 @@ impl Lowerer<'_> {
         variant: &str,
         msg: Option<Register>,
     ) -> Result<Register, String> {
-        let schema = schema::ensure_exit_reason_record(&mut self.records)?;
+        let schema = schema::ensure_exit_reason_record(&mut self.schemas)?;
         let tag = self.push(
             ValueType::Int,
             Operation::Constant(exit_reason_tag(variant)?),
@@ -157,7 +137,7 @@ impl Lowerer<'_> {
         failed_reason: Option<Register>,
         inner_ty: ValueType,
     ) -> Result<Register, String> {
-        let schema = schema::ensure_reply_record(inner_ty, &mut self.records)?;
+        let schema = schema::ensure_reply_record(inner_ty, &mut self.schemas)?;
         let tag = self.push(ValueType::Int, Operation::Constant(reply_tag(variant)?))?;
         let payload = match ok_val {
             Some(r) => self.coerce_value(r, inner_ty)?,
@@ -182,7 +162,7 @@ impl Lowerer<'_> {
         ok_val: Option<Register>,
         inner_ty: ValueType,
     ) -> Result<Register, String> {
-        let schema = schema::ensure_submit_record(inner_ty, &mut self.records)?;
+        let schema = schema::ensure_submit_record(inner_ty, &mut self.schemas)?;
         let tag = self.push(ValueType::Int, Operation::Constant(submit_tag(variant)?))?;
         let payload = match ok_val {
             Some(r) => self.coerce_value(r, inner_ty)?,

@@ -14,9 +14,7 @@ pub(crate) fn signature_key(parameters: &[ValueType], result: ValueType) -> Stri
 /// materializing any schemas referenced by the nested types.
 pub(crate) fn function_type_signature(
     ty: &Type,
-    records: &mut Vec<wings_abi::RecordSchema>,
-    list_schemas: &mut Vec<ValueType>,
-    map_schemas: &mut Vec<wings_abi::MapSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<Option<(Vec<ValueType>, ValueType)>, String> {
     let Type::Function { parameters, result } = ty else {
@@ -24,31 +22,19 @@ pub(crate) fn function_type_signature(
     };
     let parameters = parameters
         .iter()
-        .map(|(_, ty)| {
-            schema::sema_type_to_value_type_mut(ty, records, list_schemas, map_schemas, opt_schemas)
-        })
+        .map(|(_, ty)| schema::sema_type_to_value_type_mut(ty, schemas, opt_schemas))
         .collect::<Result<Vec<_>, String>>()?;
-    let result = schema::sema_type_to_value_type_mut(
-        result,
-        records,
-        list_schemas,
-        map_schemas,
-        opt_schemas,
-    )?;
+    let result = schema::sema_type_to_value_type_mut(result, schemas, opt_schemas)?;
     Ok(Some((parameters, result)))
 }
 
 pub(crate) fn function_type_key(
     ty: &Type,
-    records: &mut Vec<wings_abi::RecordSchema>,
-    list_schemas: &mut Vec<ValueType>,
-    map_schemas: &mut Vec<wings_abi::MapSchema>,
+    schemas: &mut wings_abi::TypeSchemas,
     opt_schemas: &mut Vec<(ValueType, u16)>,
 ) -> Result<Option<String>, String> {
-    Ok(
-        function_type_signature(ty, records, list_schemas, map_schemas, opt_schemas)?
-            .map(|(parameters, result)| signature_key(&parameters, result)),
-    )
+    Ok(function_type_signature(ty, schemas, opt_schemas)?
+        .map(|(parameters, result)| signature_key(&parameters, result)))
 }
 
 pub(crate) fn collect_function_values_block(block: &Block, out: &mut Vec<(String, usize)>) {

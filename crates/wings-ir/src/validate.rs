@@ -13,14 +13,15 @@ pub use operands::operands;
 use super::*;
 
 impl Program {
-    pub(super) fn schema_set(&self) -> wings_abi::SchemaSet<'_> {
-        wings_abi::SchemaSet::new(&self.records, &self.list_schemas, &self.map_schemas)
+    pub fn schema_set(&self) -> wings_abi::SchemaSet<'_> {
+        self.schemas.as_ref()
     }
 
     fn is_bad_type(&self, ty: ValueType) -> bool {
-        matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
-            || matches!(ty, ValueType::TypedListRef(index) if usize::from(index) >= self.list_schemas.len())
-            || matches!(ty, ValueType::MapRef(index) if usize::from(index) >= self.map_schemas.len())
+        let schemas = self.schemas.as_ref();
+        matches!(ty, ValueType::RecordRef(index) if usize::from(index) >= schemas.records.len())
+            || matches!(ty, ValueType::TypedListRef(index) if usize::from(index) >= schemas.lists.len())
+            || matches!(ty, ValueType::MapRef(index) if usize::from(index) >= schemas.maps.len())
     }
 
     pub(super) fn args_match(
@@ -32,7 +33,7 @@ impl Program {
     ) -> bool {
         params.len() == arguments.len()
             && arguments.iter().zip(params).all(|(register, (_, ty))| {
-                wings_abi::equivalent_types_with_schemas(
+                wings_abi::equivalent_types(
                     self.schema_set(),
                     handler.function.instructions[*register].ty,
                     target_schemas,
@@ -87,7 +88,7 @@ impl Program {
                 return Err("native capability requires an async binding".into());
             }
         }
-        wings_abi::validate_schemas(&self.records, &self.list_schemas, &self.map_schemas)?;
+        wings_abi::validate_schemas(self.schema_set())?;
         if self.functions.iter().any(|procedure| {
             std::iter::once(procedure.result)
                 .chain(procedure.parameters.iter().map(|(_, ty)| *ty))
@@ -116,6 +117,7 @@ impl Program {
                     }
                     Operation::RecordNew { schema, arguments } => {
                         let record = self
+                            .schemas
                             .records
                             .get(usize::from(*schema))
                             .ok_or("invalid record schema index")?;
@@ -140,6 +142,7 @@ impl Program {
                             return Err("record field requires named record".into());
                         };
                         if self
+                            .schemas
                             .records
                             .get(usize::from(schema))
                             .and_then(|record| record.fields.get(*field))
@@ -213,7 +216,7 @@ impl Program {
             return Err("external actor count exceeds 32".into());
         }
         for ext in &self.external_actors {
-            wings_abi::validate_schemas(&ext.records, &ext.list_schemas, &ext.map_schemas)?;
+            wings_abi::validate_schemas(ext.schema_set())?;
             if ext.init_parameters.len() > MAX_PARAMETERS {
                 return Err("external actor init parameters exceed 64".into());
             }
@@ -281,7 +284,7 @@ impl Program {
         }
         self.validate_handler_metadata(handler)?;
         if let Some(ValueType::RecordRef(schema)) = handler.reply {
-            wings_abi::expand_record_schema(&self.records, schema)?;
+            wings_abi::expand_record_schema(&self.schemas.records, schema)?;
         }
         handler.function.validate(
             self.state,
@@ -337,7 +340,7 @@ impl Program {
                 }
                 let ctx_len = handler.context.len();
                 if let Some(ValueType::RecordRef(schema)) = handler.completion {
-                    let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
+                    let expansion = wings_abi::expand_record_schema(&self.schemas.records, schema)?;
                     if handler.parameters.len() != expansion.count + 2 + ctx_len
                         || handler.parameters[0].1 != ValueType::RequestId
                         || handler.parameters[1].1 != ValueType::Int

@@ -52,9 +52,7 @@ impl Drop for Directory {
 
 fn actor(name: &str) -> Manifest {
     Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),

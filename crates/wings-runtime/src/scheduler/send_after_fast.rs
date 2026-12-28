@@ -63,9 +63,7 @@ impl Shared {
             true,
             &effect.lists,
             &effect.bytes,
-            &sender_module.manifest().records,
-            &sender_module.manifest().list_schemas,
-            &sender_module.manifest().map_schemas,
+            sender_module.manifest().schema_set(),
         )
         .is_err()
         {

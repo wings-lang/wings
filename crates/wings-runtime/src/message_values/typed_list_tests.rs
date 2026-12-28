@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use wings_abi::{MAX_LIST_DEPTH, MapSchema, RecordSchema, ValueType};
+use wings_abi::{MAX_LIST_DEPTH, MapSchema, RecordSchema, SchemaSet, ValueType};
 
 use super::MAX_MESSAGE_BYTES;
 use super::typed_list::{
@@ -30,7 +30,13 @@ fn check(
 ) -> Result<(), &'static str> {
     let mut nodes = 0;
     let mut total = 0;
-    value.validate_against(ty, &[], list_schemas, &[], 0, &mut nodes, &mut total)
+    value.validate_against(
+        ty,
+        SchemaSet::new(&[], list_schemas, &[]),
+        0,
+        &mut nodes,
+        &mut total,
+    )
 }
 
 fn check_records(
@@ -40,7 +46,13 @@ fn check_records(
 ) -> Result<(), &'static str> {
     let mut nodes = 0;
     let mut total = 0;
-    value.validate_against(ty, records, &[], &[], 0, &mut nodes, &mut total)
+    value.validate_against(
+        ty,
+        SchemaSet::records_only(records),
+        0,
+        &mut nodes,
+        &mut total,
+    )
 }
 
 #[test]
@@ -99,9 +111,7 @@ fn message_payloads_reject_request_ids_nested_in_collections() {
     assert_eq!(
         TypedValue::Map(vec![(TypedValue::Int(1), TypedValue::Int(7))]).validate_against(
             ValueType::MapRef(0),
-            &[],
-            &[],
-            &map_schemas,
+            SchemaSet::new(&[], &[], &map_schemas),
             0,
             &mut nodes,
             &mut total,
@@ -145,9 +155,7 @@ fn validate_against_checks_buffer_kinds_and_byte_budget() {
     TypedValue::Buffer(TypedBuffer::Bytes(vec![0; 4]))
         .validate_against(
             ValueType::BytesRef,
-            &[],
-            &[],
-            &[],
+            SchemaSet::EMPTY,
             0,
             &mut nodes,
             &mut total,
@@ -160,9 +168,7 @@ fn validate_against_checks_buffer_kinds_and_byte_budget() {
     assert_eq!(
         TypedValue::Buffer(TypedBuffer::Bytes(vec![0; 4])).validate_against(
             ValueType::BytesRef,
-            &[],
-            &[],
-            &[],
+            SchemaSet::EMPTY,
             0,
             &mut nodes,
             &mut total
@@ -178,9 +184,7 @@ fn validate_against_enforces_depth_and_node_limits() {
     assert_eq!(
         TypedValue::Int(1).validate_against(
             ValueType::Int,
-            &[],
-            &[],
-            &[],
+            SchemaSet::EMPTY,
             MAX_LIST_DEPTH + 1,
             &mut nodes,
             &mut total
@@ -192,9 +196,7 @@ fn validate_against_enforces_depth_and_node_limits() {
     assert_eq!(
         TypedValue::Int(1).validate_against(
             ValueType::Int,
-            &[],
-            &[],
-            &[],
+            SchemaSet::EMPTY,
             0,
             &mut nodes,
             &mut total,
@@ -342,9 +344,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert_eq!(
         TypedValue::IntList(vec![1, 2]).validate_against(
             ValueType::ListRef,
-            &[],
-            &[],
-            &[],
+            SchemaSet::EMPTY,
             0,
             &mut nodes,
             &mut total
@@ -356,9 +356,7 @@ fn validate_against_handles_list_and_typed_list_arms() {
     assert_eq!(
         TypedValue::IntList(vec![1, 2]).validate_against(
             ValueType::TypedListRef(0),
-            &[],
-            &int_schema,
-            &[],
+            SchemaSet::new(&[], &int_schema, &[]),
             0,
             &mut nodes,
             &mut total

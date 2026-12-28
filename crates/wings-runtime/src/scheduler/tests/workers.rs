@@ -54,9 +54,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
     }
 
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,
@@ -92,7 +90,7 @@ fn scheduler_hostcall_metrics_and_graceful_drain_end_to_end() {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),

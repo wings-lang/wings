@@ -58,9 +58,7 @@ pub(super) fn module() -> ScalarModule {
     let done_p = [("id", RequestId), ("status", Int), ("value", Int)];
     let store_p = [("record", Int), ("list", ListRef)];
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,
@@ -88,7 +86,7 @@ pub(super) fn module() -> ScalarModule {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),

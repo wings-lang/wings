@@ -64,9 +64,7 @@ fn unit_function() -> Function {
 fn program_named(name: &str) -> Program {
     Program {
         source_files: Vec::new(),
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         external_actors: Vec::new(),
         name: name.into(),
         state: ValueType::Int,

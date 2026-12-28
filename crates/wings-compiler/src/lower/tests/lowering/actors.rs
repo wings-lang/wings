@@ -13,7 +13,7 @@ fn single_state_actor_passes_state_directly_without_record_wrapping() {
         "#,
     );
     assert_eq!(program.state, ValueType::Int);
-    assert!(program.records.is_empty());
+    assert!(program.schemas.records.is_empty());
     let function = &handler(&program, "get").function;
     assert!(matches!(op_at(function, 0), Operation::State));
     assert_eq!(function.instructions[0].ty, ValueType::Int);
@@ -35,11 +35,11 @@ fn multi_state_actor_collects_fields_into_state_record() {
         }
         "#,
     );
-    assert_eq!(program.records.len(), 2);
-    assert_eq!(program.records[0].name, "Inner");
-    assert_eq!(program.records[1].name, "$State");
+    assert_eq!(program.schemas.records.len(), 2);
+    assert_eq!(program.schemas.records[0].name, "Inner");
+    assert_eq!(program.schemas.records[1].name, "$State");
     assert_eq!(
-        program.records[1].fields,
+        program.schemas.records[1].fields,
         vec![
             ("count".to_string(), ValueType::Int),
             ("label".to_string(), ValueType::StringRef),

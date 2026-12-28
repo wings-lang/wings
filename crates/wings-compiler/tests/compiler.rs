@@ -219,7 +219,7 @@ fn sixteen_field_state_struct_and_tuple_build_cleanly() {
     build(&analysis, &directory.artifact()).unwrap();
     let manifest = fs::read_to_string(directory.artifact().join("manifest.json")).unwrap();
     let json: serde_json::Value = serde_json::from_str(&manifest).unwrap();
-    let records = json["records"].as_array().unwrap();
+    let records = json["schemas"]["records"].as_array().unwrap();
     assert!(records.iter().any(
         |record| record["name"] == "$State" && record["fields"].as_array().unwrap().len() == 16
     ));

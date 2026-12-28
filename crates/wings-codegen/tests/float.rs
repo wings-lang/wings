@@ -63,9 +63,7 @@ fn unit_function() -> Function {
 fn float_program() -> Program {
     Program {
         source_files: Vec::new(),
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         native: vec![],

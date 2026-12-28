@@ -16,7 +16,7 @@ impl Lowerer<'_> {
             return Err("message struct expansion exceeds 64 total nodes".into());
         }
         if let ValueType::RecordRef(schema) = ty {
-            let fields = self.records[usize::from(schema)].fields.clone();
+            let fields = self.schemas.records[usize::from(schema)].fields.clone();
             let mut arguments = Vec::new();
             for (field, ty) in fields {
                 arguments.push(self.message_parameter(ty, &field, expanded, parameters, nodes)?);
@@ -59,7 +59,7 @@ impl Lowerer<'_> {
             return Err("message struct expansion exceeds 64 total nodes".into());
         }
         if let ValueType::RecordRef(schema) = self.instructions[value].ty {
-            let fields = self.records[usize::from(schema)].fields.clone();
+            let fields = self.schemas.records[usize::from(schema)].fields.clone();
             for (field, (_, ty)) in fields.into_iter().enumerate() {
                 let field_reg = self.push(ty, Operation::RecordField { value, field })?;
                 self.message_argument(field_reg, flattened, nodes)?;
@@ -103,20 +103,10 @@ impl Lowerer<'_> {
         else {
             return Err("unresolved map type".into());
         };
-        let k_vty = schema::sema_type_to_value_type_mut(
-            &k_ty,
-            &mut self.records,
-            &mut self.list_schemas,
-            &mut self.map_schemas,
-            &mut self.opt_schemas,
-        )?;
-        let v_vty = schema::sema_type_to_value_type_mut(
-            &v_ty,
-            &mut self.records,
-            &mut self.list_schemas,
-            &mut self.map_schemas,
-            &mut self.opt_schemas,
-        )?;
+        let k_vty =
+            schema::sema_type_to_value_type_mut(&k_ty, &mut self.schemas, &mut self.opt_schemas)?;
+        let v_vty =
+            schema::sema_type_to_value_type_mut(&v_ty, &mut self.schemas, &mut self.opt_schemas)?;
         Ok((k_vty, v_vty))
     }
 
@@ -134,27 +124,24 @@ impl Lowerer<'_> {
         if entries.is_empty() {
             let (map_ty, flags) = if let Ok((k, v)) = self.resolve_map_span(span) {
                 (
-                    schema::ensure_map_schema(k, v, &mut self.map_schemas)?,
+                    schema::ensure_map_schema(k, v, &mut self.schemas)?,
                     Self::map_flags(k, v),
                 )
             } else if let Some(expected_ty) = self.expected_map_type {
                 let ValueType::MapRef(idx) = expected_ty else {
                     return Err("expected map type".into());
                 };
-                let schema = self.map_schemas[usize::from(idx)];
+                let schema = self.schemas.maps[usize::from(idx)];
                 (expected_ty, Self::map_flags(schema.key, schema.value))
             } else {
-                let ty = schema::ensure_map_schema(
-                    ValueType::Int,
-                    ValueType::Int,
-                    &mut self.map_schemas,
-                )?;
+                let ty =
+                    schema::ensure_map_schema(ValueType::Int, ValueType::Int, &mut self.schemas)?;
                 (ty, 0)
             };
             return self.push(map_ty, Operation::MapEmpty(flags));
         }
         let (key_vty, val_vty) = self.resolve_map_span(span)?;
-        let map_ty = schema::ensure_map_schema(key_vty, val_vty, &mut self.map_schemas)?;
+        let map_ty = schema::ensure_map_schema(key_vty, val_vty, &mut self.schemas)?;
         let flags = Self::map_flags(key_vty, val_vty);
         let mut acc = self.push(map_ty, Operation::MapEmpty(flags))?;
         for (k_expr, v_expr) in entries {
@@ -316,7 +303,7 @@ impl Lowerer<'_> {
             let ValueType::RecordRef(schema) = self.instructions[cur].ty else {
                 return Err("expected struct value in map assignment target".into());
             };
-            let (idx, (_, field_ty)) = self.records[usize::from(schema)]
+            let (idx, (_, field_ty)) = self.schemas.records[usize::from(schema)]
                 .fields
                 .iter()
                 .enumerate()

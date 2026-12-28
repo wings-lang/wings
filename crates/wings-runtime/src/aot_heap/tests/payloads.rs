@@ -160,9 +160,19 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
     s_frame.count = 5;
     s_frame.slots = s_roots.as_ptr();
     s_ctx.roots = &s_frame;
+    let type_schemas = std::sync::Arc::new(wings_abi::TypeSchemas {
+        records: schemas.to_vec(),
+        lists: Vec::new(),
+        maps: Vec::new(),
+    });
     // SAFETY: `s_ctx` is bound to `sender` with `rec_handle` rooted in `s_frame`.
     let rec_reply = unsafe {
-        export_record_reply(&mut s_ctx, rec_handle as i64, 0, Arc::from(schemas.clone()))
+        export_record_reply(
+            &mut s_ctx,
+            rec_handle as i64,
+            0,
+            std::sync::Arc::clone(&type_schemas),
+        )
     }
     .unwrap();
     assert_eq!(rec_reply.shared_mask(), 0b1101);
@@ -178,7 +188,8 @@ fn multi_buffer_messages_and_record_replies_share_arcs_zero_copy_and_preserve_ch
     );
 
     let mut completion =
-        crate::RecordReply::completion(Some(&rec_reply), 0, &schemas, 77, 0).unwrap();
+        crate::RecordReply::completion(Some(&rec_reply), 0, (*type_schemas).as_ref(), 77, 0)
+            .unwrap();
     receiver.clear_incoming();
     let mut r_ctx = context(&mut receiver, &flag);
     r_ctx.slow_path = Some(resume_one_step);

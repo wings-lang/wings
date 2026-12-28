@@ -26,54 +26,42 @@ pub(crate) struct SharedAotLayouts {
 }
 
 impl SharedAotLayouts {
-    #[cfg(test)]
-    pub(crate) fn build(
-        records: &[wings_abi::RecordSchema],
-        list_schemas: &[wings_abi::ValueType],
-    ) -> Result<Arc<Self>, String> {
-        Self::build_with_maps(records, list_schemas, &[])
-    }
-
-    pub(crate) fn build_with_maps(
-        records: &[wings_abi::RecordSchema],
-        list_schemas: &[wings_abi::ValueType],
-        map_schemas: &[wings_abi::MapSchema],
-    ) -> Result<Arc<Self>, String> {
-        if records.len() > wings_abi::MAX_RECORD_SCHEMAS {
+    pub(crate) fn build(schemas: wings_abi::SchemaSet<'_>) -> Result<Arc<Self>, String> {
+        if schemas.records.len() > wings_abi::MAX_RECORD_SCHEMAS {
             return Err(format!(
                 "record schema count exceeds {}",
                 wings_abi::MAX_RECORD_SCHEMAS
             ));
         }
-        let mut schemas = Vec::new();
-        schemas
-            .try_reserve_exact(3 + records.len())
+        let mut heap_schemas = Vec::new();
+        heap_schemas
+            .try_reserve_exact(3 + schemas.records.len())
             .map_err(|_| "shared schema table allocation failed")?;
         let mut empty_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         empty_fields[0] = FieldType::Unit;
-        schemas.push(crate::heap::Schema {
+        heap_schemas.push(crate::heap::Schema {
             fields: empty_fields,
             count: 1,
         });
         let mut cons_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         cons_fields[0] = FieldType::Int;
         cons_fields[1] = FieldType::Ref;
-        schemas.push(crate::heap::Schema {
+        heap_schemas.push(crate::heap::Schema {
             fields: cons_fields,
             count: 2,
         });
         let mut cons_ref_fields = [FieldType::Unit; MAX_RECORD_FIELDS];
         cons_ref_fields[0] = FieldType::Ref;
         cons_ref_fields[1] = FieldType::Ref;
-        schemas.push(crate::heap::Schema {
+        heap_schemas.push(crate::heap::Schema {
             fields: cons_ref_fields,
             count: 2,
         });
         let mut named = Vec::new();
         named
-            .try_reserve_exact(records.len())
+            .try_reserve_exact(schemas.records.len())
             .map_err(|_| "named record layout allocation failed")?;
-        for record in records {
+        for record in schemas.records {
             let mut types = [wings_abi::ValueType::Unit; MAX_RECORD_FIELDS];
             let mut fields = [FieldType::Unit; MAX_RECORD_FIELDS];
             let allow_request_id = record.name == "$State" || record.name.starts_with("$Submit$");
@@ -100,8 +88,8 @@ impl SharedAotLayouts {
                     }
                 };
             }
-            let layout_index = schemas.len() as u16;
-            schemas.push(crate::heap::Schema {
+            let layout_index = heap_schemas.len() as u16;
+            heap_schemas.push(crate::heap::Schema {
                 fields,
                 count: record.fields.len(),
             });
@@ -112,10 +100,10 @@ impl SharedAotLayouts {
             });
         }
         Ok(Arc::new(Self {
-            schemas: schemas.into_boxed_slice(),
+            schemas: heap_schemas.into_boxed_slice(),
             named: Arc::from(named),
-            list_schemas: Arc::from(list_schemas),
-            map_schemas: Arc::from(map_schemas),
+            list_schemas: Arc::from(schemas.lists),
+            map_schemas: Arc::from(schemas.maps),
             init_template: std::sync::OnceLock::new(),
         }))
     }
@@ -439,7 +427,7 @@ impl AotHeap {
         capacity: usize,
         records: &[wings_abi::RecordSchema],
     ) -> Result<Box<Self>, String> {
-        let shared = SharedAotLayouts::build(records, &[])?;
+        let shared = SharedAotLayouts::build(wings_abi::SchemaSet::records_only(records))?;
         Self::new_with_shared_layouts(account, capacity, &shared)
     }
 

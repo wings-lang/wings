@@ -232,7 +232,7 @@ pub(super) fn new_coroutine(
                             &mut context,
                             output.reply,
                             schema,
-                            module.shared_record_schemas(),
+                            module.shared_type_schemas(),
                         )
                     }
                 });

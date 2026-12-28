@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use wings_abi::{MAX_LIST_DEPTH, RecordSchema, ValueType};
+use wings_abi::{MAX_LIST_DEPTH, SchemaSet, ValueType};
 
 use super::MAX_MESSAGE_BYTES;
 use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
@@ -117,13 +117,10 @@ impl TypedValue {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn validate_against(
         &self,
         ty: ValueType,
-        records: &[RecordSchema],
-        list_schemas: &[ValueType],
-        map_schemas: &[wings_abi::MapSchema],
+        schemas: SchemaSet<'_>,
         depth: usize,
         nodes: &mut usize,
         total_bytes: &mut usize,
@@ -181,20 +178,12 @@ impl TypedValue {
             }
             (ValueType::ListRef, Self::List(items)) => {
                 for item in items {
-                    item.validate_against(
-                        ValueType::Int,
-                        records,
-                        list_schemas,
-                        map_schemas,
-                        depth + 1,
-                        nodes,
-                        total_bytes,
-                    )?;
+                    item.validate_against(ValueType::Int, schemas, depth + 1, nodes, total_bytes)?;
                 }
                 Ok(())
             }
             (ValueType::TypedListRef(idx), Self::IntList(vals)) => {
-                let Some(&elem_ty) = list_schemas.get(usize::from(idx)) else {
+                let Some(&elem_ty) = schemas.lists.get(usize::from(idx)) else {
                     return Err("invalid typed list schema");
                 };
                 if elem_ty.is_reference() {
@@ -222,7 +211,7 @@ impl TypedValue {
                 Ok(())
             }
             (ValueType::TypedListRef(idx), Self::SharedIntList(slice)) => {
-                let Some(&elem_ty) = list_schemas.get(usize::from(idx)) else {
+                let Some(&elem_ty) = schemas.lists.get(usize::from(idx)) else {
                     return Err("invalid typed list schema");
                 };
                 let total_elems = slice.data.len() / 8;
@@ -265,65 +254,33 @@ impl TypedValue {
                 Ok(())
             }
             (ValueType::TypedListRef(idx), Self::List(items)) => {
-                let Some(&elem_ty) = list_schemas.get(usize::from(idx)) else {
+                let Some(&elem_ty) = schemas.lists.get(usize::from(idx)) else {
                     return Err("invalid typed list schema");
                 };
                 for item in items {
-                    item.validate_against(
-                        elem_ty,
-                        records,
-                        list_schemas,
-                        map_schemas,
-                        depth + 1,
-                        nodes,
-                        total_bytes,
-                    )?;
+                    item.validate_against(elem_ty, schemas, depth + 1, nodes, total_bytes)?;
                 }
                 Ok(())
             }
             (ValueType::RecordRef(schema), Self::Record(fields)) => {
-                let Some(record) = records.get(usize::from(schema)) else {
+                let Some(record) = schemas.records.get(usize::from(schema)) else {
                     return Err("invalid record schema in typed list");
                 };
                 if fields.len() != record.fields.len() {
                     return Err("record field count mismatch in typed list");
                 }
                 for (val, (_, field_ty)) in fields.iter().zip(&record.fields) {
-                    val.validate_against(
-                        *field_ty,
-                        records,
-                        list_schemas,
-                        map_schemas,
-                        depth + 1,
-                        nodes,
-                        total_bytes,
-                    )?;
+                    val.validate_against(*field_ty, schemas, depth + 1, nodes, total_bytes)?;
                 }
                 Ok(())
             }
             (ValueType::MapRef(idx), Self::Map(entries)) => {
-                let Some(&map_schema) = map_schemas.get(usize::from(idx)) else {
+                let Some(&map_schema) = schemas.maps.get(usize::from(idx)) else {
                     return Err("invalid map schema in typed payload");
                 };
                 for (k, v) in entries {
-                    k.validate_against(
-                        map_schema.key,
-                        records,
-                        list_schemas,
-                        map_schemas,
-                        depth + 1,
-                        nodes,
-                        total_bytes,
-                    )?;
-                    v.validate_against(
-                        map_schema.value,
-                        records,
-                        list_schemas,
-                        map_schemas,
-                        depth + 1,
-                        nodes,
-                        total_bytes,
-                    )?;
+                    k.validate_against(map_schema.key, schemas, depth + 1, nodes, total_bytes)?;
+                    v.validate_against(map_schema.value, schemas, depth + 1, nodes, total_bytes)?;
                 }
                 Ok(())
             }

@@ -131,9 +131,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
         completion: None,
     };
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: wings_artifact::FORMAT_VERSION,
@@ -175,7 +173,7 @@ fn suspended_task_cancel_or_actor_exit_releases_own_tickets_while_receiver_keeps
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),

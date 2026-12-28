@@ -127,7 +127,7 @@ fn multi_state_and_loops_and_deep_assign_validate_cleanly() {
     ))
     .unwrap();
     program.validate().unwrap();
-    assert_eq!(program.records.len(), 3); // Inner, Outer, $State
+    assert_eq!(program.schemas.records.len(), 3); // Inner, Outer, $State
     // read_only handler does not allocate a new $State record!
     assert!(
         !program.handlers[1]
@@ -231,6 +231,7 @@ fn capturing_closures_lower_as_records_with_payload_slots() {
     ))
     .unwrap();
     let schema = program
+        .schemas
         .records
         .iter()
         .find(|record| record.name == "$Closure$fn(int)->int")

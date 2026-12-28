@@ -143,7 +143,7 @@ fn direct_entry_present_for_dynamic_numeric_stdlib_handlers() {
 fn direct_entry_absent_for_record_replying_handler() {
     let directory = Directory::new();
     let mut program = program();
-    program.records = vec![pair_record()];
+    program.schemas.records = vec![pair_record()];
     program.handlers.push(handler(
         "Make",
         vec![("delta", ValueType::Int)],

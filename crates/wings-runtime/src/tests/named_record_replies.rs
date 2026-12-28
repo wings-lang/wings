@@ -143,7 +143,14 @@ fn named_reply_completion_matches_names_and_rebuilds_all_failed_leaf_defaults() 
     let [runtime, tenant, account] = accounts();
     let reply = copied(&account);
     let mut records = schemas();
-    let success = RecordReply::completion(Some(&reply), 1, &records, 17, 0).unwrap();
+    let success = RecordReply::completion(
+        Some(&reply),
+        1,
+        wings_abi::SchemaSet::records_only(&records),
+        17,
+        0,
+    )
+    .unwrap();
     assert_eq!(&success.arguments[..2], &[17, 0]);
     assert_eq!(success.count, 9);
     assert_eq!(success.arguments[5], 42);
@@ -154,9 +161,25 @@ fn named_reply_completion_matches_names_and_rebuilds_all_failed_leaf_defaults() 
             .valid(&success.arguments[..success.count], 3 << 7)
     );
     records[1].name = "Other".into();
-    assert!(RecordReply::completion(Some(&reply), 1, &records, 17, 0).is_err());
+    assert!(
+        RecordReply::completion(
+            Some(&reply),
+            1,
+            wings_abi::SchemaSet::records_only(&records),
+            17,
+            0,
+        )
+        .is_err()
+    );
     for status in 1..=3 {
-        let failure = RecordReply::completion(None, 1, &records, 17, status).unwrap();
+        let failure = RecordReply::completion(
+            None,
+            1,
+            wings_abi::SchemaSet::records_only(&records),
+            17,
+            status,
+        )
+        .unwrap();
         assert_eq!(&failure.arguments[..2], &[17, status]);
         assert!(failure.arguments[2..].iter().all(|value| *value == 0));
         assert_eq!(failure.lists.mask, 1 << 6);
@@ -205,7 +228,7 @@ fn named_reply_rejects_invalid_handles_and_other_layouts_before_state_commit() {
                 .unwrap();
             let mut module = module();
             let data = Arc::get_mut(&mut module.inner).unwrap();
-            data.manifest.records = vec![wings_abi::RecordSchema {
+            data.manifest.schemas.records = vec![wings_abi::RecordSchema {
                 name: "Empty".into(),
                 fields: vec![],
             }];

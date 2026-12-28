@@ -19,8 +19,8 @@ pub use symbols::{
     bundle_initializer_symbol, direct_handler_symbol, handler_symbol, library_name,
 };
 
-pub const FORMAT_VERSION: u32 = 9;
-pub const BUNDLE_FORMAT_VERSION: u32 = 10;
+pub const FORMAT_VERSION: u32 = 10;
+pub const BUNDLE_FORMAT_VERSION: u32 = 11;
 pub const MAX_BUNDLE_ACTORS: usize = 32;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 pub const MAX_BUNDLE_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -268,12 +268,8 @@ pub struct Manifest {
     pub handlers: Vec<Handler>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<FunctionInfo>,
-    #[serde(default)]
-    pub records: Vec<wings_abi::RecordSchema>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub list_schemas: Vec<ValueType>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub map_schemas: Vec<wings_abi::MapSchema>,
+    #[serde(default, skip_serializing_if = "wings_abi::TypeSchemas::is_empty")]
+    pub schemas: wings_abi::TypeSchemas,
     /// Whether any state, handler signature or instruction of this actor
     /// touches the managed heap. Language `spawn` gives a child a heap only
     /// when its own actor type needs one, instead of copying the parent's.
@@ -289,6 +285,10 @@ fn manifest_uses_heap_default() -> bool {
 }
 
 impl Manifest {
+    pub fn schema_set(&self) -> wings_abi::SchemaSet<'_> {
+        self.schemas.as_ref()
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let mut capabilities = HashSet::new();
         for requirement in &self.capabilities {
@@ -303,21 +303,17 @@ impl Manifest {
                 return Err("invalid or duplicate actor capability".into());
             }
         }
-        wings_abi::validate_schemas(&self.records, &self.list_schemas, &self.map_schemas)?;
+        let schemas = self.schemas.as_ref();
+        wings_abi::validate_schemas(schemas)?;
         let bad_type = |ty: ValueType| {
-            matches!(ty, ValueType::TypedListRef(idx) if usize::from(idx) >= self.list_schemas.len())
-                || matches!(ty, ValueType::MapRef(idx) if usize::from(idx) >= self.map_schemas.len())
+            matches!(ty, ValueType::TypedListRef(idx) if usize::from(idx) >= schemas.lists.len())
+                || matches!(ty, ValueType::MapRef(idx) if usize::from(idx) >= schemas.maps.len())
         };
-        if matches!(self.state, ValueType::RecordRef(index) if usize::from(index) >= self.records.len())
+        if matches!(self.state, ValueType::RecordRef(index) if usize::from(index) >= schemas.records.len())
             || bad_type(self.state)
             || self.init_parameters.iter().any(|(_, ty)| {
                 matches!(ty, ValueType::RecordRef(_))
-                    || wings_abi::contains_request_id(
-                        *ty,
-                        &self.records,
-                        &self.list_schemas,
-                        &self.map_schemas,
-                    )
+                    || wings_abi::contains_request_id(*ty, schemas)
                     || bad_type(*ty)
             })
             || self.handlers.iter().any(|handler| {
@@ -325,9 +321,9 @@ impl Manifest {
                     .parameters
                     .iter()
                     .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)) || bad_type(*ty))
-                    || matches!(handler.reply, Some(ValueType::RecordRef(index)) if usize::from(index) >= self.records.len())
+                    || matches!(handler.reply, Some(ValueType::RecordRef(index)) if usize::from(index) >= schemas.records.len())
                     || handler.reply.is_some_and(bad_type)
-                    || matches!(handler.completion, Some(ValueType::RecordRef(index)) if usize::from(index) >= self.records.len())
+                    || matches!(handler.completion, Some(ValueType::RecordRef(index)) if usize::from(index) >= schemas.records.len())
                     || handler.completion.is_some_and(bad_type)
             })
         {
@@ -359,7 +355,7 @@ impl Manifest {
             let mut nodes = 0;
             for &ty in source {
                 if let ValueType::RecordRef(schema) = ty {
-                    let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
+                    let expansion = wings_abi::expand_record_schema(schemas.records, schema)?;
                     nodes += expansion.nodes;
                     if !expansion.fields[..expansion.count]
                         .iter()
@@ -399,21 +395,13 @@ impl Manifest {
             return Err("invalid process name or handler count".into());
         }
         if self.handlers.iter().any(|handler| {
-            handler.reply.is_some_and(|ty| {
-                wings_abi::contains_request_id(
-                    ty,
-                    &self.records,
-                    &self.list_schemas,
-                    &self.map_schemas,
-                )
-            }) || handler.parameters.iter().enumerate().any(|(idx, (_, ty))| {
-                wings_abi::contains_request_id(
-                    *ty,
-                    &self.records,
-                    &self.list_schemas,
-                    &self.map_schemas,
-                ) && !(handler.kind == HandlerKind::Reply && idx == 0)
-            })
+            handler
+                .reply
+                .is_some_and(|ty| wings_abi::contains_request_id(ty, schemas))
+                || handler.parameters.iter().enumerate().any(|(idx, (_, ty))| {
+                    wings_abi::contains_request_id(*ty, schemas)
+                        && !(handler.kind == HandlerKind::Reply && idx == 0)
+                })
         }) {
             return Err(
                 "RequestId is only allowed as the first parameter of Reply handlers".into(),
@@ -484,7 +472,7 @@ impl Manifest {
                         {
                             return Err("invalid named record completion signature".into());
                         }
-                        let expansion = wings_abi::expand_record_schema(&self.records, schema)?;
+                        let expansion = wings_abi::expand_record_schema(schemas.records, schema)?;
                         if handler.parameters.len() != expansion.count + 2 + ctx_len
                             || handler.parameters[2..2 + expansion.count]
                                 .iter()
@@ -526,9 +514,9 @@ impl Manifest {
                 }
             }
             if let Some(ValueType::RecordRef(schema)) = handler.reply {
-                wings_abi::expand_record_schema(&self.records, schema)?;
+                wings_abi::expand_record_schema(schemas.records, schema)?;
             }
-            handler.validate_source_parameters(&self.records)?;
+            handler.validate_source_parameters(schemas.records)?;
         }
         if let Some(spec) = &self.supervisor {
             supervisor::validate_manifest_supervisor(spec, &self.handlers)?;
@@ -676,9 +664,7 @@ mod tests {
             init_parameters: vec![],
             init_source_parameters: None,
             handlers: vec![],
-            records: vec![],
-            list_schemas: vec![],
-            map_schemas: vec![],
+            schemas: wings_abi::TypeSchemas::default(),
             uses_heap: true,
             capabilities: vec![],
             supervisor: None,

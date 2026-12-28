@@ -408,11 +408,15 @@ pub struct ExternalHandler {
 #[derive(Clone, Debug)]
 pub struct ExternalActor {
     pub name: String,
-    pub records: Vec<wings_abi::RecordSchema>,
-    pub list_schemas: Vec<ValueType>,
-    pub map_schemas: Vec<wings_abi::MapSchema>,
+    pub schemas: wings_abi::TypeSchemas,
     pub init_parameters: Vec<(String, ValueType)>,
     pub handlers: Vec<ExternalHandler>,
+}
+
+impl ExternalActor {
+    pub fn schema_set(&self) -> wings_abi::SchemaSet<'_> {
+        self.schemas.as_ref()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -422,9 +426,7 @@ pub struct Program {
     pub native: Vec<wings_analysis::native::Library>,
     pub capabilities: Vec<(String, bool)>,
     pub name: String,
-    pub records: Vec<wings_abi::RecordSchema>,
-    pub list_schemas: Vec<ValueType>,
-    pub map_schemas: Vec<wings_abi::MapSchema>,
+    pub schemas: wings_abi::TypeSchemas,
     pub external_actors: Vec<ExternalActor>,
     pub state: ValueType,
     pub init_parameters: Vec<(String, ValueType)>,

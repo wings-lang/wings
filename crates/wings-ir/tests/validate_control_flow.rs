@@ -26,12 +26,13 @@ fn read_int(value: usize) -> Operation {
 fn valid_program() -> Program {
     Program {
         source_files: Vec::new(),
-        records: vec![wings_abi::RecordSchema {
-            name: "Boxed".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        }],
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            records: vec![wings_abi::RecordSchema {
+                name: "Boxed".into(),
+                fields: vec![("value".into(), ValueType::Int)],
+            }],
+            ..Default::default()
+        },
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,
@@ -332,9 +333,7 @@ fn external_program() -> Program {
     let mut program = valid_program();
     program.external_actors = vec![ExternalActor {
         name: "Store".into(),
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: vec![],
         handlers: vec![
             ExternalHandler {
@@ -519,9 +518,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     let mut program = valid_program();
     let external = ExternalActor {
         name: "Empty".into(),
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: vec![],
         handlers: vec![],
     };
@@ -539,9 +536,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     };
     program.external_actors = vec![ExternalActor {
         name: "Wide".into(),
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: vec![],
         handlers: vec![handler.clone(); MAX_HANDLERS],
     }];
@@ -552,9 +547,7 @@ fn external_actor_count_handler_count_and_parameter_count_are_bounded() {
     let mut program = valid_program();
     program.external_actors = vec![ExternalActor {
         name: "Deep".into(),
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: vec![],
         handlers: vec![ExternalHandler {
             name: "Wide".into(),
@@ -859,12 +852,13 @@ fn external_record_program() -> Program {
     let mut program = valid_program();
     program.external_actors = vec![ExternalActor {
         name: "Store".into(),
-        records: vec![wings_abi::RecordSchema {
-            name: "Boxed".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        }],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            records: vec![wings_abi::RecordSchema {
+                name: "Boxed".into(),
+                fields: vec![("value".into(), ValueType::Int)],
+            }],
+            ..Default::default()
+        },
         init_parameters: vec![],
         handlers: vec![
             ExternalHandler {
@@ -940,24 +934,28 @@ fn external_record_program() -> Program {
 
 #[test]
 fn external_requests_match_record_replies_by_structural_schema_equivalence() {
-    // Both actors name their single-field record schema "Boxed" with an
-    // integer "value" field, so the record reply is a compatible completion.
     let program = external_record_program();
     program.validate().unwrap();
+    let mut shifted = program.clone();
+    let unrelated = wings_abi::RecordSchema {
+        name: "Unrelated".into(),
+        fields: vec![("flag".into(), ValueType::Bool)],
+    };
+    shifted.external_actors[0]
+        .schemas
+        .records
+        .insert(0, unrelated);
+    shifted.external_actors[0].handlers[1].reply = Some(ValueType::RecordRef(1));
+    shifted.validate().unwrap();
 
-    // Renaming the external record breaks structural equivalence even though
-    // the field shape is unchanged.
     let mut invalid = program.clone();
-    invalid.external_actors[0].records[0].name = "Crate".into();
+    invalid.external_actors[0].schemas.records[0].name = "Crate".into();
     rejects(&invalid, "matching completion event");
-    // Renaming a field breaks structural equivalence too.
     let mut invalid = program.clone();
-    invalid.external_actors[0].records[0].fields[0].0 = "payload".into();
+    invalid.external_actors[0].schemas.records[0].fields[0].0 = "payload".into();
     rejects(&invalid, "matching completion event");
-    // A record whose fields cannot expand into the completion arity is not a
-    // supported external request reply either.
     let mut invalid = program.clone();
-    invalid.external_actors[0].records[0].fields.clear();
+    invalid.external_actors[0].schemas.records[0].fields.clear();
     rejects(&invalid, "matching completion event");
 }
 

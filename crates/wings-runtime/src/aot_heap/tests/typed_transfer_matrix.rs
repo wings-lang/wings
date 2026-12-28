@@ -4,7 +4,7 @@ use super::*;
 use crate::message_values::{TypedBuffer, TypedValue};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
-use wings_abi::{MAX_LIST_DEPTH, RecordSchema, ValueType};
+use wings_abi::{MAX_LIST_DEPTH, RecordSchema, SchemaSet, ValueType};
 
 fn shared_fixture_with(
     records: &[RecordSchema],
@@ -18,7 +18,9 @@ fn shared_fixture_with(
     let runtime = ResourceAccount::runtime(limits);
     let tenant = runtime.tenant(limits).unwrap();
     let account = tenant.process(limits).unwrap();
-    let shared = crate::aot_heap::SharedAotLayouts::build(records, list_schemas).unwrap();
+    let shared =
+        crate::aot_heap::SharedAotLayouts::build(SchemaSet::new(records, list_schemas, &[]))
+            .unwrap();
     (
         runtime,
         AotHeap::new_with_shared_layouts(&account, capacity, &shared).unwrap(),
@@ -492,8 +494,8 @@ fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
     let runtime = ResourceAccount::runtime(limits);
     let tenant = runtime.tenant(limits).unwrap();
     let account = tenant.process(limits).unwrap();
-    let shared =
-        crate::aot_heap::SharedAotLayouts::build_with_maps(&records, &[], &map_schemas).unwrap();
+    let schemas = SchemaSet::new(&records, &[], &map_schemas);
+    let shared = crate::aot_heap::SharedAotLayouts::build(schemas).unwrap();
     let mut heap = AotHeap::new_with_shared_layouts(&account, 64, &shared).unwrap();
     let flag = AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
@@ -515,15 +517,7 @@ fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
     let mut bytes = 0;
     assert!(
         input
-            .validate_against(
-                ValueType::MapRef(0),
-                &records,
-                &[],
-                &map_schemas,
-                0,
-                &mut nodes,
-                &mut bytes
-            )
+            .validate_against(ValueType::MapRef(0), schemas, 0, &mut nodes, &mut bytes)
             .is_ok()
     );
     // SAFETY: `context` is bound to `heap` with validated `input` matching `MapRef(0)`.

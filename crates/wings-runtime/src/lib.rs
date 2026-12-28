@@ -420,9 +420,7 @@ impl ScalarProcess {
             allow_pid,
             lists,
             bytes,
-            &self.module.manifest().records,
-            &self.module.manifest().list_schemas,
-            &self.module.manifest().map_schemas,
+            self.module.manifest().schema_set(),
         )
         .map_err(|_| String::from("handler argument count or scalar type mismatch"))?;
         Ok(handler.index)

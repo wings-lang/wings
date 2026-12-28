@@ -36,7 +36,7 @@ impl Lowerer<'_> {
             .service_plan
             .ok_or("missing service dispatch plan")?
             .tag_for(service_name, concrete_actor)?;
-        let schema = schema::ensure_service_pid_record(&mut self.records)?;
+        let schema = schema::ensure_service_pid_record(&mut self.schemas)?;
         let tag_reg = self.push(ValueType::Int, Operation::Constant(tag))?;
         self.push(
             ValueType::RecordRef(schema),

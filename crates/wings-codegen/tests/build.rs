@@ -75,9 +75,7 @@ fn string_equality_arguments_allocate_heap_callback_scratch_without_local_constr
 fn program() -> Program {
     Program {
         source_files: Vec::new(),
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         external_actors: Vec::new(),
         name: "Counter".into(),
         state: ValueType::Int,

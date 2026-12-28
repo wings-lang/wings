@@ -35,9 +35,7 @@ impl Program {
                     .external_actors
                     .get(*actor)
                     .ok_or("invalid external actor spawn index")?;
-                let ext_schemas =
-                    wings_abi::SchemaSet::new(&ext.records, &ext.list_schemas, &ext.map_schemas);
-                if !self.args_match(handler, arguments, &ext.init_parameters, ext_schemas) {
+                if !self.args_match(handler, arguments, &ext.init_parameters, ext.schema_set()) {
                     return Err("external spawn requires matching initializer parameters".into());
                 }
                 Ok(())
@@ -62,11 +60,9 @@ impl Program {
                     .handlers
                     .get(*target)
                     .ok_or("invalid external send handler")?;
-                let ext_schemas =
-                    wings_abi::SchemaSet::new(&ext.records, &ext.list_schemas, &ext.map_schemas);
                 if target.kind != HandlerKind::Message
                     || target.reply.is_some()
-                    || !self.args_match(handler, arguments, &target.parameters, ext_schemas)
+                    || !self.args_match(handler, arguments, &target.parameters, ext.schema_set())
                 {
                     return Err("external send requires matching one-way handler parameters".into());
                 }
@@ -109,15 +105,11 @@ impl Program {
                     .handlers
                     .get(*callback)
                     .ok_or("invalid request completion")?;
-                let ext_schemas =
-                    wings_abi::SchemaSet::new(&ext.records, &ext.list_schemas, &ext.map_schemas);
+                let ext_schemas = ext.schema_set();
                 let compatible_reply = match (callback.completion_reply(), target.reply) {
-                    (Some(cb_ty), Some(tgt_ty)) => wings_abi::equivalent_types_with_schemas(
-                        self.schema_set(),
-                        cb_ty,
-                        ext_schemas,
-                        tgt_ty,
-                    ),
+                    (Some(cb_ty), Some(tgt_ty)) => {
+                        wings_abi::equivalent_types(self.schema_set(), cb_ty, ext_schemas, tgt_ty)
+                    }
                     _ => false,
                 };
                 if target.kind != HandlerKind::Request
@@ -125,7 +117,7 @@ impl Program {
                     || !target.reply.is_some_and(ValueType::is_supported_reply)
                     || !compatible_reply
                     || matches!(target.reply, Some(ValueType::RecordRef(index))
-                        if wings_abi::expand_record_schema(&ext.records, index).is_err())
+                        if wings_abi::expand_record_schema(&ext.schemas.records, index).is_err())
                     || !self.args_match(handler, arguments, &target.parameters, ext_schemas)
                     || !context_matches(callback, context)
                 {
@@ -174,7 +166,7 @@ impl Program {
                     || !target.reply.is_some_and(ValueType::is_supported_reply)
                     || callback.completion_reply() != target.reply
                     || matches!(target.reply, Some(ValueType::RecordRef(index))
-                        if wings_abi::expand_record_schema(&self.records, index).is_err())
+                        if wings_abi::expand_record_schema(&self.schemas.records, index).is_err())
                     || !self.args_match(handler, arguments, &target.parameters, self.schema_set())
                     || !context_matches(callback, context)
                 {

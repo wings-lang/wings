@@ -486,9 +486,7 @@ pub(super) fn validate(
         true,
         lists,
         bytes,
-        &actor.module().manifest().records,
-        &actor.module().manifest().list_schemas,
-        &actor.module().manifest().map_schemas,
+        actor.module().manifest().schema_set(),
     )
     .map_err(crate::RuntimeError::InvalidArguments)
 }

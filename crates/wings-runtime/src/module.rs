@@ -36,7 +36,7 @@ pub(crate) struct ModuleData {
     pub direct_entries: Box<[Option<DirectScalarEntry>]>,
     pub direct_meta: Box<[DirectHandlerMeta]>,
     pub aot_layouts: std::sync::OnceLock<Arc<crate::aot_heap::SharedAotLayouts>>,
-    pub record_schemas: std::sync::OnceLock<Arc<[wings_abi::RecordSchema]>>,
+    pub type_schemas: std::sync::OnceLock<Arc<wings_abi::TypeSchemas>>,
     pub _image: Option<Arc<LoadedCodeImage>>,
     pub lease: Option<Arc<ModuleLease>>,
 }
@@ -293,7 +293,7 @@ impl ScalarModule {
                 direct_entries: direct_entries.into_boxed_slice(),
                 direct_meta: direct_meta.into_boxed_slice(),
                 aot_layouts: std::sync::OnceLock::new(),
-                record_schemas: std::sync::OnceLock::new(),
+                type_schemas: std::sync::OnceLock::new(),
                 _image: Some(image),
                 lease,
             }),
@@ -333,11 +333,11 @@ impl ScalarModule {
         &self.inner.manifest
     }
 
-    pub(crate) fn shared_record_schemas(&self) -> Arc<[wings_abi::RecordSchema]> {
+    pub(crate) fn shared_type_schemas(&self) -> Arc<wings_abi::TypeSchemas> {
         Arc::clone(
             self.inner
-                .record_schemas
-                .get_or_init(|| Arc::from(self.inner.manifest.records.clone())),
+                .type_schemas
+                .get_or_init(|| Arc::new(self.inner.manifest.schemas.clone())),
         )
     }
 
@@ -440,9 +440,7 @@ impl ScalarModule {
             true,
             lists,
             bytes,
-            &self.inner.manifest.records,
-            &self.inner.manifest.list_schemas,
-            &self.inner.manifest.map_schemas,
+            self.inner.manifest.schema_set(),
         )
         .map_err(String::from)?;
         Ok(self.inner.manifest.uses_heap
@@ -505,11 +503,7 @@ impl ScalarModule {
         if let Some(existing) = self.inner.aot_layouts.get() {
             return Ok(Arc::clone(existing));
         }
-        let built = crate::aot_heap::SharedAotLayouts::build_with_maps(
-            &self.inner.manifest.records,
-            &self.inner.manifest.list_schemas,
-            &self.inner.manifest.map_schemas,
-        )?;
+        let built = crate::aot_heap::SharedAotLayouts::build(self.inner.manifest.schema_set())?;
         let _ = self.inner.aot_layouts.set(Arc::clone(&built));
         Ok(Arc::clone(self.inner.aot_layouts.get().unwrap_or(&built)))
     }

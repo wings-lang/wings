@@ -156,7 +156,7 @@ impl Lowerer<'_> {
         let ValueType::RecordRef(schema) = self.instructions[base_reg].ty else {
             return Err("expected struct value in field assignment".into());
         };
-        let schema_fields = self.records[usize::from(schema)].fields.clone();
+        let schema_fields = self.schemas.records[usize::from(schema)].fields.clone();
         let (target_idx, (_, target_ty)) = schema_fields
             .iter()
             .enumerate()

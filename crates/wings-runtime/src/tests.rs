@@ -17,6 +17,7 @@ pub(crate) mod async_io;
 mod async_io_cancel;
 mod batch7_runtime;
 mod bytes_replies;
+mod cross_actor_schemas;
 mod direct_inline_effect;
 mod list_replies;
 mod map_transfers;
@@ -466,9 +467,7 @@ pub(crate) fn module() -> ScalarModule {
         ("Unit", p(ValueType::Unit), None, unit as ScalarEntry),
     ];
     let manifest = Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         init_parameters: Vec::new(),
         init_source_parameters: None,
         format: FORMAT_VERSION,
@@ -507,7 +506,7 @@ pub(crate) fn module() -> ScalarModule {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),

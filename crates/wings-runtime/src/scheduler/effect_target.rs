@@ -473,9 +473,7 @@ impl EffectSendTarget {
                             true,
                             &lists,
                             &bytes,
-                            &target.inner.module.manifest().records,
-                            &target.inner.module.manifest().list_schemas,
-                            &target.inner.module.manifest().map_schemas,
+                            target.inner.module.manifest().schema_set(),
                         )
                         .is_err()
                         || !Arc::ptr_eq(

@@ -137,9 +137,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
             context: vec![],
             completion: None,
         }],
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
@@ -155,7 +153,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),
@@ -180,9 +178,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
             context: vec![],
             completion: None,
         }],
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         uses_heap: false,
         capabilities: vec![],
         supervisor: None,
@@ -198,7 +194,7 @@ fn parameterized_spawn_initializes_child_state_and_rejects_failed_init_without_l
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),
@@ -252,7 +248,8 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
         fields: vec![("label".into(), ValueType::StringRef)],
     }];
     let list_schemas = vec![ValueType::StringRef, ValueType::RecordRef(0)];
-    let layouts = crate::aot_heap::SharedAotLayouts::build(&records, &list_schemas).unwrap();
+    let schemas = wings_abi::SchemaSet::new(&records, &list_schemas, &[]);
+    let layouts = crate::aot_heap::SharedAotLayouts::build(schemas).unwrap();
     let mut sender_heap =
         crate::aot_heap::AotHeap::new_with_shared_layouts(&account, 64, &layouts).unwrap();
     let flag = std::sync::atomic::AtomicU32::new(0);
@@ -314,9 +311,7 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
         true,
         &payload,
         &crate::message_values::BytePayload::default(),
-        &records,
-        &list_schemas,
-        &[],
+        schemas,
     )
     .unwrap();
 
@@ -330,9 +325,7 @@ fn typed_list_cross_actor_transfer_and_limits_validate_and_refund() {
             true,
             &payload,
             &crate::message_values::BytePayload::default(),
-            &records,
-            &list_schemas,
-            &[],
+            schemas,
         )
         .is_err()
     );

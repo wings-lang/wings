@@ -274,9 +274,9 @@ fn positional_struct_construction_lowers_to_record_new_in_argument_order() {
         unreachable!()
     };
     assert_eq!(arguments.len(), 2);
-    assert_eq!(program.records[usize::from(*schema)].name, "Pair");
+    assert_eq!(program.schemas.records[usize::from(*schema)].name, "Pair");
     assert_eq!(
-        program.records[usize::from(*schema)].fields,
+        program.schemas.records[usize::from(*schema)].fields,
         vec![
             ("first".to_string(), ValueType::Int),
             ("second".to_string(), ValueType::Int),
@@ -343,7 +343,10 @@ fn functional_update_copies_missing_fields_from_the_base_record() {
     else {
         unreachable!()
     };
-    assert_eq!(program.records[usize::from(*update_schema)].name, "Pair");
+    assert_eq!(
+        program.schemas.records[usize::from(*update_schema)].name,
+        "Pair"
+    );
     assert_eq!(arguments.len(), 2);
     // The second argument of the update is a field read from the base record.
     let Operation::RecordField { value, field } = op_at(function, arguments[1]) else {
@@ -416,7 +419,7 @@ fn deep_field_assignment_rebuilds_one_record_per_nesting_level() {
         .iter()
         .map(|index| match op_at(function, *index) {
             Operation::RecordNew { schema, .. } => {
-                program.records[usize::from(*schema)].name.clone()
+                program.schemas.records[usize::from(*schema)].name.clone()
             }
             _ => unreachable!(),
         })

@@ -32,13 +32,13 @@ impl Lowerer<'_> {
             ValueType::MapRef(_) => {
                 let (_, value) = self.resolve_map_span(span)?;
                 let optional =
-                    schema::ensure_opt_record(value, &mut self.records, &mut self.opt_schemas)?;
+                    schema::ensure_opt_record(value, &mut self.schemas, &mut self.opt_schemas)?;
                 self.lower_map_get(receiver, key, span, optional)
             }
             ValueType::JsonRef => {
                 let optional = schema::ensure_opt_record(
                     ValueType::JsonRef,
-                    &mut self.records,
+                    &mut self.schemas,
                     &mut self.opt_schemas,
                 )?;
                 let ValueType::RecordRef(schema) = optional else {
@@ -61,7 +61,7 @@ impl Lowerer<'_> {
             }
             ValueType::ListRef => self.list_at(receiver, key, ValueType::Int),
             ValueType::TypedListRef(schema) => {
-                self.list_at(receiver, key, self.list_schemas[usize::from(schema)])
+                self.list_at(receiver, key, self.schemas.lists[usize::from(schema)])
             }
             _ => Err("invalid subscript receiver".into()),
         }
@@ -76,7 +76,7 @@ impl Lowerer<'_> {
         let optional = if self.opt_inner_type(element).is_some() {
             element
         } else {
-            schema::ensure_opt_record(element, &mut self.records, &mut self.opt_schemas)?
+            schema::ensure_opt_record(element, &mut self.schemas, &mut self.opt_schemas)?
         };
         let position = self.fresh_temp("position");
         let item = self.fresh_temp("item");
@@ -354,7 +354,7 @@ impl Lowerer<'_> {
     ) -> Result<Register, String> {
         let list_reg = self.expression(list)?;
         let out_elem_vty = self.resolve_list_elem_span(span)?;
-        let out_list_ty = schema::ensure_list_schema(out_elem_vty, &mut self.list_schemas)?;
+        let out_list_ty = schema::ensure_list_schema(out_elem_vty, &mut self.schemas)?;
         let rev_key = self.fresh_temp("comp_rev");
         let empty_rev = self.push(out_list_ty, Operation::EmptyInts)?;
         self.bindings.insert(rev_key.clone(), empty_rev);

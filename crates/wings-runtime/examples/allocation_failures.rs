@@ -192,7 +192,7 @@ fn fixed_heap(accounts: [&ResourceAccount; 3]) {
 }
 
 fn aot_heap(module: &ScalarModule, accounts: [&ResourceAccount; 3], pool: &StackPool) {
-    assert_eq!(module.manifest().records.len(), 1);
+    assert_eq!(module.manifest().schemas.records.len(), 1);
     let before = accounts.map(ResourceAccount::used);
     let expect_failure = |index: usize, stack| {
         let live = LIVE.load(Ordering::SeqCst);

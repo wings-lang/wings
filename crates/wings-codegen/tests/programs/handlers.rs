@@ -322,7 +322,7 @@ fn builds_list_operations_handler() {
 fn builds_record_roundtrip_handler_and_preserves_schemas_in_manifest() {
     let directory = Directory::new();
     let mut program = program();
-    program.records = vec![pair_record()];
+    program.schemas.records = vec![pair_record()];
     program.handlers.push(handler(
         "Records",
         vec![("delta", ValueType::Int)],
@@ -348,16 +348,16 @@ fn builds_record_roundtrip_handler_and_preserves_schemas_in_manifest() {
     ));
     program.validate().unwrap();
     let manifest = build_and_read(&program, &directory);
-    assert_eq!(manifest.records.len(), 1);
-    assert_eq!(manifest.records[0].name, "Pair");
-    assert_eq!(manifest.records[0].fields.len(), 2);
+    assert_eq!(manifest.schemas.records.len(), 1);
+    assert_eq!(manifest.schemas.records[0].name, "Pair");
+    assert_eq!(manifest.schemas.records[0].fields.len(), 2);
 }
 
 #[test]
 fn builds_handler_replying_with_escaping_record() {
     let directory = Directory::new();
     let mut program = program();
-    program.records = vec![pair_record()];
+    program.schemas.records = vec![pair_record()];
     program.handlers.push(handler(
         "MakePair",
         vec![("delta", ValueType::Int)],

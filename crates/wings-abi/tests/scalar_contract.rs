@@ -10,7 +10,7 @@ use wings_abi::{
 
 #[test]
 fn named_record_schema_limits_and_nominal_indices_are_explicit() {
-    use wings_abi::{RecordSchema, validate_records};
+    use wings_abi::{RecordSchema, SchemaSet, validate_schemas};
     let mut schemas = vec![
         RecordSchema {
             name: "A".into(),
@@ -24,7 +24,7 @@ fn named_record_schema_limits_and_nominal_indices_are_explicit() {
             ],
         },
     ];
-    validate_records(&schemas).unwrap();
+    validate_schemas(SchemaSet::records_only(&schemas)).unwrap();
     assert!(ValueType::RecordRef(0).is_reference());
     assert!(!ValueType::RecordRef(0).accepts(1));
     assert!(ValueType::Pid.is_supported_reply());
@@ -78,7 +78,7 @@ fn named_record_schema_limits_and_nominal_indices_are_explicit() {
         ValueType::RequestId,
     ] {
         schemas[1].fields[0].1 = invalid;
-        assert!(validate_records(&schemas).is_err());
+        assert!(validate_schemas(SchemaSet::records_only(&schemas)).is_err());
     }
     let schemas: Vec<_> = (0..32)
         .map(|index| RecordSchema {
@@ -88,13 +88,13 @@ fn named_record_schema_limits_and_nominal_indices_are_explicit() {
                 .collect(),
         })
         .collect();
-    validate_records(&schemas).unwrap();
+    validate_schemas(SchemaSet::records_only(&schemas)).unwrap();
     let mut excess = schemas.clone();
     excess.push(schemas[0].clone());
-    assert!(validate_records(&excess).is_err());
+    assert!(validate_schemas(SchemaSet::records_only(&excess)).is_err());
     let mut excess = schemas;
     excess[0].fields.push(("extra".into(), ValueType::Int));
-    assert!(validate_records(&excess).is_err());
+    assert!(validate_schemas(SchemaSet::records_only(&excess)).is_err());
 }
 
 #[test]
@@ -155,23 +155,23 @@ fn named_record_reply_expansion_is_bounded_and_preserves_flat_leaf_types() {
 
 #[test]
 fn named_reply_type_compatibility_is_nominal_and_bounds_repeated_subtrees() {
-    use wings_abi::{RecordSchema, equivalent_types};
+    use wings_abi::{RecordSchema, SchemaSet, equivalent_types};
     let mut records = vec![RecordSchema {
         name: "Leaf".into(),
         fields: vec![("value".into(), ValueType::Int)],
     }];
     assert!(equivalent_types(
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(0),
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(0)
     ));
     let mut foreign = records.clone();
     foreign[0].name = "Other".into();
     assert!(!equivalent_types(
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(0),
-        &foreign,
+        SchemaSet::records_only(&foreign),
         ValueType::RecordRef(0)
     ));
     for index in 1..32 {
@@ -184,9 +184,9 @@ fn named_reply_type_compatibility_is_nominal_and_bounds_repeated_subtrees() {
         });
     }
     assert!(!equivalent_types(
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(31),
-        &records,
+        SchemaSet::records_only(&records),
         ValueType::RecordRef(31)
     ));
 }
@@ -442,49 +442,52 @@ fn references_have_no_scalar_encoding_and_shadow_frames_are_native_c_layout() {
 
 #[test]
 fn local_request_collections_validate_and_boundary_checks_are_transitive() {
-    use wings_abi::{MapSchema, contains_request_id, validate_schemas};
+    use wings_abi::{MapSchema, SchemaSet, contains_request_id, validate_schemas};
     let maps = [MapSchema {
         key: ValueType::Int,
         value: ValueType::RequestId,
     }];
-    validate_schemas(&[], &[ValueType::RequestId], &maps).unwrap();
+    validate_schemas(SchemaSet::new(&[], &[ValueType::RequestId], &maps)).unwrap();
     let maps = [MapSchema {
         key: ValueType::Int,
         value: ValueType::TypedListRef(0),
     }];
-    validate_schemas(&[], &[ValueType::RequestId], &maps).unwrap();
+    validate_schemas(SchemaSet::new(&[], &[ValueType::RequestId], &maps)).unwrap();
     let lists = [ValueType::RequestId];
     assert!(contains_request_id(
         ValueType::TypedListRef(0),
-        &[],
-        &lists,
-        &[]
+        SchemaSet::new(&[], &lists, &[]),
     ));
     assert!(contains_request_id(
         ValueType::MapRef(0),
-        &[],
-        &[],
-        &[MapSchema {
-            key: ValueType::Int,
-            value: ValueType::RequestId,
-        }]
+        SchemaSet::new(
+            &[],
+            &[],
+            &[MapSchema {
+                key: ValueType::Int,
+                value: ValueType::RequestId,
+            }],
+        ),
     ));
     assert!(contains_request_id(
         ValueType::MapRef(0),
-        &[],
-        &lists,
-        &[MapSchema {
-            key: ValueType::Int,
-            value: ValueType::TypedListRef(0),
-        }]
+        SchemaSet::new(
+            &[],
+            &lists,
+            &[MapSchema {
+                key: ValueType::Int,
+                value: ValueType::TypedListRef(0),
+            }],
+        ),
     ));
     assert!(!contains_request_id(
         ValueType::TypedListRef(0),
-        &[],
-        &[ValueType::Int],
-        &[]
+        SchemaSet::new(&[], &[ValueType::Int], &[]),
     ));
-    assert!(!contains_request_id(ValueType::Int, &[], &lists, &maps));
+    assert!(!contains_request_id(
+        ValueType::Int,
+        SchemaSet::new(&[], &lists, &maps),
+    ));
 }
 
 #[test]

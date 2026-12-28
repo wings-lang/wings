@@ -116,7 +116,7 @@ pub(super) fn box_schema() -> Vec<wings_abi::RecordSchema> {
 fn record_module(entry: ScalarEntry) -> ScalarModule {
     let mut module = module();
     let data = Arc::get_mut(&mut module.inner).unwrap();
-    data.manifest.records = box_schema();
+    data.manifest.schemas.records = box_schema();
     data.manifest.state = ValueType::RecordRef(0);
     data.manifest.handlers[1].reply = Some(ValueType::Bool);
     data.initializer = record_initializer;
@@ -325,7 +325,7 @@ fn named_state_rejects_nominal_mismatch_and_failed_candidates_without_losing_old
     let baseline = runtime.used();
     let mut module = record_module(named_candidate);
     let data = Arc::get_mut(&mut module.inner).unwrap();
-    data.manifest.records = ["First", "Second"]
+    data.manifest.schemas.records = ["First", "Second"]
         .map(|name| wings_abi::RecordSchema {
             name: name.into(),
             fields: vec![("value".into(), ValueType::Int)],

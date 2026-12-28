@@ -24,7 +24,7 @@ impl Lowerer<'_> {
                 self.push(ValueType::BytesRef, Operation::BytesLiteral(Vec::new()))
             }
             ValueType::RecordRef(schema) => {
-                let fields: Vec<ValueType> = self.records[usize::from(schema)]
+                let fields: Vec<ValueType> = self.schemas.records[usize::from(schema)]
                     .fields
                     .iter()
                     .map(|(_, fty)| *fty)
@@ -43,7 +43,7 @@ impl Lowerer<'_> {
             }
             ValueType::RequestId => self.push(ValueType::RequestId, Operation::NullRequestId),
             ValueType::MapRef(idx) => {
-                let schema = self.map_schemas[usize::from(idx)];
+                let schema = self.schemas.maps[usize::from(idx)];
                 let flags = Self::map_flags(schema.key, schema.value);
                 self.push(ValueType::MapRef(idx), Operation::MapEmpty(flags))
             }
@@ -67,7 +67,9 @@ impl Lowerer<'_> {
             (
                 layout.schema,
                 variant.tag,
-                self.records[usize::from(layout.schema)].fields.clone(),
+                self.schemas.records[usize::from(layout.schema)]
+                    .fields
+                    .clone(),
             )
         };
         let mut args: Vec<Option<Register>> = vec![None; schema_fields.len()];
@@ -130,9 +132,7 @@ impl Lowerer<'_> {
         };
         Ok(Some(schema::sema_type_to_value_type_mut(
             &ty,
-            &mut self.records,
-            &mut self.list_schemas,
-            &mut self.map_schemas,
+            &mut self.schemas,
             &mut self.opt_schemas,
         )?))
     }
@@ -156,14 +156,7 @@ impl Lowerer<'_> {
         else {
             return Ok(None);
         };
-        Ok(schema::sema_type_to_value_type_mut(
-            &ty,
-            &mut self.records,
-            &mut self.list_schemas,
-            &mut self.map_schemas,
-            &mut self.opt_schemas,
-        )
-        .ok())
+        Ok(schema::sema_type_to_value_type_mut(&ty, &mut self.schemas, &mut self.opt_schemas).ok())
     }
 
     pub(crate) fn resolve_list_elem_span(
@@ -180,13 +173,7 @@ impl Lowerer<'_> {
         if matches!(ty, Type::Unknown | Type::EmptyList) {
             return Ok(ValueType::Int);
         }
-        schema::sema_type_to_value_type_mut(
-            &ty,
-            &mut self.records,
-            &mut self.list_schemas,
-            &mut self.map_schemas,
-            &mut self.opt_schemas,
-        )
+        schema::sema_type_to_value_type_mut(&ty, &mut self.schemas, &mut self.opt_schemas)
     }
 
     /// Inner payload type for `Reply` constructors that cannot infer it from
@@ -211,24 +198,18 @@ impl Lowerer<'_> {
         if matches!(ty, Type::Unknown) {
             return Ok(ValueType::Int);
         }
-        schema::sema_type_to_value_type_mut(
-            &ty,
-            &mut self.records,
-            &mut self.list_schemas,
-            &mut self.map_schemas,
-            &mut self.opt_schemas,
-        )
-        .or(Ok(ValueType::Int))
+        schema::sema_type_to_value_type_mut(&ty, &mut self.schemas, &mut self.opt_schemas)
+            .or(Ok(ValueType::Int))
     }
 
     pub(crate) fn is_reply_schema(&self, schema: u16) -> bool {
-        self.records[usize::from(schema)]
+        self.schemas.records[usize::from(schema)]
             .name
             .starts_with("$Reply$")
     }
 
     pub(crate) fn is_submit_schema(&self, schema: u16) -> bool {
-        self.records[usize::from(schema)]
+        self.schemas.records[usize::from(schema)]
             .name
             .starts_with("$Submit$")
     }
@@ -259,7 +240,7 @@ impl Lowerer<'_> {
             && actual_ty.is_map()
             && matches!(self.instructions[reg].operation, Operation::MapEmpty(_))
         {
-            let schema = self.map_schemas[usize::from(target_idx)];
+            let schema = self.schemas.maps[usize::from(target_idx)];
             let flags = Self::map_flags(schema.key, schema.value);
             return self.push(target_ty, Operation::MapEmpty(flags));
         }
@@ -281,7 +262,7 @@ impl Lowerer<'_> {
                     field: 0,
                 },
             )?;
-            let reason_ty = self.records[usize::from(target_schema)].fields[2].1;
+            let reason_ty = self.schemas.records[usize::from(target_schema)].fields[2].1;
             let reason = self.push(
                 reason_ty,
                 Operation::RecordField {
@@ -289,7 +270,7 @@ impl Lowerer<'_> {
                     field: 2,
                 },
             )?;
-            let payload_ty = self.records[usize::from(target_schema)].fields[1].1;
+            let payload_ty = self.schemas.records[usize::from(target_schema)].fields[1].1;
             let payload = self.default_value_for(payload_ty)?;
             return self.push(
                 target_ty,
@@ -311,7 +292,7 @@ impl Lowerer<'_> {
                     field: 0,
                 },
             )?;
-            let payload_ty = self.records[usize::from(target_schema)].fields[1].1;
+            let payload_ty = self.schemas.records[usize::from(target_schema)].fields[1].1;
             let payload = self.default_value_for(payload_ty)?;
             return self.push(
                 target_ty,

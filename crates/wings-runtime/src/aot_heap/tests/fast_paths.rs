@@ -469,7 +469,9 @@ fn wide_state_template_materializes_large_overflow_slab() {
         name: "$State".into(),
         fields,
     }];
-    let shared = crate::aot_heap::SharedAotLayouts::build(&records, &[]).unwrap();
+    let shared =
+        crate::aot_heap::SharedAotLayouts::build(wings_abi::SchemaSet::records_only(&records))
+            .unwrap();
     let mut source = AotHeap::new_with_shared_layouts(&account, 32, &shared).unwrap();
     let layout = source.named_layout(0).unwrap();
     let values: Vec<_> = (0..16).map(|index| RecordValue::Int(index * 10)).collect();
@@ -505,7 +507,9 @@ fn init_heap_template_materializes_independent_heaps_and_refunds_quota() {
         name: "$State".into(),
         fields: vec![("value".into(), wings_abi::ValueType::Int)],
     }];
-    let shared = crate::aot_heap::SharedAotLayouts::build(&records, &[]).unwrap();
+    let shared =
+        crate::aot_heap::SharedAotLayouts::build(wings_abi::SchemaSet::records_only(&records))
+            .unwrap();
     let mut source = AotHeap::new_with_shared_layouts(&account, 32, &shared).unwrap();
     let layout = source.named_layout(0).unwrap();
     let state = source

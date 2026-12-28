@@ -69,12 +69,13 @@ fn map_module() -> ScalarModule {
             context: vec![],
             completion: None,
         }],
-        records: vec![],
-        list_schemas: vec![],
-        map_schemas: vec![wings_abi::MapSchema {
-            key: ValueType::Int,
-            value: ValueType::Int,
-        }],
+        schemas: wings_abi::TypeSchemas {
+            maps: vec![wings_abi::MapSchema {
+                key: ValueType::Int,
+                value: ValueType::Int,
+            }],
+            ..wings_abi::TypeSchemas::default()
+        },
         uses_heap: true,
         capabilities: vec![],
         supervisor: None,
@@ -90,7 +91,7 @@ fn map_module() -> ScalarModule {
             direct_entries: Box::new([]),
             direct_meta: Box::new([]),
             aot_layouts: std::sync::OnceLock::new(),
-            record_schemas: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
             _image: None,
             lease: None,
         }),

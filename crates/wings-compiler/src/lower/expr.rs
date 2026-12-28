@@ -7,7 +7,7 @@ impl Lowerer<'_> {
         }
         let prev_map_type = self.expected_map_type;
         if let Ok((k, v)) = self.resolve_map_span(expression.span) {
-            self.expected_map_type = schema::ensure_map_schema(k, v, &mut self.map_schemas).ok();
+            self.expected_map_type = schema::ensure_map_schema(k, v, &mut self.schemas).ok();
         }
         let previous_offset = self.current_offset;
         self.current_offset = Some(expression.span.start);
@@ -93,7 +93,7 @@ impl Lowerer<'_> {
                     let reg = self.expression(elem)?;
                     elem_regs.push(self.coerce_value(reg, elem_vty)?);
                 }
-                let list_ty = schema::ensure_list_schema(elem_vty, &mut self.list_schemas)?;
+                let list_ty = schema::ensure_list_schema(elem_vty, &mut self.schemas)?;
                 let mut acc = if let Some(tail_expr) = tail {
                     let tail_reg = self.expression(tail_expr)?;
                     self.coerce_value(tail_reg, list_ty)?
@@ -119,6 +119,7 @@ impl Lowerer<'_> {
             } => self.lower_list_comprehension(binding, list, conditions, body, expression.span),
             ExprKind::StructInit { name, base, fields } => {
                 let schema = self
+                    .schemas
                     .records
                     .iter()
                     .position(|r| r.name == name.text)
@@ -132,7 +133,7 @@ impl Lowerer<'_> {
                     Some(base_expr) => Some(self.expression(base_expr)?),
                     None => None,
                 };
-                let schema_fields = self.records[schema].fields.clone();
+                let schema_fields = self.schemas.records[schema].fields.clone();
                 let mut arguments = Vec::with_capacity(schema_fields.len());
                 for (idx, (field_name, field_ty)) in schema_fields.into_iter().enumerate() {
                     if let Some(&reg) = evaluated_fields.get(field_name.as_str()) {
@@ -162,7 +163,7 @@ impl Lowerer<'_> {
                 let ValueType::RecordRef(schema) = self.instructions[value].ty else {
                     return Err("expected struct value".into());
                 };
-                let (field, (_, ty)) = self.records[usize::from(schema)]
+                let (field, (_, ty)) = self.schemas.records[usize::from(schema)]
                     .fields
                     .iter()
                     .enumerate()
@@ -305,11 +306,12 @@ impl Lowerer<'_> {
                     return self.expression(&arguments[0]);
                 }
                 if let Some(schema) = self
+                    .schemas
                     .records
                     .iter()
                     .position(|record| record.name == callee.text)
                 {
-                    let schema_fields = self.records[schema].fields.clone();
+                    let schema_fields = self.schemas.records[schema].fields.clone();
                     let mut values = Vec::with_capacity(arguments.len());
                     for (index, value) in arguments.iter().enumerate() {
                         let target_ty = schema_fields

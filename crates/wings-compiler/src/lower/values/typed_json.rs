@@ -33,7 +33,7 @@ impl Lowerer<'_> {
             ValueType::Int => Operation::JsonInt(value),
             ValueType::StringRef => Operation::JsonStr(value),
             ValueType::RecordRef(schema) => {
-                let fields = self.records[usize::from(schema)].fields.clone();
+                let fields = self.schemas.records[usize::from(schema)].fields.clone();
                 let mut object = self.push(ValueType::JsonRef, Operation::JsonObject)?;
                 for (field, (name, field_ty)) in fields.into_iter().enumerate() {
                     let key = self.push(ValueType::StringRef, Operation::StringLiteral(name))?;
@@ -46,8 +46,7 @@ impl Lowerer<'_> {
             }
             _ if ty.is_list() => {
                 let item = self.list_item_type(value)?;
-                let list_ty =
-                    schema::ensure_list_schema(ValueType::JsonRef, &mut self.list_schemas)?;
+                let list_ty = schema::ensure_list_schema(ValueType::JsonRef, &mut self.schemas)?;
                 let empty = self.push(list_ty, Operation::EmptyInts)?;
                 let reversed = self.reduce_list(value, item, empty, |lower, acc, item| {
                     let json = lower.encode_json(item)?;
@@ -181,7 +180,7 @@ impl Decoder {
         read: impl FnOnce(u16) -> Operation,
         reason: &str,
     ) -> Result<Register, String> {
-        let optional = schema::ensure_opt_record(ty, &mut lower.records, &mut lower.opt_schemas)?;
+        let optional = schema::ensure_opt_record(ty, &mut lower.schemas, &mut lower.opt_schemas)?;
         let ValueType::RecordRef(schema) = optional else {
             return Err("missing nullable JSON layout".into());
         };
@@ -285,7 +284,7 @@ impl Decoder {
             std::slice::from_ref(&wrong_kind.error),
             |lower| {
                 if let ValueType::RecordRef(schema) = ty {
-                    let fields = lower.records[usize::from(schema)].fields.clone();
+                    let fields = lower.schemas.records[usize::from(schema)].fields.clone();
                     let mut arguments = Vec::new();
                     for (name, field_ty) in fields {
                         self.path.push(Part::Field(name.clone()));

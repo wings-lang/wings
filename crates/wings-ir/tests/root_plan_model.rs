@@ -544,12 +544,13 @@ fn wrap_handler(function: Function, state_ty: ValueType, reply_ty: ValueType) ->
     };
     Program {
         source_files: Vec::new(),
-        records: vec![RecordSchema {
-            name: "Boxed".into(),
-            fields: vec![("value".into(), ValueType::Int)],
-        }],
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas {
+            records: vec![RecordSchema {
+                name: "Boxed".into(),
+                fields: vec![("value".into(), ValueType::Int)],
+            }],
+            ..Default::default()
+        },
         init_parameters: Vec::new(),
         init_source_parameters: None,
         native: Vec::new(),

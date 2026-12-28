@@ -11,7 +11,7 @@ pub(crate) use typed_list::{
     MAX_TYPED_LIST_NODES, SharedIntSlice, TypedBuffer, TypedListPayload, TypedValue,
 };
 
-use wings_abi::ValueType;
+use wings_abi::{SchemaSet, ValueType};
 
 pub(crate) const MAX_ARGUMENTS: usize = 64;
 pub(crate) const MAX_LIST_ELEMENTS: usize = 64;
@@ -145,7 +145,6 @@ pub(crate) fn validate_context_payload(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn validate_message_payload_with_schemas(
     parameters: &[(String, ValueType)],
     arguments: &[i64],
@@ -153,9 +152,7 @@ pub(crate) fn validate_message_payload_with_schemas(
     allow_pid: bool,
     lists: &ListPayload,
     bytes: &BytePayload,
-    records: &[wings_abi::RecordSchema],
-    list_schemas: &[ValueType],
-    map_schemas: &[wings_abi::MapSchema],
+    schemas: SchemaSet<'_>,
 ) -> Result<(), &'static str> {
     if arguments.len() != parameters.len() || arguments.len() > MAX_ARGUMENTS {
         return Err("handler argument count mismatch");
@@ -193,21 +190,13 @@ pub(crate) fn validate_message_payload_with_schemas(
                 continue;
             }
             if let Some(typed) = lists.typed.as_ref().and_then(|t| t.get(index)) {
-                typed.validate_against(
-                    *ty,
-                    records,
-                    list_schemas,
-                    map_schemas,
-                    0,
-                    &mut nodes,
-                    &mut total_bytes,
-                )?;
+                typed.validate_against(*ty, schemas, 0, &mut nodes, &mut total_bytes)?;
             } else if ty.is_map() {
                 return Err("reference payload mismatch");
             } else if let ValueType::TypedListRef(schema_idx) = *ty {
                 let (start, length) = ListPayload::segment(*value);
                 if length > 0 {
-                    let Some(&elem_ty) = list_schemas.get(usize::from(schema_idx)) else {
+                    let Some(&elem_ty) = schemas.lists.get(usize::from(schema_idx)) else {
                         return Err("invalid typed list schema");
                     };
                     if elem_ty.is_reference() {

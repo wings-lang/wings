@@ -307,7 +307,7 @@ pub(super) fn submit_rpc(
         }
         return dispatch(&values[..arg_count]);
     }
-    let records = &entry_module.manifest().records;
+    let records = &entry_module.manifest().schemas.records;
     let mut leaves: [(ValueType, JNode); 64] = [(ValueType::Unit, JNode::Null); 64];
     let mut leaf_count = 0usize;
     let mut node_budget = MAX_RECORD_REPLY_NODES;

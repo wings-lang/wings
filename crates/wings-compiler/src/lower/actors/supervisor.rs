@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use wings_abi::{
-    ChildRestart, DynamicChildSpec, HandlerKind, MapSchema, RecordSchema, SupervisorChildSpec,
-    SupervisorSpec, SupervisorStrategy, ValueType,
+    ChildRestart, DynamicChildSpec, HandlerKind, RecordSchema, SupervisorChildSpec, SupervisorSpec,
+    SupervisorStrategy, TypeSchemas, ValueType,
 };
 use wings_ir::{ExternalActor, Function, Handler, Operation, Procedure, Program};
 use wings_sema::Analysis;
@@ -18,34 +18,22 @@ use crate::lower::{
 type FunctionMap<'a> = HashMap<&'a str, (usize, ValueType, Vec<ValueType>)>;
 
 struct SupervisorTables {
-    records: Vec<RecordSchema>,
-    list_schemas: Vec<ValueType>,
-    map_schemas: Vec<MapSchema>,
+    schemas: TypeSchemas,
     opt_schemas: Vec<(ValueType, u16)>,
 }
 
 impl SupervisorTables {
     fn value_type(&mut self, ty: &wings_sema::Type) -> Result<ValueType, String> {
-        sema_type_to_value_type_mut(
-            ty,
-            &mut self.records,
-            &mut self.list_schemas,
-            &mut self.map_schemas,
-            &mut self.opt_schemas,
-        )
+        sema_type_to_value_type_mut(ty, &mut self.schemas, &mut self.opt_schemas)
     }
 
     fn take_into(&mut self, lowerer: &mut Lowerer<'_>) {
-        lowerer.records = std::mem::take(&mut self.records);
-        lowerer.list_schemas = std::mem::take(&mut self.list_schemas);
-        lowerer.map_schemas = std::mem::take(&mut self.map_schemas);
+        lowerer.schemas = std::mem::take(&mut self.schemas);
         lowerer.opt_schemas = std::mem::take(&mut self.opt_schemas);
     }
 
     fn restore_from(&mut self, lowerer: &mut Lowerer<'_>) {
-        self.records = std::mem::take(&mut lowerer.records);
-        self.list_schemas = std::mem::take(&mut lowerer.list_schemas);
-        self.map_schemas = std::mem::take(&mut lowerer.map_schemas);
+        self.schemas = std::mem::take(&mut lowerer.schemas);
         self.opt_schemas = std::mem::take(&mut lowerer.opt_schemas);
     }
 }
@@ -115,12 +103,10 @@ pub(crate) fn lower_supervisor(
     let sup = &analysis.parsed.program.supervisors[sup_idx];
     let schema = &analysis.supervisor_schemas[sup_idx];
     let (source_files, source_file_ids) = source_file_table(analysis);
-    let (records, list_schemas, map_schemas, enums, opt_schemas) =
+    let (schemas, enums, opt_schemas) =
         collect_type_tables(&schema.structs, &schema.enums, &schema.type_order)?;
     let mut tables = SupervisorTables {
-        records,
-        list_schemas,
-        map_schemas,
+        schemas,
         opt_schemas,
     };
 
@@ -140,8 +126,8 @@ pub(crate) fn lower_supervisor(
         [] => (ValueType::Unit, None),
         [(_, ty)] => (*ty, None),
         many => {
-            let schema_idx = tables.records.len() as u16;
-            tables.records.push(RecordSchema {
+            let schema_idx = tables.schemas.records.len() as u16;
+            tables.schemas.records.push(RecordSchema {
                 name: "$State".into(),
                 fields: many.to_vec(),
             });
@@ -204,9 +190,7 @@ pub(crate) fn lower_supervisor(
         source_files,
         native: vec![],
         capabilities: vec![],
-        records: tables.records,
-        list_schemas: tables.list_schemas,
-        map_schemas: tables.map_schemas,
+        schemas: tables.schemas,
         external_actors: external_actors.to_vec(),
         name: sup.name.text.clone(),
         state: state_type,

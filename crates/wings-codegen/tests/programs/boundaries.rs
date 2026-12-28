@@ -417,7 +417,7 @@ fn rejects_loop_in_initializer() {
 fn rejects_record_schema_mismatch_and_out_of_range_field() {
     let directory = Directory::new();
     let mut program = program();
-    program.records = vec![pair_record()];
+    program.schemas.records = vec![pair_record()];
     program.handlers.push(handler(
         "BadField",
         vec![],

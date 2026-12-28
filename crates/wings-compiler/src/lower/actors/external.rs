@@ -7,7 +7,7 @@ fn expand_external_param(
     ty: ValueType,
     name: &str,
     expanded: bool,
-    records: &[wings_abi::RecordSchema],
+    schemas: wings_abi::SchemaSet<'_>,
     parameters: &mut Vec<(String, ValueType)>,
     nodes: &mut usize,
 ) -> Result<(), String> {
@@ -16,9 +16,9 @@ fn expand_external_param(
         return Err("message struct expansion exceeds 64 total nodes".into());
     }
     if let ValueType::RecordRef(schema) = ty {
-        let fields = records[usize::from(schema)].fields.clone();
+        let fields = schemas.records[usize::from(schema)].fields.clone();
         for (field, field_ty) in fields {
-            expand_external_param(field_ty, &field, expanded, records, parameters, nodes)?;
+            expand_external_param(field_ty, &field, expanded, schemas, parameters, nodes)?;
         }
     } else {
         let index = parameters.len();
@@ -45,8 +45,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
         .iter()
         .zip(&analysis.actor_tables)
     {
-        let (mut records, mut list_schemas, mut map_schemas, _, mut opt_schemas) =
-            collect_actor_types(tables)?;
+        let (mut schemas, _, mut opt_schemas) = collect_actor_types(tables)?;
         let init_source_params: Vec<(String, ValueType)> = tables
             .init_parameters
             .iter()
@@ -54,13 +53,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
             .map(|(idx, (name, ty))| {
                 Ok((
                     positional_parameter_name(name, idx),
-                    sema_type_to_value_type_mut(
-                        ty,
-                        &mut records,
-                        &mut list_schemas,
-                        &mut map_schemas,
-                        &mut opt_schemas,
-                    )?,
+                    sema_type_to_value_type_mut(ty, &mut schemas, &mut opt_schemas)?,
                 ))
             })
             .collect::<Result<_, String>>()?;
@@ -74,7 +67,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                 *ty,
                 name,
                 init_expanded,
-                &records,
+                schemas.as_ref(),
                 &mut init_parameters,
                 &mut init_nodes,
             )?;
@@ -85,13 +78,8 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                 wings_sema::HandlerKind::Reply if signature.parameters.len() >= 2 => {
                     let last = signature.parameters.len() - 1;
                     if let Type::Reply(inner) = &signature.parameters[last].1 {
-                        let inner_vty = sema_type_to_value_type_mut(
-                            inner,
-                            &mut records,
-                            &mut list_schemas,
-                            &mut map_schemas,
-                            &mut opt_schemas,
-                        )?;
+                        let inner_vty =
+                            sema_type_to_value_type_mut(inner, &mut schemas, &mut opt_schemas)?;
                         let mut params = vec![
                             (signature.parameters[0].0.clone(), ValueType::RequestId),
                             ("$status".to_owned(), ValueType::Int),
@@ -100,13 +88,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                         for (name, ty) in &signature.parameters[1..last] {
                             params.push((
                                 name.clone(),
-                                sema_type_to_value_type_mut(
-                                    ty,
-                                    &mut records,
-                                    &mut list_schemas,
-                                    &mut map_schemas,
-                                    &mut opt_schemas,
-                                )?,
+                                sema_type_to_value_type_mut(ty, &mut schemas, &mut opt_schemas)?,
                             ));
                         }
                         params
@@ -124,13 +106,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                     .map(|(name, ty)| {
                         Ok((
                             name.clone(),
-                            sema_type_to_value_type_mut(
-                                ty,
-                                &mut records,
-                                &mut list_schemas,
-                                &mut map_schemas,
-                                &mut opt_schemas,
-                            )?,
+                            sema_type_to_value_type_mut(ty, &mut schemas, &mut opt_schemas)?,
                         ))
                     })
                     .collect::<Result<_, String>>()?,
@@ -149,20 +125,19 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                 if is_record_completion && (idx == 2 || idx == 3) {
                     nodes = 0;
                 }
-                expand_external_param(*ty, name, expanded, &records, &mut parameters, &mut nodes)?;
+                expand_external_param(
+                    *ty,
+                    name,
+                    expanded,
+                    schemas.as_ref(),
+                    &mut parameters,
+                    &mut nodes,
+                )?;
             }
             let reply = signature
                 .reply
                 .as_ref()
-                .map(|ty| {
-                    sema_type_to_value_type_mut(
-                        ty,
-                        &mut records,
-                        &mut list_schemas,
-                        &mut map_schemas,
-                        &mut opt_schemas,
-                    )
-                })
+                .map(|ty| sema_type_to_value_type_mut(ty, &mut schemas, &mut opt_schemas))
                 .transpose()?;
             handlers.push(ExternalHandler {
                 name: handler.name.text.clone(),
@@ -173,9 +148,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
         }
         out.push(ExternalActor {
             name: actor.name.text.clone(),
-            records,
-            list_schemas,
-            map_schemas,
+            schemas,
             init_parameters,
             handlers,
         });
@@ -187,7 +160,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
         .iter()
         .zip(&analysis.supervisor_schemas)
     {
-        let (mut records, mut list_schemas, mut map_schemas, _, mut opt_schemas) =
+        let (mut schemas, _, mut opt_schemas) =
             collect_type_tables(&schema.structs, &schema.enums, &schema.type_order)?;
         let init_source_params: Vec<(String, ValueType)> = schema
             .init_parameters
@@ -196,13 +169,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
             .map(|(idx, (name, ty))| {
                 Ok((
                     positional_parameter_name(name, idx),
-                    sema_type_to_value_type_mut(
-                        ty,
-                        &mut records,
-                        &mut list_schemas,
-                        &mut map_schemas,
-                        &mut opt_schemas,
-                    )?,
+                    sema_type_to_value_type_mut(ty, &mut schemas, &mut opt_schemas)?,
                 ))
             })
             .collect::<Result<_, String>>()?;
@@ -216,7 +183,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                 *ty,
                 name,
                 init_expanded,
-                &records,
+                schemas.as_ref(),
                 &mut init_parameters,
                 &mut init_nodes,
             )?;
@@ -258,13 +225,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                 .map(|(idx, (name, ty))| {
                     Ok((
                         positional_parameter_name(name, idx),
-                        schema::sema_type_to_value_type_mut(
-                            ty,
-                            &mut records,
-                            &mut list_schemas,
-                            &mut map_schemas,
-                            &mut opt_schemas,
-                        )?,
+                        schema::sema_type_to_value_type_mut(ty, &mut schemas, &mut opt_schemas)?,
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
@@ -277,7 +238,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
                     *ty,
                     name,
                     start_expanded,
-                    &records,
+                    schemas.as_ref(),
                     &mut start_params,
                     &mut start_nodes,
                 )?;
@@ -303,9 +264,7 @@ pub(crate) fn build_external_actors(analysis: &Analysis) -> Result<Vec<ExternalA
         }
         out.push(ExternalActor {
             name: sup.name.text.clone(),
-            records,
-            list_schemas,
-            map_schemas,
+            schemas,
             init_parameters,
             handlers,
         });

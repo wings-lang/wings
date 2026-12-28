@@ -70,9 +70,9 @@ pub(in crate::scheduler) fn build_completion_envelope(
             RequestOutcome::Cancelled => (None, 2),
             _ => (None, 3),
         };
-        let records = &completion.handler.module.manifest().records;
-        let response = crate::RecordReply::completion(reply, schema, records, capability, status)
-            .or_else(|_| crate::RecordReply::completion(None, schema, records, capability, 3))
+        let schemas = completion.handler.module.manifest().schema_set();
+        let response = crate::RecordReply::completion(reply, schema, schemas, capability, status)
+            .or_else(|_| crate::RecordReply::completion(None, schema, schemas, capability, 3))
             .expect("validated named record completion");
         arguments = response.arguments;
         count = response.count;

@@ -498,16 +498,15 @@ mod tests {
         let runtime = ResourceAccount::runtime(limits);
         let tenant = runtime.tenant(limits).unwrap();
         let process = tenant.process(limits).unwrap();
-        let shared = SharedAotLayouts::build(
-            &[wings_abi::RecordSchema {
+        let shared = SharedAotLayouts::build(wings_abi::SchemaSet::records_only(&[
+            wings_abi::RecordSchema {
                 name: "$State".into(),
                 fields: vec![
                     ("title".into(), wings_abi::ValueType::StringRef),
                     ("recent".into(), wings_abi::ValueType::ListRef),
                 ],
-            }],
-            &[],
-        )
+            },
+        ]))
         .unwrap();
         let alloc_str = |h: &mut RecordHeap, text: &[u8]| -> HeapRef {
             let mut buf = h.prepare_bytes(text.len()).unwrap();

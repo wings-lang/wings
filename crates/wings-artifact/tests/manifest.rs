@@ -46,7 +46,7 @@ fn public_name_rule_matches_manifest_utf8_boundaries_and_controls() {
 #[test]
 fn named_record_manifest_checks_schema_identity_and_blocks_external_handles() {
     let mut value = manifest();
-    value.records = vec![wings_abi::RecordSchema {
+    value.schemas.records = vec![wings_abi::RecordSchema {
         name: "A".into(),
         fields: vec![("text".into(), ValueType::StringRef)],
     }];
@@ -54,7 +54,10 @@ fn named_record_manifest_checks_schema_identity_and_blocks_external_handles() {
     value.validate().unwrap();
     let directory = Directory::new();
     let encoded = serde_json::to_value(&value).unwrap();
-    assert_eq!(directory.read_json(&encoded).unwrap().records.len(), 1);
+    assert_eq!(
+        directory.read_json(&encoded).unwrap().schemas.records.len(),
+        1
+    );
     for state in [ValueType::RecordRef(1), ValueType::RecordRef(u16::MAX)] {
         value.state = state;
         assert!(value.validate().is_err());
@@ -72,7 +75,7 @@ fn named_record_manifest_checks_schema_identity_and_blocks_external_handles() {
 #[test]
 fn source_parameter_types_must_match_the_flattened_abi_signature() {
     let mut value = manifest();
-    value.records.push(wings_abi::RecordSchema {
+    value.schemas.records.push(wings_abi::RecordSchema {
         name: "Pair".into(),
         fields: vec![
             ("left".into(), ValueType::Int),
@@ -101,7 +104,7 @@ fn source_parameter_types_must_match_the_flattened_abi_signature() {
 #[test]
 fn named_record_reply_and_flattened_completion_metadata_round_trip() {
     let mut value = manifest();
-    value.records = vec![wings_abi::RecordSchema {
+    value.schemas.records = vec![wings_abi::RecordSchema {
         name: "Result".into(),
         fields: vec![("value".into(), ValueType::Int)],
     }];
@@ -169,9 +172,7 @@ impl Drop for Directory {
 
 fn manifest() -> Manifest {
     Manifest {
-        records: Vec::new(),
-        list_schemas: Vec::new(),
-        map_schemas: Vec::new(),
+        schemas: wings_abi::TypeSchemas::default(),
         format: FORMAT_VERSION,
         abi: SCALAR_ABI_VERSION,
         target: host_target().unwrap().into(),

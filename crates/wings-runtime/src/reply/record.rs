@@ -4,7 +4,8 @@ use std::sync::Arc;
 #[cfg(test)]
 use wings_abi::ScalarContext;
 use wings_abi::{
-    RecordExpansion, RecordSchema, STATUS_HEAP_EXHAUSTED, STATUS_REPLY_REJECTED, ValueType,
+    RecordExpansion, RecordSchema, STATUS_HEAP_EXHAUSTED, STATUS_REPLY_REJECTED, SchemaSet,
+    TypeSchemas, ValueType,
 };
 
 use crate::host::values::HostMessage;
@@ -18,7 +19,7 @@ pub struct RecordReply {
 
 struct Contents {
     root: u16,
-    records: Arc<[RecordSchema]>,
+    schemas: Arc<TypeSchemas>,
     expansion: RecordExpansion,
     payload: HostMessage,
     _charge: Reservation,
@@ -31,7 +32,7 @@ pub struct RecordReplyValues<'reply> {
 
 pub(crate) struct RecordReplyLease {
     root: u16,
-    records: Arc<[RecordSchema]>,
+    schemas: Arc<TypeSchemas>,
     expansion: RecordExpansion,
     charge: Reservation,
 }
@@ -86,10 +87,15 @@ impl RecordReply {
                 ..Resources::default()
             })
             .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
-        let records = Arc::from(copy_schemas(records, context)?);
+        let records = copy_schemas(records, context)?;
+        let schemas = Arc::new(TypeSchemas {
+            records: records.into_vec(),
+            lists: Vec::new(),
+            maps: Vec::new(),
+        });
         Ok(RecordReplyLease {
             root,
-            records,
+            schemas,
             expansion,
             charge,
         })
@@ -98,10 +104,10 @@ impl RecordReply {
     pub(crate) fn reserve_shared(
         account: &ResourceAccount,
         root: u16,
-        records: Arc<[RecordSchema]>,
+        schemas: Arc<TypeSchemas>,
     ) -> Result<RecordReplyLease, u32> {
-        let expansion =
-            wings_abi::expand_record_schema(&records, root).map_err(|_| STATUS_REPLY_REJECTED)?;
+        let expansion = wings_abi::expand_record_schema(&schemas.records, root)
+            .map_err(|_| STATUS_REPLY_REJECTED)?;
         let bytes = std::mem::size_of::<Contents>()
             .checked_add(128)
             .ok_or(STATUS_REPLY_REJECTED)?;
@@ -113,7 +119,7 @@ impl RecordReply {
             .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
         Ok(RecordReplyLease {
             root,
-            records,
+            schemas,
             expansion,
             charge,
         })
@@ -127,7 +133,7 @@ impl RecordReply {
         Ok(Self {
             inner: Arc::new(Contents {
                 root: lease.root,
-                records: lease.records,
+                schemas: lease.schemas,
                 expansion: lease.expansion,
                 payload,
                 _charge: lease.charge,
@@ -136,11 +142,11 @@ impl RecordReply {
     }
 
     pub fn schema(&self) -> &RecordSchema {
-        &self.inner.records[usize::from(self.inner.root)]
+        &self.inner.schemas.records[usize::from(self.inner.root)]
     }
 
     pub fn schemas(&self) -> &[RecordSchema] {
-        &self.inner.records
+        &self.inner.schemas.records
     }
 
     pub fn leaf_types(&self) -> &[ValueType] {
@@ -182,11 +188,11 @@ impl RecordReply {
     pub(crate) fn completion(
         reply: Option<&RecordReply>,
         schema: u16,
-        records: &[RecordSchema],
+        schemas: SchemaSet<'_>,
         capability: i64,
         status: i64,
     ) -> Result<RecordCompletion, String> {
-        let expansion = wings_abi::expand_record_schema(records, schema)?;
+        let expansion = wings_abi::expand_record_schema(schemas.records, schema)?;
         if expansion.count + 2 > 64 {
             return Err("record completion exceeds 64 message parameters".into());
         }
@@ -201,11 +207,23 @@ impl RecordReply {
         let offset = 2;
         if let Some(reply) = reply {
             if !wings_abi::equivalent_types(
-                &reply.inner.records,
+                (*reply.inner.schemas).as_ref(),
                 ValueType::RecordRef(reply.inner.root),
-                records,
+                schemas,
                 ValueType::RecordRef(schema),
-            ) || reply.leaf_types() != &expansion.fields[..expansion.count]
+            ) || reply.leaf_types().len() != expansion.count
+                || reply
+                    .leaf_types()
+                    .iter()
+                    .zip(&expansion.fields[..expansion.count])
+                    .any(|(&left, &right)| {
+                        !wings_abi::equivalent_types(
+                            (*reply.inner.schemas).as_ref(),
+                            left,
+                            schemas,
+                            right,
+                        )
+                    })
             {
                 return Err("record reply schema does not match completion".into());
             }
@@ -300,59 +318,66 @@ impl<'reply> Iterator for RecordReplyValues<'reply> {
 impl PartialEq for RecordReply {
     fn eq(&self, other: &Self) -> bool {
         wings_abi::equivalent_types(
-            &self.inner.records,
+            (*self.inner.schemas).as_ref(),
             ValueType::RecordRef(self.inner.root),
-            &other.inner.records,
+            (*other.inner.schemas).as_ref(),
             ValueType::RecordRef(other.inner.root),
-        ) && self.leaf_types() == other.leaf_types()
-            && self.leaf_types().iter().enumerate().all(|(idx, ty)| {
-                let left = self.inner.payload.arguments[idx];
-                let right = other.inner.payload.arguments[idx];
-                match ty {
-                    ValueType::Int
-                    | ValueType::Float
-                    | ValueType::Bool
-                    | ValueType::Unit
-                    | ValueType::Pid => left == right,
-                    ValueType::ListRef => {
-                        let (ls, ll) = ListPayload::segment(left);
-                        let (rs, rl) = ListPayload::segment(right);
-                        self.inner.payload.lists.values[ls..ls + ll]
-                            == other.inner.payload.lists.values[rs..rs + rl]
+        ) && self.leaf_types().len() == other.leaf_types().len()
+            && self
+                .leaf_types()
+                .iter()
+                .zip(other.leaf_types())
+                .enumerate()
+                .all(|(idx, (ty, other_ty))| {
+                    if !wings_abi::equivalent_types(
+                        (*self.inner.schemas).as_ref(),
+                        *ty,
+                        (*other.inner.schemas).as_ref(),
+                        *other_ty,
+                    ) {
+                        return false;
                     }
-                    ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
-                        let l = self
-                            .inner
-                            .payload
-                            .lists
-                            .typed
-                            .as_ref()
-                            .and_then(|t| t.get(idx));
-                        let r = other
-                            .inner
-                            .payload
-                            .lists
-                            .typed
-                            .as_ref()
-                            .and_then(|t| t.get(idx));
-                        match (l, r) {
-                            (Some(lv), Some(rv)) => lv == rv,
-                            (None, None) => {
-                                let (ls, ll) = ListPayload::segment(left);
-                                let (rs, rl) = ListPayload::segment(right);
-                                self.inner.payload.lists.values[ls..ls + ll]
-                                    == other.inner.payload.lists.values[rs..rs + rl]
+                    let left = self.inner.payload.arguments[idx];
+                    let right = other.inner.payload.arguments[idx];
+                    match ty {
+                        ValueType::Int
+                        | ValueType::Float
+                        | ValueType::Bool
+                        | ValueType::Unit
+                        | ValueType::Pid => left == right,
+                        ValueType::ListRef | ValueType::TypedListRef(_) | ValueType::MapRef(_) => {
+                            let l = self
+                                .inner
+                                .payload
+                                .lists
+                                .typed
+                                .as_ref()
+                                .and_then(|t| t.get(idx));
+                            let r = other
+                                .inner
+                                .payload
+                                .lists
+                                .typed
+                                .as_ref()
+                                .and_then(|t| t.get(idx));
+                            match (l, r) {
+                                (Some(lv), Some(rv)) => lv == rv,
+                                (None, None) => {
+                                    let (ls, ll) = ListPayload::segment(left);
+                                    let (rs, rl) = ListPayload::segment(right);
+                                    self.inner.payload.lists.values[ls..ls + ll]
+                                        == other.inner.payload.lists.values[rs..rs + rl]
+                                }
+                                _ => false,
                             }
-                            _ => false,
                         }
+                        ValueType::BytesRef | ValueType::StringRef | ValueType::JsonRef => {
+                            self.inner.payload.bytes.segment_slice(idx, left)
+                                == other.inner.payload.bytes.segment_slice(idx, right)
+                        }
+                        ValueType::RecordRef(_) | ValueType::RequestId => false,
                     }
-                    ValueType::BytesRef | ValueType::StringRef | ValueType::JsonRef => {
-                        self.inner.payload.bytes.segment_slice(idx, left)
-                            == other.inner.payload.bytes.segment_slice(idx, right)
-                    }
-                    ValueType::RecordRef(_) | ValueType::RequestId => false,
-                }
-            })
+                })
     }
 }
 

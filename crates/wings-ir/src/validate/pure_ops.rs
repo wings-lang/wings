@@ -423,7 +423,7 @@ pub(super) fn validate_builtin_layout(
             let ValueType::RecordRef(schema) = instruction.ty else {
                 return Err("expected nullable standard library result".into());
             };
-            let fields = &program.records[usize::from(schema)].fields;
+            let fields = &program.schemas.records[usize::from(schema)].fields;
             if !matches!(fields.as_slice(), [(_, ValueType::Bool), (_, inner)] if *inner == expected)
             {
                 return Err("invalid nullable standard library layout".into());
@@ -434,7 +434,7 @@ pub(super) fn validate_builtin_layout(
             ..
         }
         | Operation::JsonKeys(_)
-            if !matches!(instruction.ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef)) =>
+            if !matches!(instruction.ty, ValueType::TypedListRef(index) if program.schemas.lists.get(usize::from(index)) == Some(&ValueType::StringRef)) =>
         {
             return Err("expected a list of strings".into());
         }
@@ -450,7 +450,7 @@ pub(super) fn validate_builtin_layout(
                 .get(list_reg)
                 .map(|inst| inst.ty)
                 .is_some_and(|ty| {
-                    matches!(ty, ValueType::TypedListRef(index) if program.list_schemas.get(usize::from(index)) == Some(&ValueType::StringRef))
+                    matches!(ty, ValueType::TypedListRef(index) if program.schemas.lists.get(usize::from(index)) == Some(&ValueType::StringRef))
                 });
             if !is_str_list {
                 return Err("join requires a list of strings".into());

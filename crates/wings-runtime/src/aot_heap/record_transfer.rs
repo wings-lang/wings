@@ -5,7 +5,7 @@ pub(crate) unsafe fn export_record_reply(
     context: &mut ScalarContext,
     encoded: i64,
     root: u16,
-    records: Arc<[wings_abi::RecordSchema]>,
+    schemas: Arc<wings_abi::TypeSchemas>,
 ) -> Result<RecordReply, u32> {
     // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
     let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
@@ -14,16 +14,16 @@ pub(crate) unsafe fn export_record_reply(
         heap.typed_reference(wings_abi::ValueType::RecordRef(root), encoded)?;
         heap.account().clone()
     };
-    let lease = match RecordReply::reserve_shared(&account, root, Arc::clone(&records)) {
+    let lease = match RecordReply::reserve_shared(&account, root, Arc::clone(&schemas)) {
         Ok(lease) => lease,
         Err(STATUS_HEAP_EXHAUSTED) => {
             ctx.heap_mut().heap.drop_spare_buffer();
-            RecordReply::reserve_shared(&account, root, Arc::clone(&records))?
+            RecordReply::reserve_shared(&account, root, Arc::clone(&schemas))?
         }
         Err(err) => return Err(err),
     };
-    let expansion =
-        wings_abi::expand_record_schema(&records, root).map_err(|_| STATUS_REPLY_REJECTED)?;
+    let expansion = wings_abi::expand_record_schema(&schemas.records, root)
+        .map_err(|_| STATUS_REPLY_REJECTED)?;
     let mut arguments = [0; 64];
     let mut references = [0; 64];
     let mut lists = ListPayload::default();
@@ -32,7 +32,7 @@ pub(crate) unsafe fn export_record_reply(
         &mut ctx,
         encoded,
         root,
-        &records,
+        &schemas.records,
         &mut arguments,
         &mut references,
         &mut count,

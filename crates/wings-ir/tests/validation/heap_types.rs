@@ -72,7 +72,7 @@ fn string_index_and_slice_validate_scalar_operands_and_root_the_source() {
 #[test]
 fn named_record_ir_rejects_forged_schema_field_types_and_external_signatures() {
     let mut program = valid_program();
-    program.records = vec![
+    program.schemas.records = vec![
         wings_abi::RecordSchema {
             name: "A".into(),
             fields: vec![("text".into(), ValueType::StringRef)],

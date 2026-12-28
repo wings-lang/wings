@@ -278,7 +278,7 @@ fn measure(
     #[cfg(feature = "transfer-probe")]
     let slot_new_by_layout_per_op: Option<serde_json::Map<String, serde_json::Value>> = slot_delta
         .map(|delta| {
-            let records = &module.manifest().records;
+            let records = &module.manifest().schemas.records;
             let mut output = serde_json::Map::new();
             for (bucket, &count) in delta.new_slots_by_layout.iter().enumerate() {
                 if count != 0 {
