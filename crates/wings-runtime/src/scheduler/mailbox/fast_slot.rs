@@ -122,7 +122,8 @@ thread_local! {
 }
 
 pub(in crate::scheduler) struct EpochGuard {
-    slot: Option<*const ReaderSlot>,
+    slot: *const ReaderSlot,
+    depth: *const Cell<u32>,
     nested: bool,
 }
 
@@ -130,68 +131,85 @@ impl EpochGuard {
     /// Pins this thread into the RCU epoch so reclamation waits for the
     /// critical section to end. Nested pins (e.g. a mailbox producer already
     /// inside `with_mailbox`) cost only a thread-local counter bump.
+    ///
+    /// Stores the direct pointer to this thread's `depth: Cell<u32>` so `Drop`
+    /// decrements it directly without a second `THREAD_READER.try_with` TLS
+    /// lookup on every send/delivery.
     #[inline]
     pub(in crate::scheduler) fn pin() -> Option<Self> {
-        let result = THREAD_READER.try_with(|reader| {
-            let depth = reader.depth.get();
-            reader.depth.set(depth + 1);
-            if depth == 0 {
-                if reader.asymmetric {
-                    // Asymmetric RCU (Linux `membarrier(PRIVATE_EXPEDITED)`):
-                    // elides the hardware full fence on every cross-actor send;
-                    // `synchronize_readers` runs outside `Mutex<State>` and
-                    // issues one expedited process-wide barrier on retirement.
-                    // `Acquire` on `GLOBAL_EPOCH` is required on ARM64 so the
-                    // subsequent `entry.load(Acquire)` cannot reorder before
-                    // observing the epoch (free on x86-64 TSO).
-                    let epoch = GLOBAL_EPOCH.load(Ordering::Acquire);
-                    unsafe { &*reader.slot }
-                        .epoch
-                        .store(epoch, Ordering::Relaxed);
-                    compiler_fence(Ordering::SeqCst);
+        THREAD_READER
+            .try_with(|reader| {
+                let depth_val = reader.depth.get();
+                reader.depth.set(depth_val + 1);
+                if depth_val == 0 {
+                    if reader.asymmetric {
+                        // Asymmetric RCU (Linux `membarrier(PRIVATE_EXPEDITED)`):
+                        // elides the hardware full fence on every cross-actor send;
+                        // `synchronize_readers` runs outside `Mutex<State>` and
+                        // issues one expedited process-wide barrier on retirement.
+                        // `Acquire` on `GLOBAL_EPOCH` is required on ARM64 so the
+                        // subsequent `entry.load(Acquire)` cannot reorder before
+                        // observing the epoch (free on x86-64 TSO).
+                        let epoch = GLOBAL_EPOCH.load(Ordering::Acquire);
+                        unsafe { &*reader.slot }
+                            .epoch
+                            .store(epoch, Ordering::Relaxed);
+                        compiler_fence(Ordering::SeqCst);
+                    } else {
+                        // Without `membarrier` the pin must pair a full fence with
+                        // the writer's scan: a bare `store(SeqCst)` (`STLR` on
+                        // AArch64) followed by the `entry.load(Acquire)` (`LDAR`)
+                        // in `with_mailbox` does NOT order the store before the
+                        // load — ARMv8 lets the `LDAR` perform first, so a reclaimer
+                        // can miss the pin and free the mailbox while `f` still
+                        // dereferences it. The `fence(SeqCst)` below is a full
+                        // barrier (`dmb ish`) and pairs with the matching fence in
+                        // `synchronize_readers`: either the scan observes this pin
+                        // at `<= retired_epoch`, or this reader observes the null
+                        // entry and never touches the retired allocation.
+                        let epoch = GLOBAL_EPOCH.load(Ordering::Acquire);
+                        unsafe { &*reader.slot }
+                            .epoch
+                            .store(epoch, Ordering::Relaxed);
+                        std::sync::atomic::fence(Ordering::SeqCst);
+                    }
+                    Self {
+                        slot: reader.slot,
+                        depth: std::ptr::from_ref(&reader.depth),
+                        nested: false,
+                    }
                 } else {
-                    // Without `membarrier` the pin must pair a full fence with
-                    // the writer's scan: a bare `store(SeqCst)` (`STLR` on
-                    // AArch64) followed by the `entry.load(Acquire)` (`LDAR`)
-                    // in `with_mailbox` does NOT order the store before the
-                    // load — ARMv8 lets the `LDAR` perform first, so a reclaimer
-                    // can miss the pin and free the mailbox while `f` still
-                    // dereferences it. The `fence(SeqCst)` below is a full
-                    // barrier (`dmb ish`) and pairs with the matching fence in
-                    // `synchronize_readers`: either the scan observes this pin
-                    // at `<= retired_epoch`, or this reader observes the null
-                    // entry and never touches the retired allocation.
-                    let epoch = GLOBAL_EPOCH.load(Ordering::Acquire);
-                    unsafe { &*reader.slot }
-                        .epoch
-                        .store(epoch, Ordering::Relaxed);
-                    std::sync::atomic::fence(Ordering::SeqCst);
+                    Self {
+                        slot: reader.slot,
+                        depth: std::ptr::from_ref(&reader.depth),
+                        nested: true,
+                    }
                 }
-                (Some(reader.slot), false)
-            } else {
-                (Some(reader.slot), true)
-            }
-        });
-        result.ok().map(|(slot, nested)| Self { slot, nested })
+            })
+            .ok()
     }
 }
 
 impl Drop for EpochGuard {
     #[inline]
     fn drop(&mut self) {
-        if let Some(slot) = self.slot {
-            if !self.nested {
-                unsafe { &*slot }.epoch.store(0, Ordering::Release);
-            }
-            let _ = THREAD_READER.try_with(|reader| {
-                reader.depth.set(reader.depth.get().saturating_sub(1));
-            });
+        if !self.nested {
+            unsafe { &*self.slot }.epoch.store(0, Ordering::Release);
         }
+        // Safety: `EpochGuard` is `!Send` (holds raw pointers) and always
+        // drops on the same thread that created it while `THREAD_READER` is
+        // still alive (within the `with_mailbox` stack frame).
+        let depth = unsafe { &*self.depth };
+        depth.set(depth.get().saturating_sub(1));
     }
 }
 
 pub(in crate::scheduler) fn synchronize_readers(observation: Option<&locks::ContentionCounters>) {
     let retired_epoch = GLOBAL_EPOCH.fetch_add(1, Ordering::SeqCst);
+    let head = READER_HEAD.load(Ordering::Acquire);
+    if head.is_null() {
+        return;
+    }
     asymmetric_barrier::synchronize();
     if !asymmetric_barrier::is_enabled() {
         // Pair with the reader-side `fence(SeqCst)` in `EpochGuard::pin`: the
@@ -203,11 +221,11 @@ pub(in crate::scheduler) fn synchronize_readers(observation: Option<&locks::Cont
     let mut failures = 0u64;
     let mut yields = 0u64;
     let mut contended_at = None;
-    let mut cursor = READER_HEAD.load(Ordering::Acquire);
+    let mut cursor = head;
     while !cursor.is_null() {
         let slot = unsafe { &*cursor };
         loop {
-            let active = slot.epoch.load(Ordering::SeqCst);
+            let active = slot.epoch.load(Ordering::Acquire);
             if active == 0 || active > retired_epoch {
                 break;
             }
