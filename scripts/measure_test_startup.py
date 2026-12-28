@@ -34,7 +34,7 @@ def measure_cases(wings: Path, case_count: int) -> dict:
                 {
                     "name": "startup_bench",
                     "kind": "lib",
-                    "wings": "0.0.6",
+                    "wings": "0.0.7",
                     "entry": "src/lib.wings",
                 }
             )

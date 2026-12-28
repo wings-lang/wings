@@ -255,7 +255,7 @@ def verify_log_json_single_line(wings_log_dir: Path, wings: Path, runtime: Path,
             {
                 "name": "log_json_probe",
                 "kind": "app",
-                "wings": "0.0.6",
+                "wings": "0.0.7",
                 "entry": "main.wings",
                 "start": "Main",
                 "dependencies": {"log": {"path": "../log-json-lib"}},
