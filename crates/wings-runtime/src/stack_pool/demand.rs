@@ -31,40 +31,20 @@ pub(crate) struct CachedStack {
     reclaimed: bool,
 }
 
-#[cfg(unix)]
-fn reclaim_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
-    let start = mapping.limit().get().saturating_add(page_bytes);
-    let end = mapping.base().get();
-    if end <= start {
-        return;
-    }
-    if crate::native::memory::reclaim_pages(start as *mut u8, end - start) {
-        #[cfg(feature = "transfer-probe")]
-        super::probe::record_page_reclaim(end - start);
-    }
-}
-
-#[cfg(not(unix))]
-fn reclaim_stack_pages(_mapping: &DefaultStack, _page_bytes: usize) {}
-
-#[cfg(target_os = "macos")]
-fn reuse_stack_pages(mapping: &DefaultStack, page_bytes: usize) {
-    let start = mapping.limit().get().saturating_add(page_bytes);
-    let end = mapping.base().get();
-    if end > start {
-        let _ = crate::native::memory::reuse_pages(start as *mut u8, end - start);
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn reuse_stack_pages(_mapping: &DefaultStack, _page_bytes: usize) {}
-
-fn push_cached_stack(state: &mut DemandState, stack: CachedStack, page_bytes: usize) {
+fn push_cached_stack(
+    state: &mut DemandState,
+    stack: CachedStack,
+    page_bytes: usize,
+    has_unreclaimed: &std::sync::atomic::AtomicBool,
+) {
     if let Some(prev) = state.cached.last_mut()
         && !prev.reclaimed
     {
         reclaim_stack_pages(&prev.mapping, page_bytes);
         prev.reclaimed = true;
+    }
+    if !stack.reclaimed {
+        has_unreclaimed.store(true, std::sync::atomic::Ordering::Release);
     }
     #[cfg(feature = "transfer-probe")]
     super::probe::record_cache_push();
@@ -168,6 +148,7 @@ impl StackPool {
                     active: 0,
                     parked: 0,
                 })),
+                has_unreclaimed_cached: std::sync::atomic::AtomicBool::new(false),
             }),
             process: None,
         })
@@ -181,9 +162,13 @@ impl StackPool {
     /// not yet been advised back to the kernel. Safe to invoke when a worker
     /// enters an idle sleep window after traffic subsides.
     pub(crate) fn reclaim_idle_pages(&self) -> usize {
+        use std::sync::atomic::Ordering;
         let Some(demand) = self.inner.demand.as_ref() else {
             return 0;
         };
+        if !self.inner.has_unreclaimed_cached.load(Ordering::Acquire) {
+            return 0;
+        }
         let mut state = lock_unpoisoned(demand);
         let mut reclaimed = 0usize;
         for cached in &mut state.cached {
@@ -193,6 +178,9 @@ impl StackPool {
                 reclaimed += 1;
             }
         }
+        self.inner
+            .has_unreclaimed_cached
+            .store(false, Ordering::Release);
         reclaimed
     }
 
@@ -420,7 +408,12 @@ impl StackPool {
                     && let Some(accounting) = self.inner.accounting.as_ref()
                     && cached.charge.transfer(&accounting.tenant).is_ok()
                 {
-                    push_cached_stack(&mut state, cached, self.inner.page_bytes);
+                    push_cached_stack(
+                        &mut state,
+                        cached,
+                        self.inner.page_bytes,
+                        &self.inner.has_unreclaimed_cached,
+                    );
                 }
             }
             DirectStackLease::Borrowed {
@@ -564,6 +557,7 @@ impl PooledStack {
                     reclaimed: false,
                 },
                 self.pool.page_bytes,
+                &self.pool.has_unreclaimed_cached,
             );
             state.active = state.active.saturating_sub(1);
             #[cfg(feature = "transfer-probe")]

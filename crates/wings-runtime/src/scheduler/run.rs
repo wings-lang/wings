@@ -285,13 +285,16 @@ pub(super) fn worker(
                 // clearing `parked_mask` so we never disturb a solo-awake
                 // sibling worker.
                 worker.reclaim_idle_memory();
-                shared.run_queues.changed.rearm_parked(bit);
-                if !shared.run_queues.is_empty_seqcst(index)
-                    || (shared.run_queues.ready_mask.load(Ordering::SeqCst) & watch) != 0
-                    || shared.run_queues.has_stealable(index)
-                    || shared.has_stealable_suspended()
-                    || shared.run_queues.closed.load(Ordering::SeqCst)
+                if shared.run_queues.changed.rearm_parked(bit)
+                    && (!shared.run_queues.is_empty_seqcst(index)
+                        || (shared.run_queues.ready_mask.load(Ordering::SeqCst) & watch) != 0
+                        || shared.run_queues.has_stealable(index)
+                        || shared.has_stealable_suspended()
+                        || shared.run_queues.closed.load(Ordering::SeqCst))
                 {
+                    break;
+                }
+                if shared.run_queues.closed.load(Ordering::Acquire) {
                     break;
                 }
                 spin_window = (spin_window / 2).max(min_spin);

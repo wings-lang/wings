@@ -192,10 +192,15 @@ impl WorkerWakeHub {
 
     /// Clears a stale summoned bit while remaining parked (e.g. after a
     /// spurious wakeup or idle timeout where no work was observed).
-    pub(in crate::scheduler) fn rearm_parked(&self, bit: u32) {
+    /// Returns `true` if a summoned bit was actually set and cleared, avoiding
+    /// cross-core `SeqCst` RMW invalidations when the worker timed out quietly.
+    pub(in crate::scheduler) fn rearm_parked(&self, bit: u32) -> bool {
         let bit = bit & PARKED_BITS_MASK;
-        self.wake_state
-            .fetch_and(!(bit << SUMMONED_SHIFT), Ordering::SeqCst);
+        let summoned = bit << SUMMONED_SHIFT;
+        if (self.wake_state.load(Ordering::SeqCst) & summoned) == 0 {
+            return false;
+        }
+        (self.wake_state.fetch_and(!summoned, Ordering::SeqCst) & summoned) != 0
     }
 
     #[inline]
