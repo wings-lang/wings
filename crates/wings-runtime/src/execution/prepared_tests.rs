@@ -118,7 +118,8 @@ fn prepared_fiber_run_first_slice_completes_and_suspends() {
         None,
         64,
         64,
-        &cancellation,
+        cancellation.flag.word(),
+        || cancellation.clone(),
         None,
     ) {
         Ok(value) => value,
@@ -139,7 +140,8 @@ fn prepared_fiber_run_first_slice_completes_and_suspends() {
         None,
         64,
         1,
-        &cancellation,
+        cancellation.flag.word(),
+        || cancellation.clone(),
         None,
     ) {
         Err(task) => task,
@@ -183,7 +185,8 @@ fn prepared_fiber_missing_coroutine_reports_errors() {
         None,
         64,
         64,
-        &cancellation,
+        cancellation.flag.word(),
+        || cancellation.clone(),
         None,
     ) {
         Ok((_, snapshot, result)) => {

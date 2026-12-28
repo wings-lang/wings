@@ -441,17 +441,18 @@ impl ResourceAccount {
         if delta == 0 {
             return Ok(());
         }
-        self.try_add_dim(index, delta)?;
+        let shard = Some(thread_credit_shard());
+        self.try_add_dim_with_shard(index, delta, shard)?;
         if let Some(parent) = self.node.parent.as_ref() {
-            if let Err(exhaustion) = parent.try_add_dim(index, delta) {
-                self.sub_dim(index, delta);
+            if let Err(exhaustion) = parent.try_add_dim_with_shard(index, delta, shard) {
+                self.sub_dim_with_shard(index, delta, shard);
                 return Err(exhaustion);
             }
             if let Some(root) = parent.node.parent.as_ref()
-                && let Err(exhaustion) = root.try_add_dim(index, delta)
+                && let Err(exhaustion) = root.try_add_dim_with_shard(index, delta, shard)
             {
-                parent.sub_dim(index, delta);
-                self.sub_dim(index, delta);
+                parent.sub_dim_with_shard(index, delta, shard);
+                self.sub_dim_with_shard(index, delta, shard);
                 return Err(exhaustion);
             }
         }
@@ -462,11 +463,12 @@ impl ResourceAccount {
         if delta == 0 {
             return;
         }
-        self.sub_dim(index, delta);
+        let shard = Some(thread_credit_shard());
+        self.sub_dim_with_shard(index, delta, shard);
         if let Some(parent) = self.node.parent.as_ref() {
-            parent.sub_dim(index, delta);
+            parent.sub_dim_with_shard(index, delta, shard);
             if let Some(root) = parent.node.parent.as_ref() {
-                root.sub_dim(index, delta);
+                root.sub_dim_with_shard(index, delta, shard);
             }
         }
     }
@@ -488,7 +490,11 @@ impl ResourceAccount {
             && let Err(exhaustion) = self.try_add_requests(requests, Some(shard))
         {
             if delta != 0 {
-                self.sub_packed(packed_bytes(delta), packed_messages(delta));
+                self.sub_packed_with_shard(
+                    packed_bytes(delta),
+                    packed_messages(delta),
+                    Some(shard),
+                );
             }
             return Err(exhaustion);
         }
@@ -496,12 +502,12 @@ impl ResourceAccount {
     }
 
     #[inline]
-    fn sub_level(&self, bytes: u64, messages: u64, requests: u64) {
+    fn sub_level(&self, bytes: u64, messages: u64, requests: u64, shard: usize) {
         if bytes != 0 || messages != 0 {
-            self.sub_packed(bytes, messages);
+            self.sub_packed_with_shard(bytes, messages, Some(shard));
         }
         if requests != 0 {
-            self.sub_requests(requests);
+            self.sub_requests_with_shard(requests, Some(shard));
         }
     }
 
@@ -527,14 +533,14 @@ impl ResourceAccount {
         self.try_add_level(delta, requests, shard)?;
         if let Some(parent) = self.node.parent.as_ref() {
             if let Err(exhaustion) = parent.try_add_level(delta, requests, shard) {
-                self.sub_level(bytes, messages, requests);
+                self.sub_level(bytes, messages, requests, shard);
                 return Err(exhaustion);
             }
             if let Some(root) = parent.node.parent.as_ref()
                 && let Err(exhaustion) = root.try_add_level(delta, requests, shard)
             {
-                parent.sub_level(bytes, messages, requests);
-                self.sub_level(bytes, messages, requests);
+                parent.sub_level(bytes, messages, requests, shard);
+                self.sub_level(bytes, messages, requests, shard);
                 return Err(exhaustion);
             }
         }
@@ -542,11 +548,12 @@ impl ResourceAccount {
     }
 
     pub(super) fn refund_packed_all(&self, bytes: u64, messages: u64, requests: u64) {
-        self.sub_level(bytes, messages, requests);
+        let shard = thread_credit_shard();
+        self.sub_level(bytes, messages, requests, shard);
         if let Some(parent) = self.node.parent.as_ref() {
-            parent.sub_level(bytes, messages, requests);
+            parent.sub_level(bytes, messages, requests, shard);
             if let Some(root) = parent.node.parent.as_ref() {
-                root.sub_level(bytes, messages, requests);
+                root.sub_level(bytes, messages, requests, shard);
             }
         }
     }

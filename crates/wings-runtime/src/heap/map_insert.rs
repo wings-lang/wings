@@ -52,6 +52,97 @@ fn merge_two_entries(
     }
 }
 
+/// Builds an immutable HAMT node directly from a deduplicated slice of
+/// `MapEntry` values in one pass without creating intermediate root versions
+/// or temporary heap slots.
+pub(super) fn build_hamt_bulk(
+    entries: &[MapEntry],
+    shift: u32,
+    account: &ResourceAccount,
+    charge: &mut Option<Reservation>,
+) -> Result<HamtNodeRef, u32> {
+    if entries.len() <= FLAT_MAP_MAX_ENTRIES {
+        return HamtNodeRef::new_flat(entries, account, charge);
+    }
+    if shift >= 64 {
+        return HamtNodeRef::new_collision(entries[0].hash, entries, account, charge);
+    }
+    let mut bucket_counts = [0u16; HAMT_WIDTH];
+    for &entry in entries {
+        bucket_counts[bucket(entry.hash, shift) as usize] += 1;
+    }
+    let mut bitmap = 0u32;
+    let mut entry_bitmap = 0u32;
+    let mut entry_count = 0usize;
+    let mut child_count = 0usize;
+    for (slot_idx, &cnt) in bucket_counts.iter().enumerate() {
+        if cnt > 0 {
+            bitmap |= 1u32 << slot_idx;
+            if cnt == 1 {
+                entry_bitmap |= 1u32 << slot_idx;
+                entry_count += 1;
+            } else {
+                child_count += 1;
+            }
+        }
+    }
+    let mut staged_entries = [MapEntry {
+        hash: 0,
+        key: 0,
+        value: 0,
+    }; HAMT_WIDTH];
+    let mut staged_children: [Option<HamtNodeRef>; HAMT_WIDTH] = [const { None }; HAMT_WIDTH];
+    let mut entry_idx = 0usize;
+    let mut child_idx = 0usize;
+    let mut bucket_buf = Vec::new();
+    for (nibble, &cnt) in bucket_counts.iter().enumerate() {
+        if cnt == 0 {
+            continue;
+        }
+        if cnt == 1 {
+            for &entry in entries {
+                if bucket(entry.hash, shift) as usize == nibble {
+                    staged_entries[entry_idx] = entry;
+                    entry_idx += 1;
+                    break;
+                }
+            }
+        } else {
+            bucket_buf.clear();
+            bucket_buf
+                .try_reserve(usize::from(cnt))
+                .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
+            for &entry in entries {
+                if bucket(entry.hash, shift) as usize == nibble {
+                    bucket_buf.push(entry);
+                }
+            }
+            let sub = build_hamt_bulk(&bucket_buf, next_shift(shift), account, charge)?;
+            staged_children[child_idx] = Some(sub);
+            child_idx += 1;
+        }
+    }
+    HamtNodeRef::new_branch_from_init(
+        bitmap,
+        entry_bitmap,
+        entry_count,
+        child_count,
+        account,
+        charge,
+        |dst_entries, dst_children| {
+            for (target, entry) in dst_entries.iter_mut().zip(&staged_entries[..entry_count]) {
+                target.write(*entry);
+            }
+            for (target, child) in dst_children
+                .iter_mut()
+                .zip(&mut staged_children[..child_count])
+            {
+                target.write(child.take().expect("staged child"));
+            }
+        },
+    )
+}
+
 fn build_branch_from_entries(
     entries: &[MapEntry],
     shift: u32,

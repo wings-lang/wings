@@ -111,11 +111,8 @@ impl Shared {
                 };
                 let mut local_bytes = std::mem::take(&mut bytes);
                 let local_lists = std::mem::take(&mut lists);
-                if local_bytes.transfer(&mailbox.inner.account).is_err() {
-                    self.timers.release_slot();
-                    return Err(wings_abi::SUBMIT_REJECT_TARGET_FULL);
-                }
-                let charge_bytes = match mailbox.inner.account.reserve_envelope_raw(
+                let charge_bytes = match local_bytes.admit_into_envelope(
+                    &mailbox.inner.account,
                     std::mem::size_of::<Envelope>() as u64
                         + MessageArguments::overflow_bytes(arguments.len())
                         + local_lists.overflow_bytes(),

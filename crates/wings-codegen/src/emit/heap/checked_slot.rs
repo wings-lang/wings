@@ -89,8 +89,11 @@ impl CheckedSlotCache {
             | Operation::TailRefs(_)
             | Operation::MapLen(_)
             | Operation::BytesLen(_)
+            | Operation::ByteAt(_, _)
+            | Operation::ReadI64Be(_, _)
             | Operation::StringLen(_)
-            | Operation::IsEmptyInts(_) => {}
+            | Operation::IsEmptyInts(_)
+            | Operation::ListCursor(..) => {}
             Operation::Stdlib { function, .. }
                 if crate::emit::is_pure_scalar_stdlib(*function)
                     || *function == wings_stdlib::Runtime::ByteLen => {}
@@ -171,6 +174,128 @@ pub(super) fn emit_inline_slot_read(
     let params = builder.block_params(done_block).to_vec();
     checked_slots.insert(reg, expected_layout, params[1]);
     params[0]
+}
+
+/// Emits zero-call inline fast paths for `BytesLen`, `ByteAt`, and `ReadI64Be`
+/// using `(data_ptr, data_len)` cached in `Slot::inline_fields[0..2]` for
+/// `HEAP_LAYOUT_BYTES` slots, reusing any dominated checked slot pointer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_inline_bytes_read(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: types::Type,
+    context: Value,
+    reg: usize,
+    reference: Value,
+    index: Option<Value>,
+    width: usize,
+    guarded: bool,
+    checked_slots: &mut CheckedSlotCache,
+    slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
+) -> Value {
+    let slow_block = builder.create_block();
+    builder.set_cold_block(slow_block);
+    let done_block = builder.create_block();
+    builder.append_block_param(done_block, types::I64);
+
+    let cached = checked_slots.lookup(reg, wings_abi::HEAP_LAYOUT_BYTES);
+    let slot_ptr = if let Some(cached_ptr) = cached {
+        let fast_block = builder.create_block();
+        let has_ptr = builder.ins().icmp_imm(IntCC::NotEqual, cached_ptr, 0);
+        builder
+            .ins()
+            .brif(has_ptr, fast_block, &[], slow_block, &[]);
+        builder.switch_to_block(fast_block);
+        cached_ptr
+    } else {
+        builder.append_block_param(done_block, pointer_type);
+        emit_inline_slot_checked(
+            builder,
+            pointer_type,
+            context,
+            reference,
+            slow_block,
+            |builder, slot_layout| {
+                builder.ins().icmp_imm(
+                    IntCC::Equal,
+                    slot_layout,
+                    i64::from(wings_abi::HEAP_LAYOUT_BYTES),
+                )
+            },
+        )
+        .0
+    };
+    let data_len = builder.ins().load(
+        types::I64,
+        MemFlags::new(),
+        slot_ptr,
+        wings_abi::HEAP_SLOT_INLINE_OFFSET + 8,
+    );
+    let result = if let Some(index_val) = index {
+        if !guarded {
+            let bounds_ok = if width == 1 {
+                builder
+                    .ins()
+                    .icmp(IntCC::UnsignedLessThan, index_val, data_len)
+            } else {
+                let min_len = builder.ins().icmp_imm(
+                    IntCC::UnsignedGreaterThanOrEqual,
+                    data_len,
+                    width as i64,
+                );
+                let max_idx = builder.ins().iadd_imm(data_len, -(width as i64));
+                let in_range =
+                    builder
+                        .ins()
+                        .icmp(IntCC::UnsignedLessThanOrEqual, index_val, max_idx);
+                builder.ins().band(min_len, in_range)
+            };
+            let fast_load = builder.create_block();
+            builder
+                .ins()
+                .brif(bounds_ok, fast_load, &[], slow_block, &[]);
+            builder.switch_to_block(fast_load);
+        }
+        let data_ptr = builder.ins().load(
+            pointer_type,
+            MemFlags::new(),
+            slot_ptr,
+            wings_abi::HEAP_SLOT_INLINE_OFFSET,
+        );
+        let offset = if pointer_type == types::I64 {
+            index_val
+        } else {
+            builder.ins().ireduce(pointer_type, index_val)
+        };
+        let elem_ptr = builder.ins().iadd(data_ptr, offset);
+        if width == 1 {
+            builder
+                .ins()
+                .uload8(types::I64, MemFlags::new(), elem_ptr, 0)
+        } else {
+            let raw = builder.ins().load_unaligned(types::I64, elem_ptr, 0);
+            builder.ins().bswap(raw)
+        }
+    } else {
+        data_len
+    };
+    if cached.is_some() {
+        builder.ins().jump(done_block, &[result]);
+        builder.switch_to_block(slow_block);
+        let slow_val = slow_fallback(builder);
+        builder.ins().jump(done_block, &[slow_val]);
+        builder.switch_to_block(done_block);
+        builder.block_params(done_block)[0]
+    } else {
+        builder.ins().jump(done_block, &[result, slot_ptr]);
+        builder.switch_to_block(slow_block);
+        let slow_val = slow_fallback(builder);
+        let null_ptr = builder.ins().iconst(pointer_type, 0);
+        builder.ins().jump(done_block, &[slow_val, null_ptr]);
+        builder.switch_to_block(done_block);
+        let params = builder.block_params(done_block).to_vec();
+        checked_slots.insert(reg, wings_abi::HEAP_LAYOUT_BYTES, params[1]);
+        params[0]
+    }
 }
 
 #[cfg(test)]

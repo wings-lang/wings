@@ -45,6 +45,20 @@ struct RequestShard {
     earliest_ns: AtomicU64,
     ready_len: AtomicUsize,
     active_len: AtomicUsize,
+    /// Approximate bloom filter of actor `pid.slot` values (both `owner` and
+    /// `target`) currently participating in any live request in this shard.
+    /// Rebuilt lazily or cleared when `active_count == 0`, and set on every
+    /// `stage_claim` so `retire_actor` skips shards that cannot contain `pid`
+    /// without acquiring the shard mutex.
+    actor_bloom: [AtomicU64; 4],
+}
+
+#[inline]
+fn actor_bloom_word_mask(slot: u32) -> (usize, u64) {
+    // Mix low/high bits of slot index into 256 bloom bits (4 x u64).
+    let mixed = slot.wrapping_mul(0x9E37_79B1) ^ (slot >> 16);
+    let idx = (mixed as usize) & 255;
+    (idx >> 6, 1u64 << (idx & 63))
 }
 
 struct RequestShardInner {
@@ -292,6 +306,7 @@ impl RequestHub {
                 earliest_ns: AtomicU64::new(u64::MAX),
                 ready_len: AtomicUsize::new(0),
                 active_len: AtomicUsize::new(0),
+                actor_bloom: std::array::from_fn(|_| AtomicU64::new(0)),
             });
         }
         Ok(Arc::new(Self {
@@ -339,8 +354,29 @@ impl RequestHub {
     }
 
     #[inline]
-    fn sync_shard_counts(&self, shard: &RequestShard, inner: &RequestShardInner) {
+    fn record_shard_actor(&self, shard: &RequestShard, slot: u32) {
+        let (word, mask) = actor_bloom_word_mask(slot);
+        if (shard.actor_bloom[word].load(Ordering::Relaxed) & mask) == 0 {
+            shard.actor_bloom[word].fetch_or(mask, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    fn shard_may_contain_actor(&self, shard: &RequestShard, slot: u32) -> bool {
+        let (word, mask) = actor_bloom_word_mask(slot);
+        (shard.actor_bloom[word].load(Ordering::Acquire) & mask) != 0
+    }
+
+    #[inline]
+    fn sync_shard_counts(&self, shard: &RequestShard, inner: &RequestShardInner) -> bool {
         let (new_active, new_ready, earliest) = inner.summary(self);
+        if new_active == 0 {
+            for word in &shard.actor_bloom {
+                if word.load(Ordering::Relaxed) != 0 {
+                    word.store(0, Ordering::Release);
+                }
+            }
+        }
         let prev_active = shard.active_len.swap(new_active, Ordering::AcqRel);
         if new_active > prev_active {
             self.active_total
@@ -357,7 +393,8 @@ impl RequestHub {
             self.ready_total
                 .fetch_sub(prev_ready - new_ready, Ordering::AcqRel);
         }
-        shard.earliest_ns.store(earliest, Ordering::Release);
+        let prev_earliest = shard.earliest_ns.swap(earliest, Ordering::AcqRel);
+        prev_earliest != earliest
     }
 
     #[inline]
@@ -454,18 +491,22 @@ impl RequestHub {
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let owner_slot = pending.owner.slot;
+        let target_slot = pending.target.slot;
         if pending.completion.is_some() {
             self.completions_pending.fetch_add(1, Ordering::AcqRel);
         }
         inner.slots[local_idx].pending = Some(pending);
         inner.refresh_slot_bits_indexed(self, local_idx);
+        self.record_shard_actor(shard, owner_slot);
+        self.record_shard_actor(shard, target_slot);
         self.sync_shard_counts(shard, &inner);
     }
 
     /// Commits a staged request after the target mailbox accepted its envelope.
     /// If a fast peer worker already completed the reply (or target retired)
     /// during the push window, returns `Some(ReadyDelivery)` for immediate delivery.
-    pub(super) fn finish_stage(&self, global_index: usize) -> Option<ReadyDelivery> {
+    pub(super) fn finish_stage(&self, global_index: usize) -> (Option<ReadyDelivery>, bool) {
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -490,8 +531,8 @@ impl RequestHub {
             }
         }
         inner.retire_local(self, local_idx);
-        self.sync_shard_counts(shard, &inner);
-        ready
+        let deadline_changed = self.sync_shard_counts(shard, &inner);
+        (ready, deadline_changed)
     }
 
     pub(super) fn disarm_and_abort(&self, global_index: usize) -> Option<Pending> {
@@ -543,6 +584,10 @@ impl RequestHub {
             .as_ref()
             .is_some_and(|p| p.completion.is_some());
         let res = f(&mut inner.slots[local_idx]);
+        if let Some(p) = inner.slots[local_idx].pending.as_ref() {
+            self.record_shard_actor(shard, p.owner.slot);
+            self.record_shard_actor(shard, p.target.slot);
+        }
         let has_comp = inner.slots[local_idx]
             .pending
             .as_ref()
@@ -689,12 +734,13 @@ mod tests {
                 )
                 .unwrap();
             assert!(hub.attach_deferred(key, token));
-            assert!(hub.finish_stage(index).is_none());
+            assert!(hub.finish_stage(index).0.is_none());
             match round % 4 {
                 0 => {
                     let delivery = hub
                         .cancel_for_fast_delivery(caller, capability)
                         .unwrap()
+                        .0
                         .unwrap();
                     assert_eq!(delivery.outcome, RequestOutcome::Cancelled);
                     hub.finish_fast_delivery(index, generation);
@@ -713,6 +759,7 @@ mod tests {
                             start.wait();
                             hub.cancel_for_fast_delivery(caller, capability)
                                 .unwrap()
+                                .0
                                 .map(|delivery| delivery.outcome)
                         });
                         let mut batch = [const { None }; super::EXPIRY_BATCH];
@@ -871,7 +918,7 @@ mod tests {
                     context: None,
                 });
                 hub.stage_claim(index, request);
-                assert!(hub.finish_stage(index).is_none());
+                assert!(hub.finish_stage(index).0.is_none());
             }
         }
         for round in 0..3 {

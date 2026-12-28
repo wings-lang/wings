@@ -541,8 +541,8 @@ pub(super) fn delayed_envelope(
     mut bytes: BytePayload,
     reply: Reply,
 ) -> Result<Envelope, crate::RuntimeError> {
-    bytes.transfer(actor.account())?;
-    let charge_bytes = actor.account().reserve_envelope_raw(
+    let charge_bytes = bytes.admit_into_envelope(
+        actor.account(),
         std::mem::size_of::<Envelope>() as u64
             + MessageArguments::overflow_bytes(arguments.len())
             + lists.overflow_bytes(),

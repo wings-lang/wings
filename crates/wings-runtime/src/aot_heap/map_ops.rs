@@ -59,10 +59,9 @@ impl AotHeap {
     fn stored_map_entries(&self, reference: crate::HeapRef) -> Option<Vec<(i64, i64)>> {
         let map = self.heap.map(reference).ok()?;
         let mut entries = Vec::with_capacity(map.len());
-        for index in 0..map.len() {
-            let entry = map.entry_at(index)?;
+        map.visit_all(&mut |entry| {
             entries.push((entry.key as i64, entry.value as i64));
-        }
+        });
         Some(entries)
     }
 
@@ -211,7 +210,7 @@ unsafe fn keys_equal(
     }
 }
 
-unsafe fn commit_prepared_map(
+pub(super) unsafe fn commit_prepared_map(
     context: &mut ScalarContext,
     pointer: *mut AotHeap,
     prepared: PreparedMap,

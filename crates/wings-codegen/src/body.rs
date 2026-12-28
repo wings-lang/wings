@@ -73,7 +73,14 @@ pub(super) fn try_compile_inline_body(
     builder.switch_to_block(entry);
     let mut parameters = builder.block_params(entry).to_vec();
     let context_ptr = builder.context_parameter(pointer_type);
-    frame::emit_fault_push(&mut builder, pointer_type, context_ptr, fault_frame);
+    let deferred_fault_frame = frame::enter_fault_frame(
+        &mut builder,
+        pointer_type,
+        context_ptr,
+        kind,
+        function,
+        fault_frame,
+    );
     let visible_parameters = match kind {
         BodyKind::Procedure { arity, .. } => arity,
         _ => 5,
@@ -187,14 +194,17 @@ pub(super) fn try_compile_inline_body(
                     emit_poll!(&pre_live, deferred_steps as i64);
                     deferred_steps = 0;
                 }
-                // No work separates a backedge from the next header poll.
-                // Charge the same header on every incoming edge, including continue.
+                // Charge pure-scalar loop headers once on entry and on every
+                // backedge (`EndLoop` / `Continue`), publishing pre-loop roots.
                 let mut header_steps = 0;
-                if !block_terminated && roots.is_none() {
+                if !block_terminated {
                     let start = index + initials.len();
-                    header_steps = control::scalar_header_steps(function, analysis, start);
+                    header_steps =
+                        control::scalar_header_steps(function, analysis, start, roots.is_some());
                     if header_steps != 0 {
-                        emit_poll!(&[], header_steps as i64);
+                        let pre_live =
+                            crate::emit::remap_pre_loop_roots(&plan.at[index], index, initials);
+                        emit_poll!(&pre_live, header_steps as i64);
                         prepaid_until = start + header_steps - 1;
                     }
                 }
@@ -334,31 +344,7 @@ pub(super) fn try_compile_inline_body(
                 self_loop_header,
                 &mut block_terminated,
             ),
-            Operation::SendSelf { .. }
-            | Operation::SendAfterSelf { .. }
-            | Operation::Send { .. }
-            | Operation::SendActor { .. }
-            | Operation::SendAfter { .. }
-            | Operation::SendAfterActor { .. }
-            | Operation::Monitor { .. }
-            | Operation::Hostcall { .. }
-            | Operation::AsyncHostcall { .. }
-            | Operation::SelfPid
-            | Operation::StopSelf
-            | Operation::SpawnSelf { .. }
-            | Operation::SpawnActor { .. }
-            | Operation::Request { .. }
-            | Operation::RequestActor { .. }
-            | Operation::CancelRequest(_)
-            | Operation::CancelTimer(_)
-            | Operation::Demonitor(_)
-            | Operation::DeferReply
-            | Operation::CompleteReply { .. }
-            | Operation::SuperviseSpawn { .. }
-            | Operation::SuperviseChildPid { .. }
-            | Operation::SuperviseStartDynamic { .. }
-            | Operation::SuperviseStopDynamic { .. }
-            | Operation::SuperviseDynamicCount => effects::emit_effect_op(
+            ref op if op.is_effect() => effects::emit_effect_op(
                 &mut builder,
                 pointer_type,
                 context_ptr,
@@ -367,7 +353,7 @@ pub(super) fn try_compile_inline_body(
                 effect_signature,
                 effect_arguments,
                 function,
-                &instruction.operation,
+                op,
                 instruction.ty,
                 &registers,
                 exit,
@@ -430,6 +416,7 @@ pub(super) fn try_compile_inline_body(
                 roots,
                 exit,
                 &mut block_terminated,
+                deferred_fault_frame.is_some(),
             ),
             Operation::If(condition) => control::emit_if(
                 &mut builder,
@@ -576,6 +563,7 @@ pub(super) fn try_compile_inline_body(
     }
     frame::emit_epilogue(
         builder,
+        pointer_type,
         kind,
         function,
         &registers,
@@ -584,6 +572,7 @@ pub(super) fn try_compile_inline_body(
         context_ptr,
         budget,
         block_terminated,
+        deferred_fault_frame,
     );
     if matches!(kind, BodyKind::InlineLeafHandler { .. }) {
         frame::try_finalize_inline_function(module, identifier, &mut context, max_frame_bytes)

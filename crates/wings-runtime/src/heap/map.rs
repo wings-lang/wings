@@ -56,6 +56,6 @@ pub(super) enum NodeKind {
     Collision = 2,
 }
 
-pub(super) use super::map_insert::insert_into_node;
+pub(super) use super::map_insert::{build_hamt_bulk, insert_into_node};
 pub(super) use super::map_node::HamtNodeRef;
 pub(super) use super::map_remove::{RemoveOutcome, release_map_nodes, remove_from_node};

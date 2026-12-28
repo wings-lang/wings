@@ -125,7 +125,6 @@ impl PreparedDirect {
         let entry = module.inner.entries[handler];
         let status = unsafe { wings_abi::call_scalar_entry(entry, old_state, arguments, ctx) };
         let output = ctx.output;
-        let fault_stack = ctx.fault_stack;
         let inline_heap_writes = ctx.heap_inline_allocs != 0;
         #[cfg(feature = "transfer-probe")]
         let inline_heap_writes = inline_heap_writes || ctx.heap_inline_reuses != 0;
@@ -146,6 +145,11 @@ impl PreparedDirect {
             // re-sync `heap_free_hint` / table pointers for the next batch step.
             unsafe { AotHeap::sync_to_context_ptr(ctx) };
         }
+        let fault_stack = if result.is_err() {
+            ctx.fault_stack
+        } else {
+            FaultStack::default()
+        };
         let snapshot = ExecutionSnapshot {
             phase: if result.is_ok() {
                 ExecutionPhase::Complete
@@ -251,7 +255,8 @@ impl PreparedFiber {
         payload: Option<crate::scheduler::BoxedEnvelopePayload>,
         max_steps: u64,
         slice_steps: u64,
-        cancellation: &CancellationToken,
+        cancellation: &crate::control_flag::FlagWord,
+        make_cancellation: impl FnOnce() -> CancellationToken,
         inline: Option<crate::scheduler::EffectSendTarget>,
     ) -> Result<
         (
@@ -271,7 +276,7 @@ impl PreparedFiber {
             argument_count: arguments.len(),
             max_steps,
             slice_remaining: Some(slice_steps),
-            cancellation: cancellation.flag.word_ptr(),
+            cancellation: std::ptr::from_ref(cancellation),
             heap: process.heap.take(),
             effects_enabled: true,
             inline,
@@ -341,7 +346,7 @@ impl PreparedFiber {
                 if let Some(requested_at) = checkpoint.yield_requested {
                     fibers.preemption.confirm_yield(requested_at);
                 }
-                self.active._cancellation = Some(cancellation.clone());
+                self.active._cancellation = Some(make_cancellation());
                 let snapshot = ExecutionSnapshot {
                     phase: ExecutionPhase::Suspended,
                     fault: None,

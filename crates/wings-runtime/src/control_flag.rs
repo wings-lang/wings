@@ -100,7 +100,7 @@ impl FlagWord {
 
     pub(crate) fn signal(&self, bit: u32) {
         let _guard = self.lock_guard();
-        self.value.store(1, Ordering::Release);
+        self.value.store(1, Ordering::SeqCst);
         let packed = self.load_locked();
         if packed == 0 {
             return;
@@ -136,6 +136,19 @@ impl FlagWord {
         let target_addr = std::ptr::from_ref(target) as usize;
         debug_assert_eq!(target_addr & (TAG_MASK | LOCK_BIT), 0);
         let tag = if bit == CONTROL_YIELD_REQUESTED { 2 } else { 0 };
+        // Uncontended single-mirror fast path: CAS `0 -> (target_addr | tag)`
+        // with `SeqCst` so `signal()`'s `SeqCst` store/load cannot miss this
+        // mirror (Dekker ordering), avoiding lock acquire + unlock (2 RMWs -> 1).
+        if self
+            .mirror_ptr
+            .compare_exchange(0, target_addr | tag, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+        {
+            if self.value.load(Ordering::SeqCst) != 0 {
+                target.fetch_or(bit, Ordering::Release);
+            }
+            return;
+        }
         let _guard = self.lock_guard();
         let cur = self.load_locked();
         if cur == 0 {
@@ -155,13 +168,27 @@ impl FlagWord {
             debug_assert_eq!(raw & (TAG_MASK | LOCK_BIT), 0);
             self.store_locked(raw | MULTI_MIRROR_TAG);
         }
-        if self.value.load(Ordering::Acquire) != 0 {
+        if self.value.load(Ordering::SeqCst) != 0 {
             target.fetch_or(bit, Ordering::Release);
         }
     }
 
     fn detach(&self, target: *const AtomicU32) {
         let target_addr = target as usize;
+        // Uncontended single-mirror fast path: CAS `(target_addr | tag) -> 0`
+        // in one atomic RMW. Because `LOCK_BIT == 0` in the expected value,
+        // this CAS fails whenever `signal()`/`swap_clear()` holds `LOCK_BIT`,
+        // ensuring `target` cannot be freed while `signal()` dereferences it.
+        let cur = self.mirror_ptr.load(Ordering::Relaxed);
+        if (cur & (LOCK_BIT | MULTI_MIRROR_TAG)) == 0
+            && (cur & PTR_MASK) == target_addr
+            && self
+                .mirror_ptr
+                .compare_exchange(cur, 0, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            return;
+        }
         let _guard = self.lock_guard();
         let cur = self.load_locked();
         if cur == 0 {

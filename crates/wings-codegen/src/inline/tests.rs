@@ -698,3 +698,125 @@ fn optimize_procedures_constant_folds_even_without_inlining() {
         Operation::Constant(5)
     ));
 }
+
+#[test]
+fn early_return_guard_clause_inlines_as_branch() {
+    // fn clamped(x: int) -> int { if x < 0 { return 0 } else { () }; x + 1 }
+    let callee = Procedure {
+        name: "clamped".into(),
+        parameters: vec![("x".into(), ValueType::Int)],
+        result: ValueType::Int,
+        function: Function {
+            instructions: vec![
+                int(Operation::Argument(0)), // 0: x
+                int(Operation::Constant(0)), // 1: 0
+                inst(
+                    ValueType::Bool,
+                    Operation::Compare(wings_ir::Comparison::Less, 0, 1),
+                ), // 2: x < 0
+                inst(ValueType::Unit, Operation::If(2)), // 3
+                inst(ValueType::Unit, Operation::Return { state: 1, reply: 1 }), // 4: return 0
+                inst(ValueType::Unit, Operation::Else(vec![1])), // 5
+                inst(ValueType::Unit, Operation::Constant(0)), // 6
+                inst(ValueType::Unit, Operation::EndIf(vec![6])), // 7
+                int(Operation::Constant(1)), // 8: 1
+                int(Operation::Binary(Operator::Add, 0, 8)), // 9: x + 1
+            ],
+            state: 9,
+            reply: 9,
+        },
+        source_line: None,
+    };
+    let caller = Function {
+        instructions: vec![
+            int(Operation::Constant(5)),
+            int(Operation::Call {
+                function: 0,
+                arguments: vec![0],
+            }),
+        ],
+        state: 1,
+        reply: 1,
+    };
+    let mut inlined = inline_small_leaf_calls(&caller, &[callee]);
+    assert!(!inlined.instructions.iter().any(|i| matches!(
+        i.operation,
+        Operation::Call { .. } | Operation::Return { .. }
+    )));
+    crate::constfold::optimize_function(&mut inlined);
+    assert!(matches!(
+        inlined.instructions[inlined.reply].operation,
+        Operation::Constant(6)
+    ));
+}
+
+#[test]
+fn per_call_site_root_budget_inlines_light_site_even_when_heavy_site_overflows() {
+    let mut heavy_insts = Vec::new();
+    for _ in 0..30 {
+        heavy_insts.push(inst(ValueType::ListRef, Operation::EmptyInts));
+    }
+    heavy_insts.push(inst(
+        ValueType::RecordRef(0),
+        Operation::RecordNew {
+            schema: 0,
+            arguments: (0..30).collect(),
+        },
+    ));
+    let heavy = Procedure {
+        name: "heavy".into(),
+        parameters: vec![],
+        result: ValueType::RecordRef(0),
+        function: Function {
+            instructions: heavy_insts,
+            state: 30,
+            reply: 30,
+        },
+        source_line: None,
+    };
+    let light = adder_procedure();
+    let mut caller_insts = Vec::new();
+    for _ in 0..40 {
+        caller_insts.push(inst(ValueType::ListRef, Operation::EmptyInts));
+    }
+    let a = caller_insts.len();
+    caller_insts.push(int(Operation::Constant(1)));
+    let b = caller_insts.len();
+    caller_insts.push(int(Operation::Constant(2)));
+    // Light call should inline even though 40 caller roots are live!
+    caller_insts.push(int(Operation::Call {
+        function: 1,
+        arguments: vec![a, b],
+    }));
+    // Heavy call (40 + 30 > 64) must remain a call.
+    caller_insts.push(inst(
+        ValueType::RecordRef(0),
+        Operation::Call {
+            function: 0,
+            arguments: vec![],
+        },
+    ));
+    caller_insts.push(inst(
+        ValueType::RecordRef(0),
+        Operation::RecordNew {
+            schema: 0,
+            arguments: (0..40).collect(),
+        },
+    ));
+    let last = caller_insts.len() - 1;
+    let caller = Function {
+        instructions: caller_insts,
+        state: last,
+        reply: last,
+    };
+    let inlined = inline_small_leaf_calls(&caller, &[heavy, light]);
+    let remaining_calls: Vec<usize> = inlined
+        .instructions
+        .iter()
+        .filter_map(|i| match i.operation {
+            Operation::Call { function, .. } => Some(function),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(remaining_calls, vec![0]);
+}

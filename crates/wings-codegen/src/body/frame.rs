@@ -48,6 +48,34 @@ pub(super) fn emit_fault_push(
     builder.ins().store(MemFlags::new(), value, address, 0);
 }
 
+/// Enters the managed fault-stack frame for a body. For leaf bodies (no
+/// managed `Call` instructions), returns `Some(frame)` so the frame id is only
+/// written on the cold error-exit path and the hot success path performs zero
+/// fault-stack memory traffic.
+pub(super) fn enter_fault_frame(
+    builder: &mut FunctionBuilder<'_>,
+    pointer_type: types::Type,
+    context_ptr: Value,
+    kind: BodyKind,
+    function: &Function,
+    frame: u32,
+) -> Option<u32> {
+    let defer = match kind {
+        BodyKind::LeafHandler | BodyKind::InlineLeafHandler { .. } => true,
+        BodyKind::Procedure { .. } => !function
+            .instructions
+            .iter()
+            .any(|inst| matches!(inst.operation, Operation::Call { .. })),
+        BodyKind::Handler => false,
+    };
+    if defer {
+        Some(frame)
+    } else {
+        emit_fault_push(builder, pointer_type, context_ptr, frame);
+        None
+    }
+}
+
 /// Pops one successful managed frame. Error exits intentionally keep their
 /// frames so the runtime can report the faulting call chain.
 pub(super) fn emit_fault_pop(builder: &mut FunctionBuilder<'_>, context_ptr: Value) {
@@ -282,6 +310,39 @@ fn heap_scratch_bytes(function: &Function, elided: &[bool]) -> u32 {
     }
 }
 
+fn effect_scratch_bytes(function: &Function) -> Option<u32> {
+    let max_words = function
+        .instructions
+        .iter()
+        .filter(|instruction| instruction.operation.is_effect())
+        .map(|instruction| match &instruction.operation {
+            Operation::SendSelf { arguments, .. }
+            | Operation::SendAfterSelf { arguments, .. }
+            | Operation::Send { arguments, .. }
+            | Operation::SendActor { arguments, .. }
+            | Operation::SendAfter { arguments, .. }
+            | Operation::SendAfterActor { arguments, .. }
+            | Operation::Hostcall { arguments, .. }
+            | Operation::SpawnSelf { arguments }
+            | Operation::SpawnActor { arguments, .. }
+            | Operation::SuperviseSpawn { arguments, .. }
+            | Operation::SuperviseStartDynamic { arguments, .. } => arguments.len(),
+            Operation::Request {
+                arguments, context, ..
+            }
+            | Operation::RequestActor {
+                arguments, context, ..
+            }
+            | Operation::AsyncHostcall {
+                arguments, context, ..
+            } => arguments.len() + context.len(),
+            Operation::CompleteReply { .. } => 1,
+            _ => 0,
+        })
+        .max()?;
+    Some((max_words.max(1) * 8) as u32 + EFFECT_ARGUMENT_OFFSET as u32)
+}
+
 pub(super) fn setup_call_scratches(
     builder: &mut FunctionBuilder<'_>,
     pointer_type: types::Type,
@@ -294,23 +355,17 @@ pub(super) fn setup_call_scratches(
         let slot = builder.create_sized_stack_slot(StackSlotData::new(scratch_bytes, 3));
         builder.ins().stack_addr(pointer_type, slot, 0)
     });
-    let effect_arguments = function
-        .instructions
-        .iter()
-        .any(|instruction| instruction.operation.is_effect())
-        .then(|| {
-            let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                64 * 8 + EFFECT_ARGUMENT_OFFSET as u32,
-                3,
-            ));
-            builder.ins().stack_addr(pointer_type, slot, 0)
-        });
+    let effect_arguments = effect_scratch_bytes(function).map(|scratch_bytes| {
+        let slot = builder.create_sized_stack_slot(StackSlotData::new(scratch_bytes, 3));
+        builder.ins().stack_addr(pointer_type, slot, 0)
+    });
     (heap_output, effect_arguments)
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_epilogue(
     mut builder: FunctionBuilder<'_>,
+    pointer_type: types::Type,
     kind: BodyKind,
     function: &Function,
     registers: &[Value],
@@ -319,6 +374,7 @@ pub(super) fn emit_epilogue(
     context_ptr: Value,
     budget: BudgetVars,
     block_terminated: bool,
+    deferred_fault_frame: Option<u32>,
 ) {
     match kind {
         BodyKind::Handler | BodyKind::LeafHandler | BodyKind::InlineLeafHandler { .. } => {
@@ -341,6 +397,17 @@ pub(super) fn emit_epilogue(
             }
             builder.switch_to_block(exit);
             let status = builder.block_params(exit)[0];
+            if let Some(frame) = deferred_fault_frame {
+                let record = builder.create_block();
+                let finish = builder.create_block();
+                builder.set_cold_block(record);
+                let is_ok = builder.ins().icmp_imm(IntCC::Equal, status, 0);
+                builder.ins().brif(is_ok, finish, &[], record, &[]);
+                builder.switch_to_block(record);
+                emit_fault_push(&mut builder, pointer_type, context_ptr, frame);
+                builder.ins().jump(finish, &[]);
+                builder.switch_to_block(finish);
+            }
             flush_budget(&mut builder, context_ptr, budget);
             unlink_shadow_roots(&mut builder, roots);
             builder.ins().return_(&[status]);
@@ -349,12 +416,17 @@ pub(super) fn emit_epilogue(
             if !block_terminated {
                 flush_budget(&mut builder, context_ptr, budget);
                 unlink_shadow_roots(&mut builder, roots);
-                emit_fault_pop(&mut builder, context_ptr);
+                if deferred_fault_frame.is_none() {
+                    emit_fault_pop(&mut builder, context_ptr);
+                }
                 let ok = builder.ins().iconst(types::I32, 0);
                 builder.ins().return_(&[ok, registers[function.reply]]);
             }
             builder.switch_to_block(exit);
             let status = builder.block_params(exit)[0];
+            if let Some(frame) = deferred_fault_frame {
+                emit_fault_push(&mut builder, pointer_type, context_ptr, frame);
+            }
             flush_budget(&mut builder, context_ptr, budget);
             unlink_shadow_roots(&mut builder, roots);
             let zero = builder.ins().iconst(types::I64, 0);
@@ -487,5 +559,67 @@ mod tests {
         }
         let function = record_new_function(16);
         assert_eq!(heap_scratch_bytes(&function, &[true]), 24);
+    }
+
+    #[test]
+    fn effect_scratch_sizes_to_largest_effect_payload() {
+        let pure = record_new_function(2);
+        assert_eq!(effect_scratch_bytes(&pure), None);
+
+        let send_two = Function {
+            instructions: vec![Instruction {
+                ty: ValueType::Unit,
+                operation: Operation::Send {
+                    target: 0,
+                    handler: 1,
+                    arguments: vec![2, 3],
+                },
+                source: None,
+            }],
+            state: 0,
+            reply: 0,
+        };
+        assert_eq!(
+            effect_scratch_bytes(&send_two),
+            Some((2 * 8) + EFFECT_ARGUMENT_OFFSET as u32)
+        );
+
+        let complete_reply = Function {
+            instructions: vec![Instruction {
+                ty: ValueType::Unit,
+                operation: Operation::CompleteReply {
+                    handle: 0,
+                    value: 1,
+                },
+                source: None,
+            }],
+            state: 0,
+            reply: 0,
+        };
+        assert_eq!(
+            effect_scratch_bytes(&complete_reply),
+            Some(8 + EFFECT_ARGUMENT_OFFSET as u32)
+        );
+
+        let request_with_ctx = Function {
+            instructions: vec![Instruction {
+                ty: ValueType::RequestId,
+                operation: Operation::Request {
+                    target: 0,
+                    handler: 1,
+                    callback: 2,
+                    timeout: 3,
+                    arguments: vec![4, 5],
+                    context: vec![6, 7, 8],
+                },
+                source: None,
+            }],
+            state: 0,
+            reply: 0,
+        };
+        assert_eq!(
+            effect_scratch_bytes(&request_with_ctx),
+            Some((5 * 8) + EFFECT_ARGUMENT_OFFSET as u32)
+        );
     }
 }

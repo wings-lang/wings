@@ -91,6 +91,71 @@ impl ReadAux {
         }
         (taken, eof)
     }
+
+    pub(super) fn take_buffered_into_vec(&self, dst: &mut Vec<u8>, max: usize) -> (usize, bool) {
+        let mut state = self
+            .read_state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let take = max.min(state.buf.len());
+        if take > 0 {
+            let (front, back) = state.buf.as_slices();
+            let first = take.min(front.len());
+            dst.extend_from_slice(&front[..first]);
+            if first < take {
+                dst.extend_from_slice(&back[..take - first]);
+            }
+            state.buf.drain(..take);
+            if state.buf.is_empty() {
+                state.release_buffer();
+            }
+        }
+        let eof = take == 0 && state.peer_eof;
+        drop(state);
+        if take > 0 {
+            self.read_space_notify.notify_waiters();
+        }
+        (take, eof)
+    }
+}
+
+/// Reads directly from a non-blocking TCP socket into `buf`'s uninitialized
+/// capacity without zero-initializing the unread tail.
+fn read_socket_uninit(
+    stream: &tokio::net::TcpStream,
+    buf: &mut tokio::io::ReadBuf<'_>,
+) -> io::Result<usize> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let spare = buf.initialize_unfilled_to(0);
+        let _ = spare;
+        let unfilled = unsafe { buf.unfilled_mut() };
+        let rc = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                unfilled.as_mut_ptr().cast(),
+                unfilled.len(),
+                0,
+            )
+        };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let n = rc as usize;
+        unsafe {
+            buf.assume_init(n);
+        }
+        buf.advance(n);
+        Ok(n)
+    }
+    #[cfg(not(unix))]
+    {
+        let slice = buf.initialize_unfilled();
+        let n = stream.try_read(slice)?;
+        buf.advance(n);
+        Ok(n)
+    }
 }
 
 pub(super) async fn op_read(
@@ -123,9 +188,11 @@ pub(super) async fn op_read(
     if extra_cap > 0 {
         buf_charge.merge(reserve(account, extra_cap)?);
     }
-    buf.resize(buf_len, 0);
-    buf[0] = STATUS_OK;
-    buf[1..9].copy_from_slice(&handle.to_be_bytes());
+    // Initialize only the 9-byte header up front; leave the remaining
+    // `read_cap` spare bytes unzeroed and fill directly via `ReadBuf` /
+    // `take_buffered_into_vec` so short reads do not zero up to 16 KiB.
+    buf.push(STATUS_OK);
+    buf.extend_from_slice(&handle.to_be_bytes());
     let aux = conn.get_or_init_read_aux();
     loop {
         let closed = conn.closed_notify.notified();
@@ -142,9 +209,8 @@ pub(super) async fn op_read(
             drop(buf_charge);
             return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
         }
-        let (taken, eof) = aux.take_buffered(&mut buf[9..]);
+        let (taken, eof) = aux.take_buffered_into_vec(&mut buf, read_cap);
         if taken > 0 {
-            buf.truncate(9 + taken);
             return HostcallResponse::from_reserved_vec(limit, buf, buf_charge);
         }
         if eof {
@@ -170,9 +236,8 @@ pub(super) async fn op_read(
                 drop(buf_charge);
                 return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
             }
-            let (taken, eof) = aux.take_buffered(&mut buf[9..]);
+            let (taken, eof) = aux.take_buffered_into_vec(&mut buf, read_cap);
             if taken > 0 {
-                buf.truncate(9 + taken);
                 return HostcallResponse::from_reserved_vec(limit, buf, buf_charge);
             }
             if eof {
@@ -206,7 +271,20 @@ pub(super) async fn op_read(
                     }
                 }
             }
-            match conn.stream.try_read(&mut buf[9..]) {
+            // Read directly into `buf`'s reserved spare capacity without
+            // zeroing the unread tail, exposing only bytes written by the OS.
+            let read_res = conn.stream.try_io(tokio::io::Interest::READABLE, || {
+                let spare = &mut buf.spare_capacity_mut()[..read_cap];
+                let mut read_buf = tokio::io::ReadBuf::uninit(spare);
+                let n = read_socket_uninit(&conn.stream, &mut read_buf)?;
+                // Safety: `read_socket_uninit` initialized `n` bytes at
+                // `buf.len()..buf.len() + n` (<= `read_cap <= spare.len()`).
+                unsafe {
+                    buf.set_len(9 + n);
+                }
+                Ok(n)
+            });
+            match read_res {
                 Ok(0) => {
                     aux.mark_peer_eof();
                     conn.mark_closed();
@@ -214,8 +292,7 @@ pub(super) async fn op_read(
                     drop(buf_charge);
                     return status_with_handle(account, limit, STATUS_DISCONNECTED, handle);
                 }
-                Ok(n) => {
-                    buf.truncate(9 + n);
+                Ok(_) => {
                     return HostcallResponse::from_reserved_vec(limit, buf, buf_charge);
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,

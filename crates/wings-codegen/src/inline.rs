@@ -1,5 +1,12 @@
+use std::borrow::Cow;
+
 use wings_abi::MAX_SHADOW_ROOTS;
-use wings_ir::{Function, Instruction, Operation, Procedure, Register};
+use wings_ir::{Function, Instruction, Operation, Procedure};
+
+mod early_return;
+mod remap;
+
+pub(crate) use remap::remap_operation;
 
 const MAX_INLINE_INSTRUCTIONS: usize = 32;
 const MAX_INLINED_FUNCTION_LEN: usize = 1024;
@@ -101,26 +108,138 @@ fn inline_small_leaf_calls_with_budget(
         return caller.clone();
     }
 
-    let expansions: Vec<_> = procedures
+    let normalized: Vec<Option<(Cow<'_, Function>, usize)>> = procedures
         .iter()
-        .map(|proc| inline_expansion(&proc.function))
+        .map(|proc| {
+            if let Some(expansion) = inline_expansion(&proc.function) {
+                return Some((Cow::Borrowed(&proc.function), expansion));
+            }
+            let rewritten = early_return::rewrite_simple_early_returns(&proc.function)?;
+            let expansion = inline_expansion(&rewritten)?;
+            Some((Cow::Owned(rewritten), expansion))
+        })
         .collect();
-    if expansions.iter().all(Option::is_none) {
+    if normalized.iter().all(Option::is_none) {
         return caller.clone();
     }
 
+    let owned_chain_roots;
+    let callee_chain_roots = match cached_chain_roots {
+        Some(cached) => cached,
+        None => {
+            owned_chain_roots = procedure_chain_roots(procedures).1;
+            &owned_chain_roots
+        }
+    };
+
+    let caller_plan = caller.root_plan();
+    let max_remaining_callee_roots = |func: &Function| {
+        func.instructions
+            .iter()
+            .filter_map(|inst| match inst.operation {
+                Operation::Call {
+                    function: callee_idx,
+                    ..
+                } => callee_chain_roots.get(callee_idx).copied(),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    };
+    let callee_root_caps: Vec<usize> = normalized
+        .iter()
+        .map(|entry| {
+            entry
+                .as_ref()
+                .map_or(0, |(func, _)| func.root_plan().capacity)
+        })
+        .collect();
+
+    // First attempt: inline all eligible call sites whose per-site root estimate
+    // (`live_roots_at_site + callee_roots`) stays within budget.
+    let mut allowed: Vec<bool> = caller
+        .instructions
+        .iter()
+        .enumerate()
+        .map(|(index, instruction)| {
+            let Operation::Call {
+                function: callee_idx,
+                ..
+            } = instruction.operation
+            else {
+                return false;
+            };
+            let Some(Some(_)) = normalized.get(callee_idx) else {
+                return false;
+            };
+            let live_at_site = caller_plan
+                .at
+                .get(index)
+                .map_or(caller_plan.capacity, Vec::len);
+            let combined = live_at_site.saturating_add(callee_root_caps[callee_idx]);
+            combined <= max_total_roots && combined <= MAX_SHADOW_ROOTS
+        })
+        .collect();
+
+    // Materialize candidate, and if exact combined roots exceed the budget,
+    // greedily drop the heaviest call site (by estimated root impact) instead of
+    // rejecting every call site in the function.
+    loop {
+        let Some(candidate) = materialize_inlined(caller, &normalized, &allowed) else {
+            return caller.clone();
+        };
+        let remaining = max_remaining_callee_roots(&candidate);
+        let candidate_roots = candidate.root_plan().capacity;
+        let baseline_total = caller_plan
+            .capacity
+            .saturating_add(max_remaining_callee_roots(caller));
+        let budget_limit = MAX_SHADOW_ROOTS.max(baseline_total);
+        if candidate_roots <= max_total_roots
+            && candidate_roots.saturating_add(remaining) <= budget_limit
+        {
+            return candidate;
+        }
+        // Drop the call site with the largest estimated root contribution.
+        let worst_site = allowed
+            .iter()
+            .enumerate()
+            .filter(|&(_, &on)| on)
+            .max_by_key(|&(idx, _)| {
+                let callee_idx = match caller.instructions[idx].operation {
+                    Operation::Call { function, .. } => function,
+                    _ => 0,
+                };
+                let live = caller_plan
+                    .at
+                    .get(idx)
+                    .map_or(caller_plan.capacity, Vec::len);
+                (callee_root_caps[callee_idx], live)
+            })
+            .map(|(idx, _)| idx);
+        match worst_site {
+            Some(site) => allowed[site] = false,
+            None => return caller.clone(),
+        }
+    }
+}
+
+fn materialize_inlined(
+    caller: &Function,
+    normalized: &[Option<(Cow<'_, Function>, usize)>],
+    allowed: &[bool],
+) -> Option<Function> {
     let mut out = Vec::with_capacity(caller.instructions.len());
     let mut caller_map = vec![0usize; caller.instructions.len()];
     let mut inlined_any = false;
 
     for (index, instruction) in caller.instructions.iter().enumerate() {
-        if let Operation::Call {
-            function: callee_idx,
-            ref arguments,
-        } = instruction.operation
-            && let Some(&Some(expansion)) = expansions.get(callee_idx)
+        if allowed[index]
+            && let Operation::Call {
+                function: callee_idx,
+                ref arguments,
+            } = instruction.operation
+            && let Some(Some((callee, expansion))) = normalized.get(callee_idx)
         {
-            let callee = &procedures[callee_idx].function;
             let suffix = caller.instructions.len() - index - 1;
             if out.len() + expansion + suffix <= MAX_INLINED_FUNCTION_LEN {
                 let mut callee_map = vec![0usize; callee.instructions.len()];
@@ -153,42 +272,11 @@ fn inline_small_leaf_calls_with_budget(
         caller_map[index] = new_idx;
     }
 
-    if !inlined_any {
-        return caller.clone();
-    }
-
-    let candidate = Function {
+    inlined_any.then(|| Function {
         instructions: out,
         state: caller_map[caller.state],
         reply: caller_map[caller.reply],
-    };
-    let owned_chain_roots;
-    let callee_chain_roots = match cached_chain_roots {
-        Some(cached) => cached,
-        None => {
-            owned_chain_roots = procedure_chain_roots(procedures).1;
-            &owned_chain_roots
-        }
-    };
-    let remaining_callee_roots = candidate
-        .instructions
-        .iter()
-        .filter_map(|inst| match inst.operation {
-            Operation::Call {
-                function: callee_idx,
-                ..
-            } => callee_chain_roots.get(callee_idx).copied(),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    let candidate_roots = candidate.root_plan().capacity;
-    if candidate_roots > max_total_roots
-        || candidate_roots.saturating_add(remaining_callee_roots) > MAX_SHADOW_ROOTS
-    {
-        return caller.clone();
-    }
-    candidate
+    })
 }
 
 fn inline_expansion(function: &Function) -> Option<usize> {
@@ -223,340 +311,6 @@ fn inline_expansion(function: &Function) -> Option<usize> {
         expansion += 1;
     }
     (length <= MAX_INLINE_INSTRUCTIONS || cost <= 2 * MAX_INLINE_INSTRUCTIONS).then_some(expansion)
-}
-
-fn remap_vec(values: &[Register], map: &[usize]) -> Vec<Register> {
-    values.iter().map(|&reg| map[reg]).collect()
-}
-
-pub(crate) fn remap_operation(operation: &Operation, map: &[usize]) -> Operation {
-    match *operation {
-        Operation::Constant(value) => Operation::Constant(value),
-        Operation::NullPid => Operation::NullPid,
-        Operation::NullRequestId => Operation::NullRequestId,
-        Operation::IntToRequestId(value) => Operation::IntToRequestId(map[value]),
-        Operation::State => Operation::State,
-        Operation::Argument(index) => Operation::Argument(index),
-        Operation::Negate(value) => Operation::Negate(map[value]),
-        Operation::Binary(op, left, right) => Operation::Binary(op, map[left], map[right]),
-        Operation::Compare(cmp, left, right) => Operation::Compare(cmp, map[left], map[right]),
-        Operation::If(cond) => Operation::If(map[cond]),
-        Operation::Else(ref values) => Operation::Else(remap_vec(values, map)),
-        Operation::EndIf(ref values) => Operation::EndIf(remap_vec(values, map)),
-        Operation::Loop(ref values) => Operation::Loop(remap_vec(values, map)),
-        Operation::While(cond, ref values) => Operation::While(map[cond], remap_vec(values, map)),
-        Operation::EndLoop(ref values) => Operation::EndLoop(remap_vec(values, map)),
-        Operation::Break { depth, ref values } => Operation::Break {
-            depth,
-            values: remap_vec(values, map),
-        },
-        Operation::Continue { depth, ref values } => Operation::Continue {
-            depth,
-            values: remap_vec(values, map),
-        },
-        Operation::Return { state, reply } => Operation::Return {
-            state: map[state],
-            reply: map[reply],
-        },
-        Operation::PhiValue(index) => Operation::PhiValue(index),
-        Operation::EmptyInts => Operation::EmptyInts,
-        Operation::PrependInt(head, tail) => Operation::PrependInt(map[head], map[tail]),
-        Operation::HeadInt(list) => Operation::HeadInt(map[list]),
-        Operation::TailInts(list) => Operation::TailInts(map[list]),
-        Operation::ListCursor(part, list, index) => {
-            Operation::ListCursor(part, map[list], map[index])
-        }
-        Operation::PrependRef(head, tail) => Operation::PrependRef(map[head], map[tail]),
-        Operation::HeadRef(list) => Operation::HeadRef(map[list]),
-        Operation::TailRefs(list) => Operation::TailRefs(map[list]),
-        Operation::IsEmptyInts(list) => Operation::IsEmptyInts(map[list]),
-        Operation::FillBytes(len, byte) => Operation::FillBytes(map[len], map[byte]),
-        Operation::BytesLen(value) => Operation::BytesLen(map[value]),
-        Operation::ByteAt(value, index) => Operation::ByteAt(map[value], map[index]),
-        Operation::ReplaceByte([source, index, byte]) => {
-            Operation::ReplaceByte([map[source], map[index], map[byte]])
-        }
-        Operation::ReadI64Be(value, index) => Operation::ReadI64Be(map[value], map[index]),
-        Operation::ReplaceI64Be([source, index, value]) => {
-            Operation::ReplaceI64Be([map[source], map[index], map[value]])
-        }
-        Operation::BytesSlice([value, start, len]) => {
-            Operation::BytesSlice([map[value], map[start], map[len]])
-        }
-        Operation::ConcatBytes(left, right) => Operation::ConcatBytes(map[left], map[right]),
-        Operation::MapEmpty(flags) => Operation::MapEmpty(flags),
-        Operation::MapLen(m) => Operation::MapLen(map[m]),
-        Operation::MapContains(m, k) => Operation::MapContains(map[m], map[k]),
-        Operation::MapGet(m, k) => Operation::MapGet(map[m], map[k]),
-        Operation::MapSet([m, k, v]) => Operation::MapSet([map[m], map[k], map[v]]),
-        Operation::MapRemove(m, k) => Operation::MapRemove(map[m], map[k]),
-        Operation::MapKeyAt(m, i) => Operation::MapKeyAt(map[m], map[i]),
-        Operation::MapValAt(m, i) => Operation::MapValAt(map[m], map[i]),
-        Operation::StringFromBytes(value) => Operation::StringFromBytes(map[value]),
-        Operation::StringBytes(value) => Operation::StringBytes(map[value]),
-        Operation::StringLen(value) => Operation::StringLen(map[value]),
-        Operation::Stdlib {
-            function,
-            ref arguments,
-        } => Operation::Stdlib {
-            function,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::StringAt(value, index) => Operation::StringAt(map[value], map[index]),
-        Operation::StringSlice([value, start, end]) => {
-            Operation::StringSlice([map[value], map[start], map[end]])
-        }
-        Operation::ConcatStrings(left, right) => Operation::ConcatStrings(map[left], map[right]),
-        Operation::EqualStrings(left, right) => Operation::EqualStrings(map[left], map[right]),
-        Operation::StringLiteral(ref text) => Operation::StringLiteral(text.clone()),
-        Operation::PackBytes {
-            ref widths,
-            ref arguments,
-        } => Operation::PackBytes {
-            widths: widths.clone(),
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::PackObject(ref arguments) => Operation::PackObject(remap_vec(arguments, map)),
-        Operation::JsonExtend(ref arguments) => Operation::JsonExtend(remap_vec(arguments, map)),
-        Operation::FormatString {
-            ref blob,
-            ref pieces,
-            ref arguments,
-        } => Operation::FormatString {
-            blob: blob.clone(),
-            pieces: pieces.clone(),
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::BytesLiteral(ref bytes) => Operation::BytesLiteral(bytes.clone()),
-        Operation::IntToString(value) => Operation::IntToString(map[value]),
-        Operation::FloatToString(value) => Operation::FloatToString(map[value]),
-        Operation::BoolToString(value) => Operation::BoolToString(map[value]),
-        Operation::IntToFloat(value) => Operation::IntToFloat(map[value]),
-        Operation::FloatToInt(value) => Operation::FloatToInt(map[value]),
-        Operation::Collect => Operation::Collect,
-        Operation::Fail(message) => Operation::Fail(message.map(|reg| map[reg])),
-        Operation::RecordNew {
-            schema,
-            ref arguments,
-        } => Operation::RecordNew {
-            schema,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::RecordField { value, field } => Operation::RecordField {
-            value: map[value],
-            field,
-        },
-        Operation::JsonParse { schema, text } => Operation::JsonParse {
-            schema,
-            text: map[text],
-        },
-        Operation::JsonNull => Operation::JsonNull,
-        Operation::JsonBool(v) => Operation::JsonBool(map[v]),
-        Operation::JsonInt(v) => Operation::JsonInt(map[v]),
-        Operation::JsonFloat(v) => Operation::JsonFloat(map[v]),
-        Operation::JsonStr(v) => Operation::JsonStr(map[v]),
-        Operation::JsonArray(v) => Operation::JsonArray(map[v]),
-        Operation::JsonObject => Operation::JsonObject,
-        Operation::JsonRender(v) => Operation::JsonRender(map[v]),
-        Operation::JsonGet { schema, value, key } => Operation::JsonGet {
-            schema,
-            value: map[value],
-            key: map[key],
-        },
-        Operation::JsonAt {
-            schema,
-            value,
-            index,
-        } => Operation::JsonAt {
-            schema,
-            value: map[value],
-            index: map[index],
-        },
-        Operation::JsonAsStr { schema, value } => Operation::JsonAsStr {
-            schema,
-            value: map[value],
-        },
-        Operation::JsonAsInt { schema, value } => Operation::JsonAsInt {
-            schema,
-            value: map[value],
-        },
-        Operation::JsonAsFloat { schema, value } => Operation::JsonAsFloat {
-            schema,
-            value: map[value],
-        },
-        Operation::JsonAsBool { schema, value } => Operation::JsonAsBool {
-            schema,
-            value: map[value],
-        },
-        Operation::JsonLen(v) => Operation::JsonLen(map[v]),
-        Operation::JsonKind(v) => Operation::JsonKind(map[v]),
-        Operation::JsonSet([v, k, item]) => Operation::JsonSet([map[v], map[k], map[item]]),
-        Operation::JsonPush(v, item) => Operation::JsonPush(map[v], map[item]),
-        Operation::JsonItem(value, index) => Operation::JsonItem(map[value], map[index]),
-        Operation::JsonKeys(v) => Operation::JsonKeys(map[v]),
-        Operation::Call {
-            function,
-            ref arguments,
-        } => Operation::Call {
-            function,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SendSelf {
-            handler,
-            ref arguments,
-        } => Operation::SendSelf {
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SendAfterSelf {
-            delay,
-            handler,
-            ref arguments,
-        } => Operation::SendAfterSelf {
-            delay: map[delay],
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::Send {
-            target,
-            handler,
-            ref arguments,
-        } => Operation::Send {
-            target: map[target],
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SendActor {
-            target,
-            actor,
-            handler,
-            ref arguments,
-        } => Operation::SendActor {
-            target: map[target],
-            actor,
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SendAfter {
-            target,
-            delay,
-            handler,
-            ref arguments,
-        } => Operation::SendAfter {
-            target: map[target],
-            delay: map[delay],
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SendAfterActor {
-            target,
-            delay,
-            actor,
-            handler,
-            ref arguments,
-        } => Operation::SendAfterActor {
-            target: map[target],
-            delay: map[delay],
-            actor,
-            handler,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::Monitor { target, handler } => Operation::Monitor {
-            target: map[target],
-            handler,
-        },
-        Operation::Hostcall {
-            timeout,
-            ref arguments,
-        } => Operation::Hostcall {
-            timeout: map[timeout],
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::AsyncHostcall {
-            callback,
-            timeout,
-            ref arguments,
-            ref context,
-        } => Operation::AsyncHostcall {
-            callback,
-            timeout: map[timeout],
-            arguments: remap_vec(arguments, map),
-            context: remap_vec(context, map),
-        },
-        Operation::SelfPid => Operation::SelfPid,
-        Operation::StopSelf => Operation::StopSelf,
-        Operation::SpawnSelf { ref arguments } => Operation::SpawnSelf {
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SpawnActor {
-            actor,
-            ref arguments,
-        } => Operation::SpawnActor {
-            actor,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::Request {
-            target,
-            timeout,
-            handler,
-            callback,
-            ref arguments,
-            ref context,
-        } => Operation::Request {
-            target: map[target],
-            timeout: map[timeout],
-            handler,
-            callback,
-            arguments: remap_vec(arguments, map),
-            context: remap_vec(context, map),
-        },
-        Operation::RequestActor {
-            target,
-            timeout,
-            actor,
-            handler,
-            callback,
-            ref arguments,
-            ref context,
-        } => Operation::RequestActor {
-            target: map[target],
-            timeout: map[timeout],
-            actor,
-            handler,
-            callback,
-            arguments: remap_vec(arguments, map),
-            context: remap_vec(context, map),
-        },
-        Operation::CancelRequest(id) => Operation::CancelRequest(map[id]),
-        Operation::CancelTimer(id) => Operation::CancelTimer(map[id]),
-        Operation::Demonitor(id) => Operation::Demonitor(map[id]),
-        Operation::DeferReply => Operation::DeferReply,
-        Operation::CompleteReply { handle, value } => Operation::CompleteReply {
-            handle: map[handle],
-            value: map[value],
-        },
-        Operation::SuperviseSpawn {
-            child,
-            actor,
-            ref arguments,
-        } => Operation::SuperviseSpawn {
-            child,
-            actor,
-            arguments: remap_vec(arguments, map),
-        },
-        Operation::SuperviseChildPid { child } => Operation::SuperviseChildPid { child },
-        Operation::SuperviseStartDynamic {
-            actor,
-            ref arguments,
-        } => Operation::SuperviseStartDynamic {
-            actor,
-            arguments: arguments.iter().map(|&r| map[r]).collect(),
-        },
-        Operation::SuperviseStopDynamic { child } => {
-            Operation::SuperviseStopDynamic { child: map[child] }
-        }
-        Operation::SuperviseDynamicCount => Operation::SuperviseDynamicCount,
-    }
 }
 
 #[cfg(test)]

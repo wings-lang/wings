@@ -61,6 +61,27 @@ pub(super) unsafe fn export_map_value(
     entries
         .try_reserve_exact(len)
         .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+    if !key_is_str && !val_is_ref {
+        // Pure-scalar map: check node budget upfront and drain via a single
+        // O(N) DFS traversal instead of restarting from the root every 16 items.
+        let added_nodes = len.saturating_mul(2);
+        if nodes.saturating_add(added_nodes) > MAX_TYPED_LIST_NODES {
+            return Err(overflow_status);
+        }
+        let mut raw_pairs = Vec::new();
+        raw_pairs
+            .try_reserve_exact(len)
+            .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+        snapshot.visit_all(&mut |entry| raw_pairs.push((entry.key, entry.value)));
+        for chunk in raw_pairs.chunks(16) {
+            crate::execution::runtime_checkpoint(context, true)?;
+            for &(k_raw, v_raw) in chunk {
+                entries.push((TypedValue::Int(k_raw as i64), TypedValue::Int(v_raw as i64)));
+            }
+        }
+        *nodes = nodes.saturating_add(added_nodes);
+        return Ok(TypedValue::Map(entries));
+    }
     let mut cursor = 0usize;
     let mut window = [(0u64, 0u64); 16];
     while cursor < len {
@@ -127,6 +148,58 @@ pub(super) unsafe fn import_map_value(
 
     let flags = u8::from(map_schema.key == ValueType::StringRef)
         | (u8::from(map_schema.value.is_reference()) << 1);
+    let key_is_ref = map_schema.key.is_reference();
+    let val_is_ref = map_schema.value.is_reference();
+
+    // Pure-scalar map bulk-build fast path: deduplicate keys, hash once, build
+    // the entire HAMT in one pass (`PreparedMap::from_bulk_entries`), and
+    // commit a single heap slot instead of N intermediate root versions.
+    if !key_is_ref && !val_is_ref {
+        if entries.is_empty() {
+            return unsafe { super::map_ops::map_empty(context, u64::from(flags)) }
+                .map(|r| r as i64);
+        }
+        let mut bulk: Vec<crate::heap::map::MapEntry> = Vec::new();
+        bulk.try_reserve_exact(entries.len())
+            .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+        let mut seen: std::collections::HashMap<u64, usize> =
+            std::collections::HashMap::with_capacity(entries.len());
+        for (k_val, v_val) in entries {
+            crate::execution::runtime_checkpoint(context, true)?;
+            let k_raw =
+                unsafe { import_typed_value(context, k_val, map_schema.key, depth + 1) }? as u64;
+            let v_raw =
+                unsafe { import_typed_value(context, v_val, map_schema.value, depth + 1) }? as u64;
+            let entry = crate::heap::map::MapEntry {
+                hash: crate::heap::map::hash_scalar_key(k_raw),
+                key: k_raw,
+                value: v_raw,
+            };
+            if let Some(&pos) = seen.get(&k_raw) {
+                bulk[pos] = entry;
+            } else {
+                seen.insert(k_raw, bulk.len());
+                bulk.push(entry);
+            }
+        }
+        let pointer = context.heap_data.cast::<AotHeap>();
+        let mut gc = super::collect::GcEscalation::None;
+        let prepared = loop {
+            let account = unsafe { &*pointer }.account().clone();
+            match crate::heap::PreparedMap::from_bulk_entries(flags, &bulk, &account) {
+                Ok(p) => break p,
+                Err(STATUS_HEAP_EXHAUSTED) => {
+                    if !unsafe { super::collect::collect_for_retry(context, &mut gc) }? {
+                        return Err(STATUS_HEAP_EXHAUSTED);
+                    }
+                }
+                Err(status) => return Err(status),
+            }
+        };
+        return unsafe { super::map_ops::commit_prepared_map(context, pointer, prepared) }
+            .map(|r| r as i64);
+    }
+
     let mut acc = unsafe { super::map_ops::map_empty(context, u64::from(flags)) }?;
     let mut root_slots = [acc, 0u64, 0u64];
     let prev_roots = context.roots;
@@ -141,8 +214,6 @@ pub(super) unsafe fn import_map_value(
         context: std::ptr::from_mut(context),
         prev: prev_roots,
     };
-    let key_is_ref = map_schema.key.is_reference();
-    let val_is_ref = map_schema.value.is_reference();
     for (k_val, v_val) in entries {
         crate::execution::runtime_checkpoint(context, true)?;
         let k_raw = unsafe { import_typed_value(context, k_val, map_schema.key, depth + 1) }?;

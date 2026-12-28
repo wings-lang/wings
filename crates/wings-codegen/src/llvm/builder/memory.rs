@@ -78,12 +78,14 @@ impl FunctionBuilder<'_> {
         let result = unsafe {
             LLVMBuildPtrToInt(self.builder, pointer, ty.llvm(self.context), c"".as_ptr())
         };
+        self.known_pointers.insert(result, pointer);
         Value::new(result, ty)
     }
 
     pub fn global_value(&mut self, ty: Type, global: GlobalValue) -> Value {
         debug_assert_eq!(ty, Type::I64);
         let result = unsafe { LLVMConstPtrToInt(global.0, ty.llvm(self.context)) };
+        self.known_pointers.insert(result, global.0);
         Value::new(result, ty)
     }
 
@@ -116,18 +118,22 @@ impl FunctionBuilder<'_> {
 
     fn address_pointer(&mut self, address: Value, offset: i32) -> LLVMValueRef {
         debug_assert_eq!(address.ty, Type::I64);
-        let base = unsafe {
-            LLVMBuildIntToPtr(
-                self.builder,
-                address.value,
-                LLVMPointerTypeInContext(self.context, 0),
-                c"".as_ptr(),
-            )
+        let base = if let Some(&pointer) = self.known_pointers.get(&address.value) {
+            pointer
+        } else {
+            unsafe {
+                LLVMBuildIntToPtr(
+                    self.builder,
+                    address.value,
+                    LLVMPointerTypeInContext(self.context, 0),
+                    c"".as_ptr(),
+                )
+            }
         };
         self.gep_byte(base, offset)
     }
 
-    fn gep_byte(&mut self, base: LLVMValueRef, offset: i32) -> LLVMValueRef {
+    pub(super) fn gep_byte(&mut self, base: LLVMValueRef, offset: i32) -> LLVMValueRef {
         if offset == 0 {
             return base;
         }

@@ -62,7 +62,15 @@ impl FunctionBuilder<'_> {
 
     pub fn iadd_imm(&mut self, value: Value, immediate: i64) -> Value {
         let constant = self.iconst(value.ty, immediate);
-        self.iadd(value, constant)
+        let result = self.iadd(value, constant);
+        if value.ty == Type::I64
+            && let Some(&base_ptr) = self.known_pointers.get(&value.value)
+            && let Ok(offset) = i32::try_from(immediate)
+        {
+            let derived = self.gep_byte(base_ptr, offset);
+            self.known_pointers.insert(result.value, derived);
+        }
+        result
     }
 
     pub fn band_imm(&mut self, value: Value, immediate: i64) -> Value {
@@ -252,6 +260,35 @@ impl FunctionBuilder<'_> {
 
     pub fn smul_overflow(&mut self, left: Value, right: Value) -> (Value, Value) {
         self.overflow("smul", left, right)
+    }
+
+    pub fn cttz(&mut self, value: Value) -> Value {
+        let bits = value.ty.bits();
+        let name = format!("llvm.cttz.i{bits}");
+        let name = std::ffi::CString::new(name).expect("intrinsic name");
+        let parameter_types = [value.ty.llvm(self.context), Type::I1.llvm(self.context)];
+        let function_type = unsafe {
+            LLVMFunctionType(
+                value.ty.llvm(self.context),
+                parameter_types.as_ptr().cast_mut(),
+                2,
+                0,
+            )
+        };
+        let function = self.get_or_add_function(&name, function_type);
+        let zero_poison = self.iconst(Type::I1, 1);
+        let mut arguments = [value.value, zero_poison.value];
+        let call = unsafe {
+            LLVMBuildCall2(
+                self.builder,
+                function_type,
+                function,
+                arguments.as_mut_ptr(),
+                2,
+                c"".as_ptr(),
+            )
+        };
+        Value::new(call, value.ty)
     }
 
     pub fn bswap(&mut self, value: Value) -> Value {

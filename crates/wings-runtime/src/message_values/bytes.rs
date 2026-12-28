@@ -30,6 +30,7 @@ pub(crate) struct BytePayload {
     reply: Option<crate::BytesReply>,
     record_reply: Option<crate::RecordReply>,
     completion: bool,
+    envelope_charged: bool,
     context_offset: u8,
     context: Option<Box<BytePayload>>,
 }
@@ -50,6 +51,7 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            envelope_charged: false,
             context_offset: 0,
             context: None,
         };
@@ -91,6 +93,7 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            envelope_charged: false,
             context_offset: 0,
             context: None,
         })
@@ -128,6 +131,7 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            envelope_charged: false,
             context_offset: 0,
             context: None,
         })
@@ -225,6 +229,7 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            envelope_charged: false,
             context_offset: 0,
             context: None,
         })
@@ -386,6 +391,7 @@ impl BytePayload {
         char_len: Option<u32>,
         charge: Option<Reservation>,
     ) -> Self {
+        let envelope_charged = charge.is_none();
         Self {
             mask,
             string_mask,
@@ -399,6 +405,7 @@ impl BytePayload {
             reply: None,
             record_reply: None,
             completion: false,
+            envelope_charged,
             context_offset: 0,
             context: None,
         }
@@ -586,10 +593,15 @@ impl BytePayload {
         else {
             return false;
         };
-        self.charge.as_ref().map(|charge| charge.amount().bytes)
-            == (self.mask != 0).then_some(total_bytes as u64)
+        if self.envelope_charged {
+            self.charge.is_none()
+        } else {
+            self.charge.as_ref().map(|charge| charge.amount().bytes)
+                == (self.mask != 0).then_some(total_bytes as u64)
+        }
     }
 
+    #[cfg(test)]
     pub(crate) fn transfer(&mut self, target: &ResourceAccount) -> Result<(), crate::RuntimeError> {
         if self.completion {
             return Err(crate::RuntimeError::Other(
@@ -600,5 +612,22 @@ impl BytePayload {
             charge.transfer(target)?;
         }
         Ok(())
+    }
+
+    #[inline]
+    pub(crate) fn admit_into_envelope(
+        &mut self,
+        target: &ResourceAccount,
+        envelope_bytes: u64,
+    ) -> Result<u32, crate::RuntimeError> {
+        if self.completion {
+            return Err(crate::RuntimeError::Other(
+                "shared byte completion cannot be transferred as a message",
+            ));
+        }
+        let had_charge = self.charge.is_some();
+        let res = target.admit_envelope_with_bytes(envelope_bytes, &mut self.charge)?;
+        self.envelope_charged |= had_charge && self.charge.is_none();
+        Ok(res)
     }
 }

@@ -89,6 +89,7 @@ impl NetworkDriver for Arc<Network> {
             slots: Mutex::default(),
             network: self.clone(),
             policy,
+            sweeper: Mutex::default(),
         })
     }
 
@@ -97,6 +98,7 @@ impl NetworkDriver for Arc<Network> {
             slots: Mutex::default(),
             network: self.clone(),
             policy,
+            sweeper: Mutex::default(),
         })
     }
 
@@ -131,6 +133,66 @@ struct Sessions {
     slots: Mutex<BTreeMap<u8, Slot>>,
     network: Arc<Network>,
     policy: OutboundTcpPolicy,
+    /// Shared per-`Sessions` idle reaper task handle: spawned at most once
+    /// while any lane holds an idle connection, instead of spawning and
+    /// aborting a dedicated 30s timer task on every single exchange.
+    sweeper: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+impl Drop for Sessions {
+    fn drop(&mut self) {
+        if let Some(handle) = self
+            .sweeper
+            .get_mut()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
+        {
+            handle.abort();
+        }
+    }
+}
+
+impl Sessions {
+    fn ensure_sweeper(self: &Arc<Self>) {
+        let mut sweeper = self.sweeper.lock().unwrap_or_else(|err| err.into_inner());
+        if sweeper.as_ref().is_some_and(|h| !h.is_finished()) {
+            return;
+        }
+        let owner = Arc::downgrade(self);
+        let handle = tokio::spawn(async move {
+            loop {
+                let next_expiry = {
+                    let Some(owner) = owner.upgrade() else {
+                        return;
+                    };
+                    let mut slots = owner.slots.lock().unwrap_or_else(|err| err.into_inner());
+                    let now = Instant::now();
+                    let mut earliest: Option<Instant> = None;
+                    slots.retain(|_, slot| {
+                        let Some(idle) = slot.idle.as_ref() else {
+                            return true;
+                        };
+                        let deadline = idle.last_read + IDLE_TIMEOUT;
+                        if now >= deadline {
+                            return false;
+                        }
+                        earliest = Some(match earliest {
+                            Some(cur) => cur.min(deadline),
+                            None => deadline,
+                        });
+                        true
+                    });
+                    earliest
+                };
+                match next_expiry {
+                    Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
+                    None => return,
+                }
+            }
+        })
+        .abort_handle();
+        *sweeper = Some(handle);
+    }
 }
 
 impl ConnectionSet for Sessions {
@@ -160,15 +222,6 @@ struct Connection {
 struct Slot {
     signal: Arc<Notify>,
     idle: Option<Connection>,
-    expiry: Option<tokio::task::AbortHandle>,
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        if let Some(expiry) = self.expiry.take() {
-            expiry.abort();
-        }
-    }
 }
 
 pub(crate) struct Request {
@@ -311,7 +364,6 @@ impl Request {
                     Slot {
                         signal: self.signal.clone(),
                         idle: None,
-                        expiry: None,
                     },
                 )
                 .and_then(|mut slot| slot.idle.take())
@@ -428,36 +480,20 @@ impl Job {
                 HostcallResponse::from_bytes(&self.account, self.limit, &buffer[..length])?;
             if length != 0 {
                 connection.last_read = Instant::now();
-                let mut slots = self
-                    .request
-                    .sessions
-                    .slots
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner());
-                let slot = slots
-                    .get_mut(&self.request.lane)
-                    .filter(|slot| Arc::ptr_eq(&slot.signal, &self.request.signal))
-                    .ok_or(HostcallError::Cancelled)?;
-                slot.idle = Some(connection);
-                let owner = Arc::downgrade(&self.request.sessions);
-                let signal = self.request.signal.clone();
-                let lane = self.request.lane;
-                slot.expiry = Some(
-                    tokio::spawn(async move {
-                        tokio::time::sleep(IDLE_TIMEOUT).await;
-                        if let Some(owner) = owner.upgrade() {
-                            let mut slots =
-                                owner.slots.lock().unwrap_or_else(|err| err.into_inner());
-                            if slots
-                                .get(&lane)
-                                .is_some_and(|current| Arc::ptr_eq(&current.signal, &signal))
-                            {
-                                slots.remove(&lane);
-                            }
-                        }
-                    })
-                    .abort_handle(),
-                );
+                {
+                    let mut slots = self
+                        .request
+                        .sessions
+                        .slots
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
+                    let slot = slots
+                        .get_mut(&self.request.lane)
+                        .filter(|slot| Arc::ptr_eq(&slot.signal, &self.request.signal))
+                        .ok_or(HostcallError::Cancelled)?;
+                    slot.idle = Some(connection);
+                }
+                self.request.sessions.ensure_sweeper();
             }
             Ok(response)
         }

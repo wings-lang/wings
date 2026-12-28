@@ -96,10 +96,8 @@ impl EffectSendTarget {
                 {
                     return reject(wings_abi::SUBMIT_REJECT_OTHER);
                 }
-                if bytes.transfer(&target.inner.account).is_err() {
-                    return reject(wings_abi::SUBMIT_REJECT_TARGET_FULL);
-                }
-                let Ok(charge_bytes) = target.inner.account.reserve_envelope_raw(
+                let Ok(charge_bytes) = bytes.admit_into_envelope(
+                    &target.inner.account,
                     std::mem::size_of::<Envelope>() as u64
                         + MessageArguments::overflow_bytes(arguments.as_slice().len())
                         + lists.overflow_bytes(),
@@ -230,12 +228,14 @@ impl EffectSendTarget {
             .requests
             .cancel_for_fast_delivery(self.mailbox.inner.pid(), request.target)
         {
-            Ok(maybe_item) => {
+            Ok((maybe_item, deadline_changed)) => {
                 if let Some(item) = maybe_item {
                     self.shared
                         .deliver_ready_completion(Some(self.worker_index), item);
                 }
-                self.shared.publish_next_deadline();
+                if deadline_changed {
+                    self.shared.publish_next_deadline();
+                }
                 unsafe { output.write(0) };
                 wings_abi::STATUS_OK
             }
@@ -435,10 +435,8 @@ impl Shared {
                 }
                 let local_lists = std::mem::take(&mut lists);
                 let mut local_bytes = std::mem::take(&mut bytes);
-                if local_bytes.transfer(&target_mb.inner.account).is_err() {
-                    return Err(reject(wings_abi::SUBMIT_REJECT_TARGET_FULL));
-                }
-                let Ok(charge_bytes) = target_mb.inner.account.reserve_envelope_raw(
+                let Ok(charge_bytes) = local_bytes.admit_into_envelope(
+                    &target_mb.inner.account,
                     std::mem::size_of::<Envelope>() as u64
                         + MessageArguments::overflow_bytes(arguments.as_slice().len())
                         + local_lists.overflow_bytes(),
@@ -490,9 +488,12 @@ impl Shared {
 
         match pushed {
             Some(Ok(())) => {
-                if let Some(item) = self.requests.finish_stage(req_index) {
+                let (maybe_item, deadline_changed) = self.requests.finish_stage(req_index);
+                if let Some(item) = maybe_item {
                     self.deliver_ready_completion(worker_index, item);
-                    self.publish_next_deadline();
+                    if deadline_changed {
+                        self.publish_next_deadline();
+                    }
                 } else if timeout_ms == 0 {
                     self.drain_due_requests(self.clock.now());
                     self.publish_next_deadline();
@@ -575,11 +576,13 @@ impl Shared {
                 let _ = effect.take();
                 return Some(
                     match self.requests.cancel_for_fast_delivery(pid, target_cap) {
-                        Ok(maybe_item) => {
+                        Ok((maybe_item, deadline_changed)) => {
                             if let Some(item) = maybe_item {
                                 self.deliver_ready_completion(None, item);
                             }
-                            self.publish_next_deadline();
+                            if deadline_changed {
+                                self.publish_next_deadline();
+                            }
                             (wings_abi::STATUS_OK, 0)
                         }
                         Err(_) => (wings_abi::STATUS_REQUEST_REJECTED, 0),

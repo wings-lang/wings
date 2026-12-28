@@ -8,6 +8,7 @@ pub(super) fn scalar_header_steps(
     function: &Function,
     analysis: &crate::sra::RecordAnalysis,
     start: usize,
+    has_roots: bool,
 ) -> usize {
     for (offset, instruction) in function.instructions[start..].iter().take(32).enumerate() {
         if matches!(instruction.operation, Operation::While(..)) {
@@ -16,6 +17,9 @@ pub(super) fn scalar_header_steps(
         if !crate::emit::is_pure_scalar(&instruction.operation)
             && !analysis.is_no_op_heap(start + offset)
         {
+            break;
+        }
+        if has_roots && crate::emit::needs_inline_roots(&instruction.operation) {
             break;
         }
     }
@@ -197,6 +201,7 @@ pub(super) fn emit_return(
     roots: Option<ShadowRoots>,
     exit: Block,
     block_terminated: &mut bool,
+    deferred_fault: bool,
 ) -> Value {
     if !*block_terminated {
         match kind {
@@ -220,7 +225,9 @@ pub(super) fn emit_return(
             BodyKind::Procedure { .. } => {
                 crate::emit::flush_budget(builder, context_ptr, budget);
                 frame::unlink_shadow_roots(builder, roots);
-                frame::emit_fault_pop(builder, context_ptr);
+                if !deferred_fault {
+                    frame::emit_fault_pop(builder, context_ptr);
+                }
                 let ok = builder.ins().iconst(types::I32, 0);
                 builder.ins().return_(&[ok, registers[reply]]);
             }

@@ -264,35 +264,46 @@ fn try_take_buffered_subscribe_frame(
     }
 }
 
+enum SubscribeReadAction {
+    Delivered,
+    WouldBlock,
+    Retry(Vec<u8>, Reservation),
+    Closed,
+}
+
 fn try_read_subscribe_frame(
     stream: &tokio::net::TcpStream,
     handle: u64,
     read_cap: usize,
     sink: &EventSink,
     account: &ResourceAccount,
-) -> Result<Option<(Vec<u8>, Reservation)>, ()> {
+) -> SubscribeReadAction {
     let chunk_cap = read_cap.min(4096);
     let mut buf = [0u8; 4096 + 9];
     buf[0] = STATUS_OK;
     buf[1..9].copy_from_slice(&handle.to_be_bytes());
     match stream.try_read(&mut buf[9..9 + chunk_cap]) {
-        Ok(0) => Err(()),
+        Ok(0) => SubscribeReadAction::Closed,
         Ok(count) => {
             let frame = &buf[..9 + count];
             match sink(frame) {
-                Ok(()) => Ok(None),
+                Ok(()) => SubscribeReadAction::Delivered,
                 Err(err) if err.is_backpressure() => {
-                    let charge = reserve(account, frame.len()).map_err(|_| ())?;
+                    let Ok(charge) = reserve(account, frame.len()) else {
+                        return SubscribeReadAction::Closed;
+                    };
                     let mut retry = Vec::new();
-                    retry.try_reserve_exact(frame.len()).map_err(|_| ())?;
+                    if retry.try_reserve_exact(frame.len()).is_err() {
+                        return SubscribeReadAction::Closed;
+                    }
                     retry.extend_from_slice(frame);
-                    Ok(Some((retry, charge)))
+                    SubscribeReadAction::Retry(retry, charge)
                 }
-                Err(_) => Err(()),
+                Err(_) => SubscribeReadAction::Closed,
             }
         }
-        Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(None),
-        Err(_) => Err(()),
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => SubscribeReadAction::WouldBlock,
+        Err(_) => SubscribeReadAction::Closed,
     }
 }
 
@@ -395,7 +406,8 @@ pub(super) async fn run_subscribe_loop(
         drop(aux);
     }
     if !closed_early {
-        loop {
+        const MAX_SUBSCRIBE_BATCH: usize = 4;
+        'subscribe: loop {
             let closed = conn.closed_notify.notified();
             tokio::pin!(closed);
             closed.as_mut().enable();
@@ -411,20 +423,31 @@ pub(super) async fn run_subscribe_loop(
                     }
                 }
             }
-            match try_read_subscribe_frame(
-                &conn.stream,
-                handle,
-                read_cap,
-                &sink,
-                conn._charge.account(),
-            ) {
-                Ok(None) => {}
-                Ok(Some((frame, _charge))) => {
-                    if !push_event_with_backpressure(&sink, &frame).await {
+            // Bounded drain per readiness wakeup: absorb small bursts without
+            // re-arming epoll/kqueue for each chunk, while yielding back to the
+            // scheduler after `MAX_SUBSCRIBE_BATCH` frames for slow-consumer
+            // fairness and timely close checks.
+            for _ in 0..MAX_SUBSCRIBE_BATCH {
+                if conn.is_closed() {
+                    break 'subscribe;
+                }
+                match try_read_subscribe_frame(
+                    &conn.stream,
+                    handle,
+                    read_cap,
+                    &sink,
+                    conn._charge.account(),
+                ) {
+                    SubscribeReadAction::Delivered => continue,
+                    SubscribeReadAction::WouldBlock => break,
+                    SubscribeReadAction::Retry(frame, _charge) => {
+                        if !push_event_with_backpressure(&sink, &frame).await {
+                            break 'subscribe;
+                        }
                         break;
                     }
+                    SubscribeReadAction::Closed => break 'subscribe,
                 }
-                Err(()) => break,
             }
         }
     }

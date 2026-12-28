@@ -340,14 +340,14 @@ impl ObjectModule {
     pub fn define_function(&mut self, id: FuncId, context: &mut Context) -> Result<(), String> {
         context.func.identifier = Some(id);
         let frame_pointer = c"frame-pointer";
-        let all = c"all";
+        let fp_mode = c"non-leaf";
         let attribute = unsafe {
             LLVMCreateStringAttribute(
                 self.context,
                 frame_pointer.as_ptr(),
                 frame_pointer.count_bytes() as u32,
-                all.as_ptr(),
-                all.count_bytes() as u32,
+                fp_mode.as_ptr(),
+                fp_mode.count_bytes() as u32,
             )
         };
         unsafe { LLVMAddAttributeAtIndex(id.function, LLVMAttributeFunctionIndex, attribute) };
@@ -414,12 +414,12 @@ impl Module for ObjectModule {
         let signature = signature.lower(self.context);
         let function =
             unsafe { LLVMAddFunction(self.module, name.as_ptr(), signature.function_type) };
-        let linkage = match linkage {
+        let linkage_enum = match linkage {
             Linkage::Local => LLVMLinkage::LLVMInternalLinkage,
             Linkage::Export => LLVMLinkage::LLVMExternalLinkage,
         };
         unsafe {
-            LLVMSetLinkage(function, linkage);
+            LLVMSetLinkage(function, linkage_enum);
             let kind = LLVMGetEnumAttributeKindForName(c"noinline".as_ptr(), 8);
             let noinline = LLVMCreateEnumAttribute(self.context, kind, 0);
             LLVMAddAttributeAtIndex(function, LLVMAttributeFunctionIndex, noinline);
