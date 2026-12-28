@@ -1,3 +1,6 @@
+//! LLVM native code generator for `wings-ir` actor programs: safepoints,
+//! precise shadow-stack GC root liveness, and module/bundle object emission.
+
 use std::fs;
 use std::path::Path;
 

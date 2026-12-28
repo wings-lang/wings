@@ -1,3 +1,6 @@
+//! Multi-worker preemptive actor scheduler: O(1) slot/generation addressing,
+//! lock-free mailboxes, timers, monitors, supervision, and async host I/O.
+
 mod actor_slot;
 mod async_io;
 mod clock;

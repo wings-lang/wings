@@ -33,3 +33,6 @@ object = { version = "=0.36.7", default-features = false, features = ["read_core
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["aws_lc_rs"] }
 object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned", "write_core", "write_std"] }
+
+[lints]
+workspace = true

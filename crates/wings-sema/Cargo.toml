@@ -20,3 +20,6 @@ wings-analysis.workspace = true
 wings-stdlib.workspace = true
 wings-source.workspace = true
 wings-syntax.workspace = true
+
+[lints]
+workspace = true

@@ -1,10 +1,4 @@
-use std::sync::atomic::Ordering;
-use std::time::Instant;
-
-use corosensei::{Coroutine, CoroutineResult, Yielder};
-use wings_abi::{
-    FaultStack, STATUS_CANCELLED, STATUS_OK, ScalarContext, ScalarEntry, ScalarOutput,
-};
+//! Coroutine-backed native actor execution, stack pooling, preemption, and ABI marshaling.
 
 use crate::aot_heap::AotHeap;
 use crate::message_values::{BytePayload, CompletionContext, ListPayload, MessageArguments};
@@ -13,6 +7,12 @@ use crate::stack_pool::{FiberStack, PooledStack};
 use crate::{
     BytesReply, CancellationToken, HandlerId, HeapStats, IntListReply, PreemptionToken, ReplyValue,
     Reservation, ResourceAccount, ResourceLevel, Resources, ScalarModule, ScalarProcess, StackPool,
+};
+use corosensei::{Coroutine, CoroutineResult, Yielder};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+use wings_abi::{
+    FaultStack, STATUS_CANCELLED, STATUS_OK, ScalarContext, ScalarEntry, ScalarOutput,
 };
 
 thread_local! {

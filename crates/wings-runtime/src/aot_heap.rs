@@ -1,3 +1,6 @@
+//! Managed AOT heap bridge between compiled actor code and the per-process
+//! non-moving mark-sweep GC (`HeapContext`, records, lists, bytes, maps, JSON).
+
 use std::alloc::{Layout, alloc};
 use std::sync::Arc;
 

@@ -1,3 +1,6 @@
+//! Typed intermediate representation (`Program`, `Handler`, `Operation`) and
+//! structural validator shared between `wings-compiler` and `wings-codegen`.
+
 use wings_abi::{HandlerKind, MAX_SHADOW_ROOTS, ValueType};
 
 mod root_plan;

@@ -1,3 +1,6 @@
+//! `wings-runtime serve` ingress layer: stdio, TCP, and HTTP JSON-RPC /
+//! routed endpoints backed by bounded reactor shards and admin inspection.
+
 mod marshal;
 use marshal::{expand_json_param, extract_bytes_array};
 #[cfg(test)]

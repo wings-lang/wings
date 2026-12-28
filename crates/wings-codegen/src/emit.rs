@@ -1,3 +1,6 @@
+//! Per-instruction LLVM IR emission helpers: pure scalar ops, inline heap
+//! fast paths, string/list/JSON builders, and shared [`FrameEnv`] state.
+
 mod float;
 pub(crate) mod heap;
 mod heap_alloc;

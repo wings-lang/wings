@@ -1,3 +1,6 @@
+//! AST-to-IR lowering for Wings actors, supervisors, procedures, expressions,
+//! pattern matching, and multi-actor reachability.
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use wings_abi::ValueType;

@@ -1,3 +1,6 @@
+//! Managed C ABI contract between compiled Wings native modules and
+//! `wings-runtime`: status/effect opcodes, shadow frames, and value schemas.
+
 use std::ffi::c_void;
 use std::sync::atomic::AtomicU32;
 

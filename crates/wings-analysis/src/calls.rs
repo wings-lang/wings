@@ -9,7 +9,7 @@
 //! Plain DFS "reaches a cycle => unverifiable" accounting fails here: one
 //! recursive leaf infects every caller with `None`, so an arbitrarily deep
 //! acyclic chain ending in a tiny self-recursive function escapes the depth
-//! (32) and shadow-root ([`crate::MAX_SHADOW_ROOTS`]) limits entirely.
+//! (32) and shadow-root (`MAX_SHADOW_ROOTS`) limits entirely.
 //!
 //! The fix is Tarjan condensation: every distinct member of a strongly
 //! connected component is charged once as a conservative internal-prefix

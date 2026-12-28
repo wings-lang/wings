@@ -13,3 +13,6 @@ publish.workspace = true
 wings-abi.workspace = true
 wings-analysis.workspace = true
 wings-stdlib.workspace = true
+
+[lints]
+workspace = true

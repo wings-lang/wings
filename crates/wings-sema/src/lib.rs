@@ -1,3 +1,6 @@
+//! Semantic analysis and type checking for Wings source files and module
+//! graphs: symbols, generics, exhaustiveness, effects, and supervision rules.
+
 use std::collections::{HashMap, HashSet};
 
 use wings_source::{Diagnostic, MAX_DIAGNOSTICS, SourceId, Span};

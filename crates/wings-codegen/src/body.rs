@@ -1,3 +1,6 @@
+//! Function and handler body lowering onto LLVM IR via [`BodyEmitter`],
+//! coordinating superblocks, control flow, calls, effects, and stack checks.
+
 mod calls;
 mod context;
 mod control;

@@ -1,3 +1,7 @@
+//! Wings native actor runtime: actor isolation, preemptive multi-worker
+//! scheduling, precise per-process GC, three-level resource admission, and
+//! bounded host I/O capabilities.
+
 extern crate self as wings_runtime;
 
 use std::path::Path;
