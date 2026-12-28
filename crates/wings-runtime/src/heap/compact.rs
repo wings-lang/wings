@@ -40,7 +40,23 @@ impl RecordHeap {
             }
         }
 
-        let mut remap = [0u64; MAX_RECORDS];
+        self.compact_for_shrink_relocate(old_cap, target_cap, root)
+    }
+
+    /// Out-of-line relocation body so `AotHeap::hibernate` and the early-exit
+    /// guards never reserve the remap table on the caller's stack frame.
+    /// Each entry stores `dst_idx + 1` (`0` = unmoved), shrinking the table
+    /// from 8 KiB (`[u64; 1024]`) to 2 KiB (`[u16; 1024]`) and reading the
+    /// relocated generation directly from `self.slots[dst_idx].generation`.
+    #[cold]
+    #[inline(never)]
+    fn compact_for_shrink_relocate(
+        &mut self,
+        old_cap: usize,
+        target_cap: usize,
+        root: &mut Option<HeapRef>,
+    ) -> bool {
+        let mut remap = [0u16; MAX_RECORDS];
         let mut dst_cursor = 0usize;
         let mut moved = false;
 
@@ -87,12 +103,32 @@ impl RecordHeap {
             self.nursery.clear_old(old_cap, src_idx >> 6, src_idx & 63);
             self.mark_slot_free(src_idx);
 
-            *remap_slot = (u64::from(dst_gen) << 32) | (dst_idx as u64);
+            debug_assert!(dst_idx < MAX_RECORDS);
+            *remap_slot = (dst_idx + 1) as u16;
             moved = true;
         }
 
         if !moved {
             return false;
+        }
+
+        #[inline]
+        fn remap_encoded(
+            remap: &[u16; MAX_RECORDS],
+            slots: &[Slot],
+            target_cap: usize,
+            encoded: u64,
+        ) -> Option<u64> {
+            let target_slot = encoded as u32 as usize;
+            if target_slot < target_cap {
+                return None;
+            }
+            let mapped = remap[target_slot];
+            if mapped == 0 {
+                return None;
+            }
+            let dst_idx = usize::from(mapped - 1);
+            Some((u64::from(slots[dst_idx].generation) << 32) | (dst_idx as u64))
         }
 
         // Rewrite internal record references pointing to relocated high slots.
@@ -102,12 +138,11 @@ impl RecordHeap {
                 continue;
             }
             if slot.layout == INT_SLICE_LAYOUT {
-                if slot.extra.is_none() {
-                    let target_slot = slot.inline_fields[0] as u32 as usize;
-                    let new_encoded = remap[target_slot];
-                    if new_encoded != 0 {
-                        self.slots[idx].inline_fields[0] = new_encoded;
-                    }
+                if slot.extra.is_none()
+                    && let Some(new_encoded) =
+                        remap_encoded(&remap, &self.slots, target_cap, slot.inline_fields[0])
+                {
+                    self.slots[idx].inline_fields[0] = new_encoded;
                 }
                 continue;
             }
@@ -117,9 +152,7 @@ impl RecordHeap {
                     continue;
                 }
                 let encoded = self.slot_field(&self.slots[idx], field);
-                let target_slot = encoded as u32 as usize;
-                let new_encoded = remap[target_slot];
-                if new_encoded != 0 {
+                if let Some(new_encoded) = remap_encoded(&remap, &self.slots, target_cap, encoded) {
                     if field < INLINE_RECORD_FIELDS {
                         self.slots[idx].inline_fields[field] = new_encoded;
                     } else {
@@ -134,9 +167,17 @@ impl RecordHeap {
         }
 
         if let Some(committed) = root.as_mut() {
-            let new_encoded = remap[committed.slot as usize];
-            if new_encoded != 0 {
-                *committed = self.decode_reference(new_encoded);
+            let target_slot = committed.slot as usize;
+            if target_slot >= target_cap {
+                let mapped = remap[target_slot];
+                if mapped != 0 {
+                    let dst_idx = usize::from(mapped - 1);
+                    *committed = HeapRef {
+                        heap: committed.heap,
+                        slot: dst_idx as u32,
+                        generation: self.slots[dst_idx].generation,
+                    };
+                }
             }
         }
         self.free_hint = 0;
@@ -198,8 +239,91 @@ mod tests {
         let RecordValue::Ref(new_child) = heap.get(new_parent, 1).unwrap() else {
             panic!("expected ref field");
         };
-        assert!(new_child.slot < 8);
+        assert_eq!(new_parent.slot, 1);
+        assert_eq!(new_child.slot, 0);
         assert_eq!(heap.get(new_child, 0).unwrap(), RecordValue::Int(999));
+
+        drop((roots, heap, process, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn compact_for_shrink_rewrites_overflow_and_low_slot_refs_to_slot_zero() {
+        let limits = Resources {
+            bytes: 2 << 20,
+            processes: 4,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let process = tenant.process_accounted(limits).unwrap();
+
+        let mut heap = RecordHeap::new_elastic(&process, 8, 64, 4).unwrap();
+        let leaf = heap.register_layout(&[FieldType::Int]).unwrap();
+        // 4 fields -> fields 2 and 3 live in overflow storage.
+        let wide = heap
+            .register_layout(&[
+                FieldType::Int,
+                FieldType::Ref,
+                FieldType::Ref,
+                FieldType::Ref,
+            ])
+            .unwrap();
+        let mut roots = ShadowRoots::new(&heap, 8).unwrap();
+
+        // Keep one live low slot at index 1 so slot 0 is free and receives the
+        // first relocated high slot.
+        let _dead0 = heap.allocate(leaf, &[RecordValue::Int(0)]).unwrap();
+        let low_leaf = heap.allocate(leaf, &[RecordValue::Int(111)]).unwrap();
+        assert_eq!(low_leaf.slot, 1);
+        for i in 2..20 {
+            let _ = heap.allocate(leaf, &[RecordValue::Int(i)]).unwrap();
+        }
+        assert_eq!(heap.stats().capacity, 32);
+
+        let high_a = heap.allocate(leaf, &[RecordValue::Int(222)]).unwrap();
+        let high_b = heap.allocate(leaf, &[RecordValue::Int(333)]).unwrap();
+        let parent = heap
+            .allocate(
+                wide,
+                &[
+                    RecordValue::Int(7),
+                    RecordValue::Ref(low_leaf),
+                    RecordValue::Ref(high_a),
+                    RecordValue::Ref(high_b),
+                ],
+            )
+            .unwrap();
+        assert!(high_a.slot >= 20 && high_b.slot >= 20 && parent.slot >= 20);
+
+        roots.replace(&[Some(parent)]);
+        let stats = heap.collect(&roots).unwrap();
+        roots.replace(&[]);
+        assert_eq!(stats.retained, 4);
+
+        let mut committed = Some(parent);
+        assert!(heap.compact_for_shrink(&mut committed));
+        assert!(heap.shrink_idle().unwrap());
+        assert_eq!(heap.stats().capacity, 8);
+        assert_eq!(heap.stats().allocated, 4);
+
+        let new_parent = committed.unwrap();
+        assert!(new_parent.slot < 8);
+        assert_eq!(heap.get(new_parent, 0).unwrap(), RecordValue::Int(7));
+        let RecordValue::Ref(r1) = heap.get(new_parent, 1).unwrap() else {
+            panic!("expected inline ref");
+        };
+        let RecordValue::Ref(r2) = heap.get(new_parent, 2).unwrap() else {
+            panic!("expected overflow ref 2");
+        };
+        let RecordValue::Ref(r3) = heap.get(new_parent, 3).unwrap() else {
+            panic!("expected overflow ref 3");
+        };
+        assert_eq!(r1, low_leaf);
+        assert_eq!(r2.slot, 0);
+        assert_eq!(heap.get(r1, 0).unwrap(), RecordValue::Int(111));
+        assert_eq!(heap.get(r2, 0).unwrap(), RecordValue::Int(222));
+        assert_eq!(heap.get(r3, 0).unwrap(), RecordValue::Int(333));
 
         drop((roots, heap, process, tenant));
         assert_eq!(runtime.used(), Resources::default());

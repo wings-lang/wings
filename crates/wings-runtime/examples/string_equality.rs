@@ -43,7 +43,7 @@ fn direct(module: &ScalarModule, tenant: &ResourceAccount) {
             Some(0)
         );
     }
-    for handler in ["unicode", "not_normalized", "last_byte"] {
+    for handler in ["unicode", "not_normalized", "last_byte", "slice_boundary"] {
         assert_eq!(process.invoke(handler, &[]).unwrap(), Some(1));
     }
     assert_eq!(process.invoke("fill", &[65536]).unwrap(), Some(65536));
@@ -136,12 +136,28 @@ fn messages(module: &ScalarModule, tenant: &ResourceAccount, workers: usize) {
     .unwrap();
     let handle = scheduler.handle();
     let pid = handle.spawn_with_heap(module, limits(), 16).unwrap();
-    for (first, second, expected) in [
+    let mut cases: Vec<(String, String, i64)> = vec![
         ("中😀\0".into(), "中😀\0".into(), 1),
         ("é".into(), "e\u{301}".into(), 0),
+        ("中".into(), "中".into(), 1),
+        ("中".into(), "文".into(), 0),
+        ("😀".into(), "😀".into(), 1),
+        ("😀".into(), "😁".into(), 0),
         ("a".repeat(65536), String::new(), 0),
         ("a".repeat(32768), "a".repeat(32768), 1),
-    ] {
+    ];
+    // Exhaustively test every length 0..=18 and single-byte flips at every
+    // position to cover the 1, 2..=3, 4..=7, 8..=16, and >16 inline paths.
+    for len in 0..=18usize {
+        let base: String = (0..len).map(|i| (b'a' + (i as u8 % 26)) as char).collect();
+        cases.push((base.clone(), base.clone(), 1));
+        for flip in 0..len {
+            let mut bytes = base.as_bytes().to_vec();
+            bytes[flip] = b'Z';
+            cases.push((base.clone(), String::from_utf8(bytes).unwrap(), 0));
+        }
+    }
+    for (first, second, expected) in cases {
         let mut request = handle
             .request_values(
                 pid,

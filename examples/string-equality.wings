@@ -44,6 +44,27 @@ actor StringEquality {
     first != second
   }
 
+  on slice_boundary -> bool {
+    let base = "0123456789abcdefghijk";
+    let copy_base = copy(base);
+    var len = 0;
+    while len <= 18 {
+      let a = base[1..(1 + len)];
+      let b = copy_base[1..(1 + len)];
+      if a != b {
+        return false;
+      }
+      if len > 0 {
+        let shifted = copy_base[2..(2 + len)];
+        if a == shifted {
+          return false;
+        }
+      }
+      len = len + 1;
+    }
+    true
+  }
+
   on failed_candidate -> bool {
     text = "candidate";
     same(text, copy(text));

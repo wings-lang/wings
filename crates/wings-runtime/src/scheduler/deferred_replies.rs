@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wings_abi::ValueType;
@@ -21,6 +22,10 @@ struct DeferredInner {
 
 pub(super) struct DeferredReplyTable {
     limit: usize,
+    /// Mirrors `inner.count` under the mutex with Release stores so empty-table
+    /// lookups (`take`, `drain_owner`, `drain_all`, `pending_count`) return in
+    /// one atomic Acquire load without touching the mutex.
+    active: AtomicUsize,
     inner: Mutex<DeferredInner>,
 }
 
@@ -41,6 +46,7 @@ impl DeferredReplyTable {
     pub(super) fn new(limit: usize) -> Arc<Self> {
         Arc::new(Self {
             limit,
+            active: AtomicUsize::new(0),
             inner: Mutex::new(DeferredInner {
                 next_id: 1,
                 count: 0,
@@ -90,6 +96,7 @@ impl DeferredReplyTable {
         );
         inner.next_id += 1;
         inner.count += 1;
+        self.active.store(inner.count, Ordering::Release);
         Some((
             cap,
             DeferredCancel {
@@ -101,6 +108,9 @@ impl DeferredReplyTable {
     }
 
     pub(super) fn take(&self, owner: SchedulerPid, id: u64) -> Option<DeferredEntry> {
+        if self.active.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let entries = inner.by_owner.get_mut(&owner)?;
         let entry = entries.remove(&id)?;
@@ -108,26 +118,32 @@ impl DeferredReplyTable {
             inner.by_owner.remove(&owner);
         }
         inner.count -= 1;
+        self.active.store(inner.count, Ordering::Release);
         Some(entry)
     }
 
-    fn drain_owner(&self, owner: SchedulerPid) -> impl Iterator<Item = DeferredEntry> {
+    fn drain_owner(&self, owner: SchedulerPid) -> Option<HashMap<u64, DeferredEntry>> {
+        if self.active.load(Ordering::Acquire) == 0 {
+            return None;
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        let entries = inner.by_owner.remove(&owner).unwrap_or_default();
+        let entries = inner.by_owner.remove(&owner)?;
         inner.count -= entries.len();
-        entries.into_values()
+        self.active.store(inner.count, Ordering::Release);
+        Some(entries)
     }
 
     pub(super) fn pending_count(&self) -> usize {
-        self.inner
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .count
+        self.active.load(Ordering::Acquire)
     }
 
     pub(super) fn drain_all(&self) -> impl Iterator<Item = DeferredEntry> {
+        if self.active.load(Ordering::Acquire) == 0 {
+            return HashMap::new().into_values().flat_map(HashMap::into_values);
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         inner.count = 0;
+        self.active.store(0, Ordering::Release);
         std::mem::take(&mut inner.by_owner)
             .into_values()
             .flat_map(HashMap::into_values)
@@ -254,7 +270,10 @@ impl Shared {
     }
 
     pub(super) fn fail_deferred_for_owner(&self, pid: SchedulerPid, mailbox: &SharedMailbox) {
-        for mut entry in self.deferred_replies.drain_owner(pid) {
+        let Some(entries) = self.deferred_replies.drain_owner(pid) else {
+            return;
+        };
+        for mut entry in entries.into_values() {
             entry
                 .reply
                 .complete_fast(self, mailbox, None, RequestOutcome::Failed);
@@ -472,12 +491,21 @@ mod tests {
         );
 
         // Only the still-pending deferred handle remains charged to the holder.
+        assert_eq!(deferred.pending_count(), 1);
         assert_eq!(holder.used().requests, 1);
         assert!(holder.used().bytes > holder_baseline[0].bytes);
 
         // Holder exits: drain_owner fails only pending entries and releases all holder charges.
-        let drained: Vec<_> = deferred.drain_owner(owner).collect();
+        let drained: Vec<_> = deferred
+            .drain_owner(owner)
+            .into_iter()
+            .flat_map(HashMap::into_values)
+            .collect();
         assert_eq!(drained.len(), 1);
+        assert_eq!(deferred.pending_count(), 0);
+        assert!(deferred.drain_owner(owner).is_none());
+        assert!(deferred.take(owner, 1).is_none());
+        assert_eq!(deferred.drain_all().count(), 0);
         for entry in drained {
             let (slot, generation) = entry.reply.external_parts().unwrap();
             replies.complete(slot, generation, RequestOutcome::Failed);
