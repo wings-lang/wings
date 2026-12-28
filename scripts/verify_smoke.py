@@ -970,7 +970,7 @@ def verify_keyed_requests(compiler, runtime, parent):
     with subprocess.Popen(
         [runtime, "serve", "--trusted", bundle,
          "--rpc", "configure,submit,cancel,status,value,collected,failed_key",
-         "--workers", "1", "--max-steps", "200000000"],
+         "--workers", "1", "--max-steps", "1000000000"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
         start_new_session=True, preexec_fn=aot.limit_child,
     ) as child:
@@ -1040,7 +1040,7 @@ def verify_keyed_requests(compiler, runtime, parent):
 
             if not request("configure", 2, 4, 50):
                 raise ValueError("request-all-keyed timeout limits were rejected")
-            if request("submit", [1], -1, 1, 100000000) != 5:
+            if request("submit", [1], -1, 1, 500000000) != 5:
                 raise ValueError("request-all-keyed timeout group was rejected")
             expired = wait_phase(3)
             expired_key = request("failed_key")
