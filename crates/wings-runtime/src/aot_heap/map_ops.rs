@@ -1,6 +1,9 @@
+//! Persistent HAMT `map<K, V>` heap operations with budgeted string-key
+//! hashing/comparison and optional unique-slot in-place mutation.
+
 use wings_abi::{
     HEAP_MAP_CONTAINS, HEAP_MAP_GET, HEAP_MAP_KEY_AT, HEAP_MAP_REMOVE, HEAP_MAP_SET,
-    HEAP_MAP_VAL_AT, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT, ScalarContext,
+    HEAP_MAP_VAL_AT, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT,
 };
 
 #[cfg(feature = "transfer-probe")]
@@ -12,8 +15,8 @@ use crate::heap::map::{
 use crate::heap::{PreparedMap, StoredMap};
 
 use super::AotHeap;
-use super::collect::{GcEscalation, collect_for_retry};
-use super::ops::{heap_mut, heap_ref};
+use super::collect::GcEscalation;
+use super::context::HeapContext;
 
 const MAP_FLAGS_MASK: u8 = MAP_FLAG_KEY_STR | MAP_FLAG_VAL_REF;
 const STR_CHUNK: usize = 256;
@@ -126,20 +129,15 @@ impl AotHeap {
     }
 }
 
-unsafe fn hash_key(
-    context: &mut ScalarContext,
-    pointer: *mut AotHeap,
-    key: u64,
-    key_is_str: bool,
-) -> Result<u64, u32> {
+fn hash_key(ctx: &mut HeapContext<'_>, key: u64, key_is_str: bool) -> Result<u64, u32> {
     if !key_is_str {
         return Ok(hash_scalar_key(key));
     }
     let mut offset = 0usize;
     let mut state = FNV_OFFSET;
     loop {
-        crate::execution::runtime_checkpoint(context, true)?;
-        let heap = unsafe { heap_ref(pointer) };
+        ctx.checkpoint(true)?;
+        let heap = ctx.heap();
         let reference = heap
             .heap
             .import_reference(key)
@@ -160,9 +158,8 @@ unsafe fn hash_key(
     }
 }
 
-unsafe fn keys_equal(
-    context: &mut ScalarContext,
-    pointer: *mut AotHeap,
+fn keys_equal(
+    ctx: &mut HeapContext<'_>,
     left: u64,
     right: u64,
     key_is_str: bool,
@@ -175,8 +172,8 @@ unsafe fn keys_equal(
     }
     let mut offset = 0usize;
     loop {
-        crate::execution::runtime_checkpoint(context, true)?;
-        let heap = unsafe { heap_ref(pointer) };
+        ctx.checkpoint(true)?;
+        let heap = ctx.heap();
         let left_ref = heap
             .heap
             .import_reference(left)
@@ -210,9 +207,8 @@ unsafe fn keys_equal(
     }
 }
 
-pub(super) unsafe fn commit_prepared_map(
-    context: &mut ScalarContext,
-    pointer: *mut AotHeap,
+pub(super) fn commit_prepared_map(
+    ctx: &mut HeapContext<'_>,
     prepared: PreparedMap,
 ) -> Result<u64, u32> {
     let mut prepared = Some(prepared);
@@ -220,34 +216,33 @@ pub(super) unsafe fn commit_prepared_map(
     loop {
         let mut cursor = 0;
         loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            let result = unsafe { heap_mut(pointer) }
+            ctx.checkpoint(true)?;
+            match ctx
+                .heap_mut()
                 .heap
-                .allocate_map_chunk(&mut prepared, &mut cursor);
-            match result {
+                .allocate_map_chunk(&mut prepared, &mut cursor)
+            {
                 Ok(Some(reference)) => return Ok(reference.encoded()),
                 Ok(None) => {}
                 Err(_) => break,
             }
         }
-        if !unsafe { collect_for_retry(context, &mut gc) }? {
+        if !ctx.collect_for_retry(&mut gc)? {
             return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
 }
 
-pub(super) unsafe fn map_empty(context: &mut ScalarContext, flags: u64) -> Result<u64, u32> {
+pub(super) fn map_empty(ctx: &mut HeapContext<'_>, flags: u64) -> Result<u64, u32> {
     let flags = u8::try_from(flags).map_err(|_| STATUS_INVALID_ROOT)?;
     if (flags & !MAP_FLAGS_MASK) != 0 {
         return Err(STATUS_INVALID_ROOT);
     }
-    let pointer = context.heap_data.cast::<AotHeap>();
-    unsafe { commit_prepared_map(context, pointer, PreparedMap::empty(flags)) }
+    commit_prepared_map(ctx, PreparedMap::empty(flags))
 }
 
-pub(super) unsafe fn map_len(context: &mut ScalarContext, encoded: u64) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let heap = unsafe { heap_ref(pointer) };
+pub(super) fn map_len(ctx: &HeapContext<'_>, encoded: u64) -> Result<u64, u32> {
+    let heap = ctx.heap();
     let reference = heap
         .heap
         .import_reference(encoded)
@@ -256,13 +251,12 @@ pub(super) unsafe fn map_len(context: &mut ScalarContext, encoded: u64) -> Resul
     Ok(map.len() as u64)
 }
 
-pub(super) unsafe fn map_call(
-    context: &mut ScalarContext,
+pub(super) fn map_call(
+    ctx: &mut HeapContext<'_>,
     operation: u32,
     arguments: [i64; 3],
     inplace: bool,
 ) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
     let map_encoded = arguments[0] as u64;
     #[cfg(feature = "transfer-probe")]
     if operation == HEAP_MAP_SET {
@@ -275,8 +269,8 @@ pub(super) unsafe fn map_call(
     if inplace && operation == HEAP_MAP_SET {
         let key = arguments[1] as u64;
         let value = arguments[2] as u64;
-        let (committed_hit, key_is_str, val_is_ref, str_key_ok) = {
-            let heap = unsafe { heap_mut(pointer) };
+        let (committed_hit, key_is_str, str_key_ok) = {
+            let heap = ctx.heap_mut();
             let reference = match heap.heap.import_reference(map_encoded) {
                 Ok(reference) => reference,
                 Err(_) => {
@@ -316,7 +310,7 @@ pub(super) unsafe fn map_call(
                     .map_err(|_| STATUS_INVALID_ROOT)?;
                 heap.heap.pin_shared(val_ref);
             }
-            (committed_hit, key_is_str, val_is_ref, str_key_ok)
+            (committed_hit, key_is_str, str_key_ok)
         };
         if committed_hit {
             #[cfg(feature = "transfer-probe")]
@@ -326,13 +320,13 @@ pub(super) unsafe fn map_call(
             crate::heap::map_probe::record_inplace_outcome(InplaceOutcome::Unsupported);
         } else {
             let hash = if key_is_str {
-                let h = unsafe { hash_key(context, pointer, key, true) }?;
+                let h = hash_key(ctx, key, true)?;
                 precomputed_hash = Some(h);
                 h
             } else {
                 hash_scalar_key(key)
             };
-            let heap = unsafe { heap_mut(pointer) };
+            let heap = ctx.heap_mut();
             let reference = heap
                 .heap
                 .import_reference(map_encoded)
@@ -350,13 +344,12 @@ pub(super) unsafe fn map_call(
                 }
                 return Ok(map_encoded);
             }
-            let _ = val_is_ref;
         }
     }
     if matches!(operation, HEAP_MAP_KEY_AT | HEAP_MAP_VAL_AT) {
-        crate::execution::runtime_checkpoint(context, true)?;
+        ctx.checkpoint(true)?;
         let index = usize::try_from(arguments[1]).map_err(|_| STATUS_INVALID_ROOT)?;
-        let (key, value) = unsafe { heap_mut(pointer) }.map_pair(map_encoded, index)?;
+        let (key, value) = ctx.heap_mut().map_pair(map_encoded, index)?;
         return Ok(if operation == HEAP_MAP_KEY_AT {
             key
         } else {
@@ -364,7 +357,7 @@ pub(super) unsafe fn map_call(
         });
     }
     let snapshot = {
-        let heap = unsafe { heap_ref(pointer) };
+        let heap = ctx.heap();
         let reference = heap
             .heap
             .import_reference(map_encoded)
@@ -382,7 +375,9 @@ pub(super) unsafe fn map_call(
             let found = stored.lookup(hash_scalar_key(key), key, &mut |left, right| {
                 Ok(left == right)
             })?;
-            return unsafe { heap_mut(pointer) }.lookup_result(operation, map_encoded, key, found);
+            return ctx
+                .heap_mut()
+                .lookup_result(operation, map_encoded, key, found);
         }
         stored.snapshot()
     };
@@ -390,12 +385,10 @@ pub(super) unsafe fn map_call(
         HEAP_MAP_CONTAINS | HEAP_MAP_GET => {
             let key = arguments[1] as u64;
             let key_is_str = snapshot.key_is_str();
-            let hash = unsafe { hash_key(context, pointer, key, key_is_str) }?;
-            let mut eq = |left: u64, right: u64| unsafe {
-                keys_equal(context, pointer, left, right, key_is_str)
-            };
+            let hash = hash_key(ctx, key, key_is_str)?;
+            let mut eq = |left: u64, right: u64| keys_equal(ctx, left, right, key_is_str);
             let found = snapshot.lookup(hash, key, &mut eq)?;
-            let heap = unsafe { heap_mut(pointer) };
+            let heap = ctx.heap_mut();
             if operation == HEAP_MAP_CONTAINS && found.is_some() {
                 let reference = heap
                     .heap
@@ -411,7 +404,7 @@ pub(super) unsafe fn map_call(
             let key_is_str = snapshot.key_is_str();
             let val_is_ref = snapshot.val_is_ref();
             if key_is_str {
-                let heap = unsafe { heap_mut(pointer) };
+                let heap = ctx.heap_mut();
                 let key_ref = heap
                     .heap
                     .import_reference(key)
@@ -422,7 +415,7 @@ pub(super) unsafe fn map_call(
                 heap.heap.pin_shared(key_ref);
             }
             if val_is_ref {
-                let heap = unsafe { heap_mut(pointer) };
+                let heap = ctx.heap_mut();
                 let val_ref = heap
                     .heap
                     .import_reference(value)
@@ -431,95 +424,51 @@ pub(super) unsafe fn map_call(
             }
             let hash = match precomputed_hash {
                 Some(h) => h,
-                None => unsafe { hash_key(context, pointer, key, key_is_str) }?,
+                None => hash_key(ctx, key, key_is_str)?,
             };
             let entry = MapEntry { hash, key, value };
-            let prepared = unsafe { prepare_insert_with_gc(context, pointer, &snapshot, entry) }?;
-            unsafe { commit_prepared_map(context, pointer, prepared) }
+            let prepared = prepare_map_with_gc(ctx, &snapshot, |account, eq| {
+                PreparedMap::from_insert(&snapshot, entry, account, eq)
+            })?;
+            commit_prepared_map(ctx, prepared)
         }
         HEAP_MAP_REMOVE => {
             let key = arguments[1] as u64;
             let key_is_str = snapshot.key_is_str();
-            let hash = unsafe { hash_key(context, pointer, key, key_is_str) }?;
-            let prepared =
-                unsafe { prepare_remove_with_gc(context, pointer, &snapshot, hash, key) }?;
-            unsafe { commit_prepared_map(context, pointer, prepared) }
+            let hash = hash_key(ctx, key, key_is_str)?;
+            let prepared = prepare_map_with_gc(ctx, &snapshot, |account, eq| {
+                PreparedMap::from_remove(&snapshot, hash, key, account, eq)
+            })?;
+            commit_prepared_map(ctx, prepared)
         }
         _ => Err(STATUS_INVALID_ROOT),
     }
 }
 
-unsafe fn prepare_insert_with_gc(
-    context: &mut ScalarContext,
-    pointer: *mut AotHeap,
+fn prepare_map_with_gc(
+    ctx: &mut HeapContext<'_>,
     base: &StoredMap,
-    entry: MapEntry,
+    mut build: impl FnMut(
+        &crate::ResourceAccount,
+        &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
+    ) -> Result<PreparedMap, u32>,
 ) -> Result<PreparedMap, u32> {
     let key_is_str = base.key_is_str();
-    let account = unsafe { heap_ref(pointer) }.account().clone();
+    let account = ctx.heap().account().clone();
     let mut gc = GcEscalation::None;
     loop {
-        let mut eq = |left: u64, right: u64| unsafe {
-            keys_equal(context, pointer, left, right, key_is_str)
-        };
-        match PreparedMap::from_insert(base, entry, &account, &mut eq) {
+        let mut eq = |left: u64, right: u64| keys_equal(ctx, left, right, key_is_str);
+        match build(&account, &mut eq) {
             Ok(prepared) => return Ok(prepared),
             Err(STATUS_HEAP_EXHAUSTED) => {
-                if gc == GcEscalation::None {
-                    let heap = unsafe { heap_mut(pointer) };
-                    if heap.heap.has_spare_buffers() {
-                        heap.heap.drop_spare_buffer();
-                        let mut eq2 = |left: u64, right: u64| unsafe {
-                            keys_equal(context, pointer, left, right, key_is_str)
-                        };
-                        if let Ok(prepared) =
-                            PreparedMap::from_insert(base, entry, &account, &mut eq2)
-                        {
-                            return Ok(prepared);
-                        }
+                if gc == GcEscalation::None && ctx.heap().heap.has_spare_buffers() {
+                    ctx.heap_mut().heap.drop_spare_buffer();
+                    let mut eq2 = |left: u64, right: u64| keys_equal(ctx, left, right, key_is_str);
+                    if let Ok(prepared) = build(&account, &mut eq2) {
+                        return Ok(prepared);
                     }
                 }
-                if !unsafe { collect_for_retry(context, &mut gc) }? {
-                    return Err(STATUS_HEAP_EXHAUSTED);
-                }
-            }
-            Err(status) => return Err(status),
-        }
-    }
-}
-
-unsafe fn prepare_remove_with_gc(
-    context: &mut ScalarContext,
-    pointer: *mut AotHeap,
-    base: &StoredMap,
-    hash: u64,
-    key: u64,
-) -> Result<PreparedMap, u32> {
-    let key_is_str = base.key_is_str();
-    let account = unsafe { heap_ref(pointer) }.account().clone();
-    let mut gc = GcEscalation::None;
-    loop {
-        let mut eq = |left: u64, right: u64| unsafe {
-            keys_equal(context, pointer, left, right, key_is_str)
-        };
-        match PreparedMap::from_remove(base, hash, key, &account, &mut eq) {
-            Ok(prepared) => return Ok(prepared),
-            Err(STATUS_HEAP_EXHAUSTED) => {
-                if gc == GcEscalation::None {
-                    let heap = unsafe { heap_mut(pointer) };
-                    if heap.heap.has_spare_buffers() {
-                        heap.heap.drop_spare_buffer();
-                        let mut eq2 = |left: u64, right: u64| unsafe {
-                            keys_equal(context, pointer, left, right, key_is_str)
-                        };
-                        if let Ok(prepared) =
-                            PreparedMap::from_remove(base, hash, key, &account, &mut eq2)
-                        {
-                            return Ok(prepared);
-                        }
-                    }
-                }
-                if !unsafe { collect_for_retry(context, &mut gc) }? {
+                if !ctx.collect_for_retry(&mut gc)? {
                     return Err(STATUS_HEAP_EXHAUSTED);
                 }
             }

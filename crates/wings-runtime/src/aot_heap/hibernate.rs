@@ -5,7 +5,9 @@ pub(super) unsafe fn root_incoming(
     index: usize,
     encoded: u64,
 ) -> Result<(), u32> {
-    let heap = unsafe { ops::heap_mut(context.heap_data.cast::<AotHeap>()) };
+    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
+    let mut ctx = unsafe { HeapContext::new(context)? };
+    let heap = ctx.heap_mut();
     let reference = heap
         .heap
         .import_reference(encoded)

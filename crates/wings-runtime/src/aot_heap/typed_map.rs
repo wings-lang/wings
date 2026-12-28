@@ -6,6 +6,7 @@ use wings_abi::{
 use crate::message_values::{MAX_TYPED_LIST_NODES, TypedValue};
 
 use super::AotHeap;
+use super::context::HeapContext;
 use super::typed_transfer::{RootGuard, export_ref_value, import_typed_value};
 
 pub(crate) unsafe fn export_typed_map_root(
@@ -156,8 +157,9 @@ pub(super) unsafe fn import_map_value(
     // commit a single heap slot instead of N intermediate root versions.
     if !key_is_ref && !val_is_ref {
         if entries.is_empty() {
-            return unsafe { super::map_ops::map_empty(context, u64::from(flags)) }
-                .map(|r| r as i64);
+            // SAFETY: Caller upholds valid `ScalarContext` with initialized `heap_data`.
+            let mut ctx = unsafe { HeapContext::new(context)? };
+            return super::map_ops::map_empty(&mut ctx, u64::from(flags)).map(|r| r as i64);
         }
         let mut bulk: Vec<crate::heap::map::MapEntry> = Vec::new();
         bulk.try_reserve_exact(entries.len())
@@ -196,11 +198,16 @@ pub(super) unsafe fn import_map_value(
                 Err(status) => return Err(status),
             }
         };
-        return unsafe { super::map_ops::commit_prepared_map(context, pointer, prepared) }
-            .map(|r| r as i64);
+        // SAFETY: Caller upholds valid `ScalarContext` with initialized `heap_data`.
+        let mut ctx = unsafe { HeapContext::new(context)? };
+        return super::map_ops::commit_prepared_map(&mut ctx, prepared).map(|r| r as i64);
     }
 
-    let mut acc = unsafe { super::map_ops::map_empty(context, u64::from(flags)) }?;
+    // SAFETY: Caller upholds valid `ScalarContext` with initialized `heap_data`.
+    let mut acc = {
+        let mut ctx = unsafe { HeapContext::new(context)? };
+        super::map_ops::map_empty(&mut ctx, u64::from(flags))?
+    };
     let mut root_slots = [acc, 0u64, 0u64];
     let prev_roots = context.roots;
     let mut frame = ShadowFrame {
@@ -229,14 +236,16 @@ pub(super) unsafe fn import_map_value(
             rc += 1;
             unsafe { (*frame_ptr).count = rc };
         }
-        acc = unsafe {
+        acc = {
+            // SAFETY: `frame` is linked on `context.roots` and `heap_data` is valid.
+            let mut ctx = unsafe { HeapContext::new(context)? };
             super::map_ops::map_call(
-                context,
+                &mut ctx,
                 wings_abi::HEAP_MAP_SET,
                 [acc as i64, k_raw, v_raw],
                 false,
-            )
-        }?;
+            )?
+        };
         root_slots[0] = acc;
         unsafe { (*frame_ptr).count = 1 };
     }

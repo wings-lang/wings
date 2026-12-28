@@ -425,39 +425,19 @@ pub(crate) unsafe fn export_buffers(
 }
 
 pub(super) unsafe fn import_bytes(context: &mut ScalarContext, data: &[u8]) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let mut buffer = unsafe { ops::acquire_managed_buffer(context, data.len()) }?;
+    // SAFETY: Caller passes a valid `ScalarContext` with initialized `heap_data`.
+    let mut ctx = unsafe { HeapContext::new(context)? };
+    let mut buffer = ctx.acquire_buffer(data.len())?;
     let mut offset = 0;
     while offset < data.len() {
-        let batch_chunks = crate::execution::runtime_checkpoint_batch(
-            context,
-            (data.len() - offset).div_ceil(256),
-        )?;
+        let batch_chunks = ctx.checkpoint_batch((data.len() - offset).div_ceil(256))?;
         let end = offset
             .saturating_add(batch_chunks.saturating_mul(256))
             .min(data.len());
         buffer.as_mut_vec().extend_from_slice(&data[offset..end]);
         offset = end;
     }
-    let mut buffer = Some(buffer);
-    let mut gc = GcEscalation::None;
-    loop {
-        let mut cursor = 0;
-        loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            match unsafe { &mut *pointer }
-                .heap
-                .allocate_bytes_chunk(&mut buffer, &mut cursor)
-            {
-                Ok(Some(reference)) => return Ok(reference.encoded()),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if !unsafe { collect_for_retry(context, &mut gc) }? {
-            return Err(STATUS_HEAP_EXHAUSTED);
-        }
-    }
+    ctx.commit_buffer(buffer)
 }
 
 pub(super) use super::shared_transfer::{
@@ -526,12 +506,8 @@ pub(crate) unsafe fn import_arguments_typed(
                         let cached_chars = bytes.inline_char_len(index);
                         unsafe { import_validated_string(context, data, cached_chars) }?
                     } else {
-                        unsafe {
-                            string_literal(
-                                context,
-                                [data.as_ptr() as usize as i64, data.len() as i64, 0],
-                            )
-                        }?
+                        // SAFETY: Caller passes a valid `ScalarContext` with initialized `heap_data`.
+                        unsafe { HeapContext::new(context)? }.allocate_string_slice(data)?
                     }
                 } else {
                     unsafe { import_bytes(context, data) }?

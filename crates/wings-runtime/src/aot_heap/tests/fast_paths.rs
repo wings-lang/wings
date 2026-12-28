@@ -134,7 +134,9 @@ fn json_text_keeps_unicode_scalar_count_across_chunk_boundaries() {
     let mut ctx = context(&mut heap, &flag);
     ctx.slow_path = Some(resume_one_step);
     let text = format!("\"{}中文\"", "a".repeat(254));
-    let encoded = unsafe { strings::allocate_short_string(&mut ctx, text.as_bytes()) }.unwrap();
+    let encoded = unsafe { HeapContext::new(&mut ctx).unwrap() }
+        .allocate_string_slice(text.as_bytes())
+        .unwrap();
     let reference = heap.heap.import_reference(encoded).unwrap();
     assert_eq!(
         heap.heap.string_view(reference).unwrap(),
@@ -150,7 +152,9 @@ fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
     let mut context = context(&mut heap, &flag);
     context.slice_remaining = 4096;
     let text = format!(r#"{{"first":"{}","second":2}}"#, "a".repeat(4096));
-    let input = unsafe { strings::allocate_short_string(&mut context, text.as_bytes()) }.unwrap();
+    let input = unsafe { HeapContext::new(&mut context).unwrap() }
+        .allocate_string_slice(text.as_bytes())
+        .unwrap();
     let frame = ShadowFrame {
         previous: std::ptr::null(),
         slots: &input,
@@ -163,14 +167,19 @@ fn json_scans_obey_partial_budgets_and_preserve_roots_during_collection() {
     ] {
         context.slice_remaining = 1;
         context.remaining_steps = 2;
-        let result = unsafe { json_ops::json_call(&mut context, operation, arguments) };
+        let result = {
+            let mut hctx = unsafe { HeapContext::new(&mut context).unwrap() };
+            json_ops::json_call(&mut hctx, operation, arguments)
+        };
         assert_eq!(result, Err(STATUS_BUDGET_EXHAUSTED));
         assert_eq!(context.remaining_steps, 0);
         assert!(std::ptr::eq(context.roots, &frame));
     }
     context.remaining_steps = 4096;
-    let encoded =
-        unsafe { json_ops::json_call(&mut context, HEAP_JSON_KEYS, [input as i64, 0, 0]) }.unwrap();
+    let encoded = {
+        let mut hctx = unsafe { HeapContext::new(&mut context).unwrap() };
+        json_ops::json_call(&mut hctx, HEAP_JSON_KEYS, [input as i64, 0, 0]).unwrap()
+    };
     assert!(std::ptr::eq(context.roots, &frame));
     let mut list = heap.heap.import_reference(encoded).unwrap();
     for expected in ["first", "second"] {
@@ -200,9 +209,13 @@ fn json_payload_survives_collection_between_text_and_optional_record() {
     let mut context = context(&mut heap, &flag);
     context.slice_remaining = 4096;
     for _ in 0..14 {
-        unsafe { strings::allocate_short_string(&mut context, b"garbage") }.unwrap();
+        unsafe { HeapContext::new(&mut context).unwrap() }
+            .allocate_string_slice(b"garbage")
+            .unwrap();
     }
-    let input = unsafe { strings::allocate_short_string(&mut context, b"[42]") }.unwrap();
+    let input = unsafe { HeapContext::new(&mut context).unwrap() }
+        .allocate_string_slice(b"[42]")
+        .unwrap();
     let frame = ShadowFrame {
         previous: std::ptr::null(),
         slots: &input,

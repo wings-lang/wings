@@ -1,16 +1,23 @@
+//! Managed `bytes` slicing, concatenation, binary packing, and host-byte allocation.
+
 use wings_abi::{
-    HEAP_BYTES_SLICE, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_BYTES, STATUS_INVALID_CONTROL,
-    STATUS_INVALID_ROOT, ScalarContext,
+    HEAP_BYTES_SLICE, STATUS_INVALID_BYTES, STATUS_INVALID_CONTROL, STATUS_INVALID_ROOT,
+    ScalarContext,
 };
 
 use crate::heap::{ByteBuffer, HeapRef};
 
 use super::AotHeap;
-use super::collect::{GcEscalation, collect_for_retry};
-use super::ops::{acquire_managed_buffer, heap_mut, heap_ref};
+use super::context::HeapContext;
 
+/// Dispatches `HEAP_PACK_BYTES`, `HEAP_PACK_OBJECT`, and `HEAP_JSON_EXTEND`.
+///
+/// # Safety
+/// `argument` (when non-zero) must point to a compiled stack scratch slot
+/// containing a `u64` piece count followed by `count` `u64` (or `[u64; 2]`)
+/// entries, and `output` must be valid for writing one `u64`.
 pub(super) unsafe fn pack_call(
-    context: &mut ScalarContext,
+    ctx: &mut HeapContext<'_>,
     operation: u32,
     argument: u64,
     output: *mut u64,
@@ -19,23 +26,27 @@ pub(super) unsafe fn pack_call(
         return STATUS_INVALID_CONTROL;
     }
     let scratch = argument as usize as *const u64;
+    // SAFETY: Compiled pack ops place `count` at offset 0 of the scratch slot.
     let count = unsafe { *scratch } as usize;
     if count > wings_abi::MAX_FORMAT_PIECES {
         return STATUS_INVALID_CONTROL;
     }
     let result = if operation == wings_abi::HEAP_JSON_EXTEND {
+        // SAFETY: Scratch holds `count <= MAX_FORMAT_PIECES` `u64` handles after word 0.
         let values = unsafe { std::slice::from_raw_parts(scratch.add(1), count) };
-        unsafe { super::json_ops::extend_array(context, values) }
+        super::json_ops::extend_array(ctx, values)
     } else {
+        // SAFETY: Scratch holds `count <= MAX_FORMAT_PIECES` `[u64; 2]` pairs after word 0.
         let parts = unsafe { std::slice::from_raw_parts(scratch.add(1).cast::<[u64; 2]>(), count) };
         if operation == wings_abi::HEAP_PACK_BYTES {
-            unsafe { pack_bytes(context, parts) }
+            pack_bytes(ctx, parts)
         } else {
-            unsafe { super::json_ops::pack_object(context, parts) }
+            super::json_ops::pack_object(ctx, parts)
         }
     };
     match result {
         Ok(value) => {
+            // SAFETY: Caller verified `output` is a non-null writable result slot.
             unsafe { *output = value };
             wings_abi::STATUS_OK
         }
@@ -43,9 +54,8 @@ pub(super) unsafe fn pack_call(
     }
 }
 
-unsafe fn copy_bytes_range(
-    context: &mut ScalarContext,
-    pointer: *mut AotHeap,
+fn copy_bytes_range(
+    ctx: &mut HeapContext<'_>,
     source: HeapRef,
     src_start: usize,
     len: usize,
@@ -53,11 +63,13 @@ unsafe fn copy_bytes_range(
 ) -> Result<(), u32> {
     let mut copied = 0usize;
     while copied < len {
-        let batch =
-            crate::execution::runtime_checkpoint_batch(context, (len - copied).div_ceil(256))?;
+        let batch = ctx.checkpoint_batch((len - copied).div_ceil(256))?;
         let end = copied.saturating_add(batch.saturating_mul(256)).min(len);
-        let heap = unsafe { heap_ref(pointer) };
-        let bytes = heap.heap.bytes(source).map_err(|_| STATUS_INVALID_ROOT)?;
+        let bytes = ctx
+            .heap()
+            .heap
+            .bytes(source)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
         #[cfg(feature = "transfer-probe")]
         crate::allocator::record_payload_copy(end - copied);
         buffer
@@ -68,65 +80,37 @@ unsafe fn copy_bytes_range(
     Ok(())
 }
 
-pub(super) unsafe fn commit_buffer(
-    context: &mut ScalarContext,
-    pointer: *mut AotHeap,
-    buffer: ByteBuffer,
-) -> Result<u64, u32> {
-    let mut buffer = Some(buffer);
-    let mut gc = GcEscalation::None;
-    loop {
-        let mut cursor = 0;
-        loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            let result = unsafe { heap_mut(pointer) }
-                .heap
-                .allocate_bytes_chunk(&mut buffer, &mut cursor);
-            match result {
-                Ok(Some(reference)) => return Ok(reference.encoded()),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if !unsafe { collect_for_retry(context, &mut gc) }? {
-            return Err(STATUS_HEAP_EXHAUSTED);
-        }
-    }
-}
-
-pub(super) unsafe fn pack_bytes(
-    context: &mut ScalarContext,
-    parts: &[[u64; 2]],
-) -> Result<u64, u32> {
+pub(super) fn pack_bytes(ctx: &mut HeapContext<'_>, parts: &[[u64; 2]]) -> Result<u64, u32> {
     use wings_abi::{
         PACK_BYTES, PACK_I64_BE, PACK_U8, PACK_U16_BE, PACK_U16_LE, PACK_U32_BE, PACK_U32_LE,
     };
-    let pointer = context.heap_data.cast::<AotHeap>();
     let mut total = 0usize;
-    let heap = unsafe { heap_ref(pointer) };
-    for &[tag, value] in parts {
-        total += match tag {
-            PACK_U8 if value <= u64::from(u8::MAX) => 1,
-            PACK_U16_BE | PACK_U16_LE if value <= u64::from(u16::MAX) => 2,
-            PACK_U32_BE | PACK_U32_LE if value <= u64::from(u32::MAX) => 4,
-            PACK_I64_BE => 8,
-            PACK_BYTES => {
-                let reference = heap
-                    .heap
-                    .import_reference(value)
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                heap.heap
-                    .bytes(reference)
-                    .map_err(|_| STATUS_INVALID_ROOT)?
-                    .len()
+    {
+        let heap = ctx.heap();
+        for &[tag, value] in parts {
+            total += match tag {
+                PACK_U8 if value <= u64::from(u8::MAX) => 1,
+                PACK_U16_BE | PACK_U16_LE if value <= u64::from(u16::MAX) => 2,
+                PACK_U32_BE | PACK_U32_LE if value <= u64::from(u32::MAX) => 4,
+                PACK_I64_BE => 8,
+                PACK_BYTES => {
+                    let reference = heap
+                        .heap
+                        .import_reference(value)
+                        .map_err(|_| STATUS_INVALID_ROOT)?;
+                    heap.heap
+                        .bytes(reference)
+                        .map_err(|_| STATUS_INVALID_ROOT)?
+                        .len()
+                }
+                _ => return Err(STATUS_INVALID_BYTES),
+            };
+            if total > crate::heap::MAX_BYTES {
+                return Err(STATUS_INVALID_BYTES);
             }
-            _ => return Err(STATUS_INVALID_BYTES),
-        };
-        if total > crate::heap::MAX_BYTES {
-            return Err(STATUS_INVALID_BYTES);
         }
     }
-    let mut buffer = unsafe { acquire_managed_buffer(context, total) }?;
+    let mut buffer = ctx.acquire_buffer(total)?;
     for &[tag, value] in parts {
         match tag {
             PACK_U8 => buffer.as_mut_vec().push(value as u8),
@@ -144,33 +128,35 @@ pub(super) unsafe fn pack_bytes(
                 .extend_from_slice(&(value as u32).to_le_bytes()),
             PACK_I64_BE => buffer.as_mut_vec().extend_from_slice(&value.to_be_bytes()),
             PACK_BYTES => {
-                let heap = unsafe { heap_ref(pointer) };
-                let reference = heap
-                    .heap
-                    .import_reference(value)
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                let length = heap
-                    .heap
-                    .bytes(reference)
-                    .map_err(|_| STATUS_INVALID_ROOT)?
-                    .len();
-                unsafe { copy_bytes_range(context, pointer, reference, 0, length, &mut buffer) }?;
+                let (reference, length) = {
+                    let heap = ctx.heap();
+                    let reference = heap
+                        .heap
+                        .import_reference(value)
+                        .map_err(|_| STATUS_INVALID_ROOT)?;
+                    let length = heap
+                        .heap
+                        .bytes(reference)
+                        .map_err(|_| STATUS_INVALID_ROOT)?
+                        .len();
+                    (reference, length)
+                };
+                copy_bytes_range(ctx, reference, 0, length, &mut buffer)?;
             }
             _ => return Err(STATUS_INVALID_CONTROL),
         }
     }
-    unsafe { commit_buffer(context, pointer, buffer) }
+    ctx.commit_buffer(buffer)
 }
 
-pub(super) unsafe fn bytes_slice_or_concat(
-    context: &mut ScalarContext,
+pub(super) fn bytes_slice_or_concat(
+    ctx: &mut HeapContext<'_>,
     operation: u32,
     arguments: [i64; 3],
 ) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
     if operation == HEAP_BYTES_SLICE {
         let (source, start, len) = {
-            let heap = unsafe { heap_ref(pointer) };
+            let heap = ctx.heap();
             let source = heap
                 .heap
                 .import_reference(arguments[0] as u64)
@@ -184,18 +170,18 @@ pub(super) unsafe fn bytes_slice_or_concat(
             }
             (source, start, len)
         };
-        let heap = unsafe { heap_mut(pointer) };
+        let heap = ctx.heap_mut();
         if !heap.has_byte_undos_for(source)
             && let Some(view) = heap.heap.try_byte_view(source, start, len)
         {
-            return unsafe { commit_buffer(context, pointer, view) };
+            return ctx.commit_buffer(view);
         }
-        let mut buffer = unsafe { acquire_managed_buffer(context, len) }?;
-        unsafe { copy_bytes_range(context, pointer, source, start, len, &mut buffer) }?;
-        return unsafe { commit_buffer(context, pointer, buffer) };
+        let mut buffer = ctx.acquire_buffer(len)?;
+        copy_bytes_range(ctx, source, start, len, &mut buffer)?;
+        return ctx.commit_buffer(buffer);
     }
     let (left, left_len, right, right_len, total_len) = {
-        let heap = unsafe { heap_ref(pointer) };
+        let heap = ctx.heap();
         let left = heap
             .heap
             .import_reference(arguments[0] as u64)
@@ -222,19 +208,24 @@ pub(super) unsafe fn bytes_slice_or_concat(
     };
     if left_len == 0 || right_len == 0 {
         let source = if left_len == 0 { right } else { left };
-        let heap = unsafe { heap_mut(pointer) };
+        let heap = ctx.heap_mut();
         if !heap.has_byte_undos_for(source)
             && let Some(view) = heap.heap.try_byte_view(source, 0, total_len)
         {
-            return unsafe { commit_buffer(context, pointer, view) };
+            return ctx.commit_buffer(view);
         }
     }
-    let mut buffer = unsafe { acquire_managed_buffer(context, total_len) }?;
-    unsafe { copy_bytes_range(context, pointer, left, 0, left_len, &mut buffer) }?;
-    unsafe { copy_bytes_range(context, pointer, right, 0, right_len, &mut buffer) }?;
-    unsafe { commit_buffer(context, pointer, buffer) }
+    let mut buffer = ctx.acquire_buffer(total_len)?;
+    copy_bytes_range(ctx, left, 0, left_len, &mut buffer)?;
+    copy_bytes_range(ctx, right, 0, right_len, &mut buffer)?;
+    ctx.commit_buffer(buffer)
 }
 
+/// Allocates a managed `bytes` value from a hostcall byte slice.
+///
+/// # Safety
+/// `context.heap_data` (when non-null) must point to the active actor's valid
+/// `AotHeap` and `context.roots` must be null or a valid `ShadowFrame` chain.
 pub(crate) unsafe fn allocate_host_bytes(
     context: &mut ScalarContext,
     bytes: &[u8],
@@ -242,15 +233,15 @@ pub(crate) unsafe fn allocate_host_bytes(
     if context.heap_data.is_null() {
         return Err(STATUS_INVALID_CONTROL);
     }
+    // SAFETY: `context.heap_data` is non-null and exclusively owned for this call.
     unsafe { AotHeap::sync_from_context_ptr(context) };
-    let result = unsafe { allocate_host_bytes_inner(context, bytes) };
+    // SAFETY: Validated non-null `heap_data` and forwarded caller preconditions.
+    let result = unsafe { HeapContext::new(context) }.and_then(|mut ctx| {
+        let mut buffer = ctx.acquire_buffer(bytes.len())?;
+        buffer.as_mut_vec().extend_from_slice(bytes);
+        ctx.commit_buffer(buffer)
+    });
+    // SAFETY: Re-syncs cached inline-allocation pointers after managed allocation.
     unsafe { AotHeap::sync_to_context_ptr(context) };
     result
-}
-
-unsafe fn allocate_host_bytes_inner(context: &mut ScalarContext, bytes: &[u8]) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let mut buffer = unsafe { acquire_managed_buffer(context, bytes.len()) }?;
-    buffer.as_mut_vec().extend_from_slice(bytes);
-    unsafe { commit_buffer(context, pointer, buffer) }
 }

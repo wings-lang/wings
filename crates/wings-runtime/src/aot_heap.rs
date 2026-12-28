@@ -201,6 +201,7 @@ impl Drop for AotHeap {
 
 mod bytes_ops;
 mod collect;
+mod context;
 mod encoding;
 mod format;
 mod hibernate;
@@ -223,9 +224,8 @@ mod typed_map;
 mod typed_transfer;
 
 pub(crate) use bytes_ops::allocate_host_bytes;
-use collect::{GcEscalation, collect_for_retry, collect_for_retry_recycling, collect_managed};
+use context::HeapContext;
 pub(crate) use ops::heap_call;
-use ops::string_literal;
 pub(crate) use record_transfer::export_record_reply;
 #[cfg(test)]
 pub(crate) use transfer::export_bytes;
@@ -886,25 +886,7 @@ pub(super) unsafe fn allocate_managed(
     layout: RecordLayout,
     values: &[RecordValue],
 ) -> Result<u64, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
-    let mut gc = GcEscalation::None;
-    loop {
-        let mut cursor = 0;
-        loop {
-            if cursor != 0 {
-                crate::execution::runtime_checkpoint(context, false)?;
-            }
-            match unsafe { &mut *pointer }
-                .heap
-                .allocate_chunk(layout, values, &mut cursor)
-            {
-                Ok(Some(reference)) => return Ok(reference.encoded()),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if !unsafe { collect_for_retry(context, &mut gc) }? {
-            return Err(STATUS_HEAP_EXHAUSTED);
-        }
-    }
+    // SAFETY: Caller upholds the `HeapContext::new` contract on `context`.
+    let mut ctx = unsafe { HeapContext::new(context)? };
+    ctx.allocate_managed(layout, values)
 }

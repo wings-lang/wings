@@ -1,4 +1,7 @@
-use super::ops::{acquire_managed_buffer, heap_mut, heap_ref};
+//! Multi-piece string interpolation (`HEAP_FORMAT_STRING`) and in-place string
+//! concatenation fast paths.
+
+use super::context::HeapContext;
 use super::strings::format_i64_decimal;
 use super::*;
 
@@ -22,13 +25,12 @@ enum ResolvedPiece {
     },
 }
 
-pub(super) unsafe fn try_concat_in_place(
-    context: &mut ScalarContext,
+pub(super) fn try_concat_in_place(
+    ctx: &mut HeapContext<'_>,
     arguments: [i64; 3],
 ) -> Result<Option<u64>, u32> {
-    let pointer = context.heap_data.cast::<AotHeap>();
     let (left, right, right_len, right_chars) = {
-        let heap = unsafe { heap_ref(pointer) };
+        let heap = ctx.heap();
         let left = heap
             .heap
             .import_reference(arguments[0] as u64)
@@ -61,19 +63,19 @@ pub(super) unsafe fn try_concat_in_place(
         (left, right, right_bytes.len(), right_chars)
     };
     if right_len == 0 {
-        crate::execution::runtime_checkpoint(context, true)?;
+        ctx.checkpoint(true)?;
         return Ok(Some(left.encoded()));
     }
     let mut rem_chunks = right_len.div_ceil(256);
     while rem_chunks > 0 {
-        let granted = crate::execution::runtime_checkpoint_batch(context, rem_chunks)?;
+        let granted = ctx.checkpoint_batch(rem_chunks)?;
         rem_chunks = rem_chunks.saturating_sub(granted);
     }
     let mut stack_tmp = [0u8; 512];
     let mut heap_tmp: Vec<u8> = Vec::new();
     let append_slice: &[u8] = {
-        let heap = unsafe { heap_ref(pointer) };
-        let right_bytes = heap
+        let right_bytes = ctx
+            .heap()
             .heap
             .string_bytes(right)
             .map_err(|_| STATUS_INVALID_ROOT)?;
@@ -88,8 +90,8 @@ pub(super) unsafe fn try_concat_in_place(
             heap_tmp.as_slice()
         }
     };
-    let heap = unsafe { heap_mut(pointer) };
-    match heap
+    match ctx
+        .heap_mut()
         .heap
         .try_append_string_in_place(left, append_slice, right_chars)
     {
@@ -98,8 +100,14 @@ pub(super) unsafe fn try_concat_in_place(
     }
 }
 
+/// Renders a compiled `FormatString` scratch descriptor into a managed `str`.
+///
+/// # Safety
+/// `scratch_ptr` (when non-zero) must point to a compiled format scratch block
+/// with `[blob_ptr, (blob_len | piece_count << 32), (desc, val) * piece_count]`,
+/// and `blob_ptr` (when `blob_len > 0`) must point to `blob_len` immutable bytes.
 pub(super) unsafe fn format_string(
-    context: &mut ScalarContext,
+    ctx: &mut HeapContext<'_>,
     inplace: bool,
     scratch_ptr: usize,
 ) -> Result<u64, u32> {
@@ -107,8 +115,8 @@ pub(super) unsafe fn format_string(
         return Err(STATUS_INVALID_CONTROL);
     }
     let raw = scratch_ptr as *const u64;
-    let blob_ptr = unsafe { *raw } as usize;
-    let header = unsafe { *raw.add(1) };
+    // SAFETY: Compiled format scratch begins with `(blob_ptr, header)` words.
+    let (blob_ptr, header) = unsafe { (*raw as usize, *raw.add(1)) };
     let blob_len = (header & 0xFFFF_FFFF) as usize;
     let piece_count = (header >> 32) as usize;
     if !(1..=wings_abi::MAX_FORMAT_PIECES).contains(&piece_count)
@@ -120,18 +128,29 @@ pub(super) unsafe fn format_string(
     let blob: &[u8] = if blob_len == 0 {
         &[]
     } else {
+        // SAFETY: `blob_ptr` points to `blob_len` static bytes emitted by codegen.
         unsafe { std::slice::from_raw_parts(blob_ptr as *const u8, blob_len) }
     };
+    // SAFETY: Scratch holds `piece_count <= MAX_FORMAT_PIECES` `[u64; 2]` pairs after header.
+    let raw_pieces =
+        unsafe { std::slice::from_raw_parts(raw.add(2).cast::<[u64; 2]>(), piece_count) };
+    format_string_pieces(ctx, inplace, blob, raw_pieces)
+}
 
-    let pointer = context.heap_data.cast::<AotHeap>();
+fn format_string_pieces(
+    ctx: &mut HeapContext<'_>,
+    inplace: bool,
+    blob: &[u8],
+    raw_pieces: &[[u64; 2]],
+) -> Result<u64, u32> {
+    let piece_count = raw_pieces.len();
     let mut resolved = [ResolvedPiece::Empty; wings_abi::MAX_FORMAT_PIECES];
     let mut scalar_bufs = [[0u8; 40]; wings_abi::MAX_FORMAT_PIECES];
     let mut total_bytes = 0usize;
     let mut total_chars = 0usize;
 
-    for idx in 0..piece_count {
-        let desc = unsafe { *raw.add(2 + idx * 2) };
-        let val = unsafe { *raw.add(2 + idx * 2 + 1) } as i64;
+    for (idx, &[desc, raw_val]) in raw_pieces.iter().enumerate() {
+        let val = raw_val as i64;
         let tag = desc & 0xFF;
         let (piece_bytes, piece_chars, item) = match tag {
             wings_abi::FORMAT_PIECE_LITERAL => {
@@ -139,7 +158,7 @@ pub(super) unsafe fn format_string(
                 let len = (desc >> 32) as usize;
                 let end = offset
                     .checked_add(len)
-                    .filter(|&end| end <= blob_len)
+                    .filter(|&end| end <= blob.len())
                     .ok_or(wings_abi::STATUS_INVALID_STRING)?;
                 let slice = &blob[offset..end];
                 let chars = if slice.is_ascii() {
@@ -160,7 +179,7 @@ pub(super) unsafe fn format_string(
                 )
             }
             wings_abi::FORMAT_PIECE_STRING => {
-                let heap = unsafe { heap_ref(pointer) };
+                let heap = ctx.heap();
                 let reference = heap
                     .heap
                     .import_reference(val as u64)
@@ -241,60 +260,63 @@ pub(super) unsafe fn format_string(
         let aliased = resolved[1..piece_count]
             .iter()
             .any(|p| matches!(p, ResolvedPiece::String { reference, .. } if *reference == lhs_ref));
-        let is_committed = unsafe { heap_ref(pointer) }.committed_ref() == Some(lhs_ref);
+        let is_committed = ctx.heap().committed_ref() == Some(lhs_ref);
         if !aliased && !is_committed {
             let append_len = total_bytes - lhs_bytes;
             let append_chars = total_chars - lhs_chars;
             if append_len == 0 {
-                crate::execution::runtime_checkpoint(context, true)?;
+                ctx.checkpoint(true)?;
                 return Ok(lhs_ref.encoded());
             }
             if append_len <= 1024 {
                 let mut rem_chunks = append_len.div_ceil(256);
                 while rem_chunks > 0 {
-                    let granted = crate::execution::runtime_checkpoint_batch(context, rem_chunks)?;
+                    let granted = ctx.checkpoint_batch(rem_chunks)?;
                     rem_chunks = rem_chunks.saturating_sub(granted);
                 }
                 let mut tail_buf = [0u8; 1024];
                 let mut cursor = 0usize;
-                let heap_ro = unsafe { heap_ref(pointer) };
-                for item in &resolved[1..piece_count] {
-                    match *item {
-                        ResolvedPiece::Empty => {}
-                        ResolvedPiece::Literal { offset, byte_len } => {
-                            tail_buf[cursor..cursor + byte_len]
-                                .copy_from_slice(&blob[offset..offset + byte_len]);
-                            cursor += byte_len;
-                        }
-                        ResolvedPiece::String { reference, .. } => {
-                            let src = heap_ro
-                                .heap
-                                .string_bytes(reference)
-                                .map_err(|_| STATUS_INVALID_ROOT)?;
-                            tail_buf[cursor..cursor + src.len()].copy_from_slice(src);
-                            cursor += src.len();
-                        }
-                        ResolvedPiece::Scalar { slot_idx, byte_len } => {
-                            let len = usize::from(byte_len);
-                            tail_buf[cursor..cursor + len]
-                                .copy_from_slice(&scalar_bufs[usize::from(slot_idx)][..len]);
-                            cursor += len;
+                {
+                    let heap_ro = ctx.heap();
+                    for item in &resolved[1..piece_count] {
+                        match *item {
+                            ResolvedPiece::Empty => {}
+                            ResolvedPiece::Literal { offset, byte_len } => {
+                                tail_buf[cursor..cursor + byte_len]
+                                    .copy_from_slice(&blob[offset..offset + byte_len]);
+                                cursor += byte_len;
+                            }
+                            ResolvedPiece::String { reference, .. } => {
+                                let src = heap_ro
+                                    .heap
+                                    .string_bytes(reference)
+                                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                                tail_buf[cursor..cursor + src.len()].copy_from_slice(src);
+                                cursor += src.len();
+                            }
+                            ResolvedPiece::Scalar { slot_idx, byte_len } => {
+                                let len = usize::from(byte_len);
+                                tail_buf[cursor..cursor + len]
+                                    .copy_from_slice(&scalar_bufs[usize::from(slot_idx)][..len]);
+                                cursor += len;
+                            }
                         }
                     }
                 }
-                if let Ok(Some(new_ref)) = unsafe { heap_mut(pointer) }
-                    .heap
-                    .try_append_string_in_place(lhs_ref, &tail_buf[..cursor], append_chars)
-                {
+                if let Ok(Some(new_ref)) = ctx.heap_mut().heap.try_append_string_in_place(
+                    lhs_ref,
+                    &tail_buf[..cursor],
+                    append_chars,
+                ) {
                     return Ok(new_ref.encoded());
                 }
             }
         }
     }
 
-    let mut buffer = unsafe { acquire_managed_buffer(context, total_bytes) }?;
+    let mut buffer = ctx.acquire_buffer(total_bytes)?;
     if total_bytes == 0 {
-        crate::execution::runtime_checkpoint(context, true)?;
+        ctx.checkpoint(true)?;
     }
     for item in &resolved[..piece_count] {
         match *item {
@@ -304,10 +326,7 @@ pub(super) unsafe fn format_string(
                 // resolution above, so copy validated chunks directly.
                 let mut pos = 0;
                 while pos < byte_len {
-                    let granted = crate::execution::runtime_checkpoint_batch(
-                        context,
-                        (byte_len - pos).div_ceil(256),
-                    )?;
+                    let granted = ctx.checkpoint_batch((byte_len - pos).div_ceil(256))?;
                     let end = pos
                         .saturating_add(granted.saturating_mul(256))
                         .min(byte_len);
@@ -324,14 +343,12 @@ pub(super) unsafe fn format_string(
             } => {
                 let mut pos = 0;
                 while pos < byte_len {
-                    let granted = crate::execution::runtime_checkpoint_batch(
-                        context,
-                        (byte_len - pos).div_ceil(256),
-                    )?;
+                    let granted = ctx.checkpoint_batch((byte_len - pos).div_ceil(256))?;
                     let end = pos
                         .saturating_add(granted.saturating_mul(256))
                         .min(byte_len);
-                    let src = unsafe { heap_ref(pointer) }
+                    let src = ctx
+                        .heap()
                         .heap
                         .string_bytes(reference)
                         .map_err(|_| STATUS_INVALID_ROOT)?;
@@ -342,7 +359,7 @@ pub(super) unsafe fn format_string(
             ResolvedPiece::Scalar { slot_idx, byte_len } => {
                 let len = usize::from(byte_len);
                 if len > 0 {
-                    crate::execution::runtime_checkpoint(context, true)?;
+                    ctx.checkpoint(true)?;
                     buffer
                         .as_mut_vec()
                         .extend_from_slice(&scalar_bufs[usize::from(slot_idx)][..len]);
@@ -350,27 +367,7 @@ pub(super) unsafe fn format_string(
             }
         }
     }
-
-    let mut buffer = Some(buffer);
-    let mut gc = GcEscalation::None;
-    loop {
-        let mut cursor = 0;
-        loop {
-            crate::execution::runtime_checkpoint(context, true)?;
-            match unsafe { heap_mut(pointer) }.heap.allocate_string_chunk(
-                &mut buffer,
-                total_chars,
-                &mut cursor,
-            ) {
-                Ok(Some(reference)) => return Ok(reference.encoded()),
-                Ok(None) => {}
-                Err(_) => break,
-            }
-        }
-        if !unsafe { collect_for_retry(context, &mut gc) }? {
-            return Err(STATUS_HEAP_EXHAUSTED);
-        }
-    }
+    ctx.commit_string(buffer, total_chars)
 }
 
 #[cfg(test)]

@@ -158,7 +158,6 @@ pub(crate) unsafe fn export_record_reply(
     RecordReply::from_parts(lease, payload).map_err(|_| STATUS_INVALID_ROOT)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn collect_record_fields(
     context: &mut ScalarContext,
     encoded: i64,
@@ -170,6 +169,7 @@ fn collect_record_fields(
 ) -> Result<(), u32> {
     crate::execution::runtime_checkpoint(context, true)?;
     let pointer = context.heap_data.cast::<AotHeap>();
+    // SAFETY: Caller passes a live `ScalarContext` whose `heap_data` points to `AotHeap`.
     let heap = unsafe { pointer.as_ref() }.ok_or(STATUS_INVALID_ROOT)?;
     let reference = heap.typed_reference(wings_abi::ValueType::RecordRef(schema), encoded)?;
     let record = records
@@ -181,6 +181,7 @@ fn collect_record_fields(
         .ok_or(STATUS_INVALID_ROOT)?;
     for (field_index, (_, ty)) in record.fields.iter().enumerate() {
         crate::execution::runtime_checkpoint(context, true)?;
+        // SAFETY: Re-established after `runtime_checkpoint` returns; `heap_data` stays valid.
         let value = unsafe { pointer.as_ref() }
             .ok_or(STATUS_INVALID_ROOT)?
             .heap
