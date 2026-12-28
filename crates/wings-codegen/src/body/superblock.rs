@@ -47,8 +47,8 @@ pub(super) fn try_emit_superblock(
     // instead of two. For rooted functions, only fold when the exact live-root
     // set at `index` matches the live-root set at `EndLoop` (which is true when
     // no references are defined or die across the pure-scalar tail `index..end`).
-    let end_loop_roots_match = roots.is_none()
-        || (end < function.instructions.len() && plan.at[index] == plan.at[end]);
+    let end_loop_roots_match =
+        roots.is_none() || (end < function.instructions.len() && plan.at[index] == plan.at[end]);
     let fold_end_loop = end_loop_roots_match
         && end < function.instructions.len()
         && matches!(function.instructions[end].operation, Operation::EndLoop(_))

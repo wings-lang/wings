@@ -73,8 +73,14 @@ pub(super) fn try_compile_inline_body(
     builder.switch_to_block(entry);
     let mut parameters = builder.block_params(entry).to_vec();
     let context_ptr = builder.context_parameter(pointer_type);
-    let deferred_fault_frame =
-        frame::enter_fault_frame(&mut builder, pointer_type, context_ptr, kind, function, fault_frame);
+    let deferred_fault_frame = frame::enter_fault_frame(
+        &mut builder,
+        pointer_type,
+        context_ptr,
+        kind,
+        function,
+        fault_frame,
+    );
     let visible_parameters = match kind {
         BodyKind::Procedure { arity, .. } => arity,
         _ => 5,
@@ -338,31 +344,7 @@ pub(super) fn try_compile_inline_body(
                 self_loop_header,
                 &mut block_terminated,
             ),
-            Operation::SendSelf { .. }
-            | Operation::SendAfterSelf { .. }
-            | Operation::Send { .. }
-            | Operation::SendActor { .. }
-            | Operation::SendAfter { .. }
-            | Operation::SendAfterActor { .. }
-            | Operation::Monitor { .. }
-            | Operation::Hostcall { .. }
-            | Operation::AsyncHostcall { .. }
-            | Operation::SelfPid
-            | Operation::StopSelf
-            | Operation::SpawnSelf { .. }
-            | Operation::SpawnActor { .. }
-            | Operation::Request { .. }
-            | Operation::RequestActor { .. }
-            | Operation::CancelRequest(_)
-            | Operation::CancelTimer(_)
-            | Operation::Demonitor(_)
-            | Operation::DeferReply
-            | Operation::CompleteReply { .. }
-            | Operation::SuperviseSpawn { .. }
-            | Operation::SuperviseChildPid { .. }
-            | Operation::SuperviseStartDynamic { .. }
-            | Operation::SuperviseStopDynamic { .. }
-            | Operation::SuperviseDynamicCount => effects::emit_effect_op(
+            ref op if op.is_effect() => effects::emit_effect_op(
                 &mut builder,
                 pointer_type,
                 context_ptr,
@@ -371,7 +353,7 @@ pub(super) fn try_compile_inline_body(
                 effect_signature,
                 effect_arguments,
                 function,
-                &instruction.operation,
+                op,
                 instruction.ty,
                 &registers,
                 exit,

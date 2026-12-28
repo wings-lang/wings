@@ -243,9 +243,10 @@ pub(crate) fn emit_inline_bytes_read(
                     width as i64,
                 );
                 let max_idx = builder.ins().iadd_imm(data_len, -(width as i64));
-                let in_range = builder
-                    .ins()
-                    .icmp(IntCC::UnsignedLessThanOrEqual, index_val, max_idx);
+                let in_range =
+                    builder
+                        .ins()
+                        .icmp(IntCC::UnsignedLessThanOrEqual, index_val, max_idx);
                 builder.ins().band(min_len, in_range)
             };
             let fast_load = builder.create_block();

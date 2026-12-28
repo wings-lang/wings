@@ -708,16 +708,19 @@ fn early_return_guard_clause_inlines_as_branch() {
         result: ValueType::Int,
         function: Function {
             instructions: vec![
-                int(Operation::Argument(0)),                                  // 0: x
-                int(Operation::Constant(0)),                                  // 1: 0
-                inst(ValueType::Bool, Operation::Compare(wings_ir::Comparison::Less, 0, 1)), // 2: x < 0
-                inst(ValueType::Unit, Operation::If(2)),                      // 3
+                int(Operation::Argument(0)), // 0: x
+                int(Operation::Constant(0)), // 1: 0
+                inst(
+                    ValueType::Bool,
+                    Operation::Compare(wings_ir::Comparison::Less, 0, 1),
+                ), // 2: x < 0
+                inst(ValueType::Unit, Operation::If(2)), // 3
                 inst(ValueType::Unit, Operation::Return { state: 1, reply: 1 }), // 4: return 0
-                inst(ValueType::Unit, Operation::Else(vec![1])),              // 5
-                inst(ValueType::Unit, Operation::Constant(0)),                // 6
-                inst(ValueType::Unit, Operation::EndIf(vec![6])),             // 7
-                int(Operation::Constant(1)),                                  // 8: 1
-                int(Operation::Binary(Operator::Add, 0, 8)),                  // 9: x + 1
+                inst(ValueType::Unit, Operation::Else(vec![1])), // 5
+                inst(ValueType::Unit, Operation::Constant(0)), // 6
+                inst(ValueType::Unit, Operation::EndIf(vec![6])), // 7
+                int(Operation::Constant(1)), // 8: 1
+                int(Operation::Binary(Operator::Add, 0, 8)), // 9: x + 1
             ],
             state: 9,
             reply: 9,
@@ -736,12 +739,10 @@ fn early_return_guard_clause_inlines_as_branch() {
         reply: 1,
     };
     let mut inlined = inline_small_leaf_calls(&caller, &[callee]);
-    assert!(
-        !inlined
-            .instructions
-            .iter()
-            .any(|i| matches!(i.operation, Operation::Call { .. } | Operation::Return { .. }))
-    );
+    assert!(!inlined.instructions.iter().any(|i| matches!(
+        i.operation,
+        Operation::Call { .. } | Operation::Return { .. }
+    )));
     crate::constfold::optimize_function(&mut inlined);
     assert!(matches!(
         inlined.instructions[inlined.reply].operation,

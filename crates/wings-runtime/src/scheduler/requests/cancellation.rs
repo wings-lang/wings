@@ -144,7 +144,11 @@ mod tests {
 
     use super::*;
 
-    fn test_pending(account: &ResourceAccount, owner: SchedulerPid, target: SchedulerPid) -> Pending {
+    fn test_pending(
+        account: &ResourceAccount,
+        owner: SchedulerPid,
+        target: SchedulerPid,
+    ) -> Pending {
         Pending {
             owner,
             target,
@@ -205,7 +209,10 @@ mod tests {
                 skipped += 1;
             }
         }
-        assert!(skipped > 30, "expected bloom filter to skip unrelated actors");
+        assert!(
+            skipped > 30,
+            "expected bloom filter to skip unrelated actors"
+        );
 
         hub.retire_actor(target, now);
         hub.test_with_slot(index, |slot| {

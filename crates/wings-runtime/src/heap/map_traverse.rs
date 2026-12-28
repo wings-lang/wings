@@ -1,4 +1,4 @@
-use super::map::{MAX_MAP_ENTRIES, MapEntry, NodeKind, build_hamt_bulk, bucket, next_shift};
+use super::map::{MAX_MAP_ENTRIES, MapEntry, NodeKind, bucket, build_hamt_bulk, next_shift};
 use super::map_insert::replace_shared_path;
 use super::map_node::{HamtNodeRef, InplaceReplace};
 use super::map_storage::{PreparedMap, StoredMap};

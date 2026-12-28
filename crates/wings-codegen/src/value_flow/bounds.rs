@@ -38,7 +38,8 @@ pub(crate) fn guarded_read(body: &Function, index: usize) -> bool {
                     skip_depth -= 1;
                     continue;
                 }
-                let Operation::Compare(comparison, left, right) = instructions[*condition].operation
+                let Operation::Compare(comparison, left, right) =
+                    instructions[*condition].operation
                 else {
                     continue;
                 };
@@ -539,18 +540,15 @@ mod tests {
         // i = 0; while i < bytes_len(buf) { byte_at(buf, i); i = i + 1; }
         let make_loop = |init: i64, step: i64, cmp: Comparison, wide: bool, bad_continue: bool| {
             let mut instructions = vec![
-                inst(BytesRef, Operation::Argument(0)),      // 0: buf
-                inst(Int, Operation::BytesLen(0)),           // 1: len
-                inst(Int, Operation::Constant(init)),        // 2: init
-                inst(Int, Operation::Constant(step)),        // 3: step
-                inst(Int, Operation::Constant(8)),           // 4: 8
+                inst(BytesRef, Operation::Argument(0)), // 0: buf
+                inst(Int, Operation::BytesLen(0)),      // 1: len
+                inst(Int, Operation::Constant(init)),   // 2: init
+                inst(Int, Operation::Constant(step)),   // 3: step
+                inst(Int, Operation::Constant(8)),      // 4: 8
                 inst(Int, Operation::Binary(Operator::Subtract, 1, 4)), // 5: len - 8
-                inst(Int, Operation::Loop(vec![2])),         // 6: i
-                inst(
-                    Bool,
-                    Operation::Compare(cmp, 6, if wide { 5 } else { 1 }),
-                ), // 7: cond
-                inst(Unit, Operation::While(7, vec![6])),    // 8
+                inst(Int, Operation::Loop(vec![2])),    // 6: i
+                inst(Bool, Operation::Compare(cmp, 6, if wide { 5 } else { 1 })), // 7: cond
+                inst(Unit, Operation::While(7, vec![6])), // 8
                 inst(
                     Int,
                     if wide {
@@ -579,7 +577,10 @@ mod tests {
                 reply: last,
             }
         };
-        assert!(guarded_read(&make_loop(0, 1, Comparison::Less, false, false), 9));
+        assert!(guarded_read(
+            &make_loop(0, 1, Comparison::Less, false, false),
+            9
+        ));
         assert!(guarded_read(
             &make_loop(0, 8, Comparison::LessEqual, true, false),
             9

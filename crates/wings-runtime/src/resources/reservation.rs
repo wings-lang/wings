@@ -167,9 +167,10 @@ impl ResourceAccount {
                     let _ = taken.into_raw_bytes();
                     return Ok(compact_total);
                 }
-                if let (Some(src_parent), Some(dst_parent)) =
-                    (charge.account.node.parent.as_ref(), self.node.parent.as_ref())
-                    && src_parent.same(dst_parent)
+                if let (Some(src_parent), Some(dst_parent)) = (
+                    charge.account.node.parent.as_ref(),
+                    self.node.parent.as_ref(),
+                ) && src_parent.same(dst_parent)
                 {
                     // Same tenant: `extra_bytes` is already charged at Tenant
                     // and Runtime! We only need:
@@ -179,8 +180,7 @@ impl ResourceAccount {
                     if let Err(exhaustion) = self.try_add_packed(total_bytes, 1) {
                         return Err(crate::RuntimeError::ResourceExhausted(exhaustion));
                     }
-                    if let Err(exhaustion) =
-                        dst_parent.reserve_packed_status(envelope_bytes, 1, 0)
+                    if let Err(exhaustion) = dst_parent.reserve_packed_status(envelope_bytes, 1, 0)
                     {
                         self.sub_packed(total_bytes, 1);
                         return Err(crate::RuntimeError::ResourceExhausted(exhaustion));
@@ -502,9 +502,10 @@ impl Reservation {
         // same-tenant actor-to-actor message transfer). Both share the exact
         // same tenant and runtime ancestors, so only the process-level byte
         // counters change — avoiding `path()` array scans and `gate` locks.
-        if let (Some(src_parent), Some(dst_parent)) =
-            (self.account.node.parent.as_ref(), target.node.parent.as_ref())
-            && src_parent.same(dst_parent)
+        if let (Some(src_parent), Some(dst_parent)) = (
+            self.account.node.parent.as_ref(),
+            target.node.parent.as_ref(),
+        ) && src_parent.same(dst_parent)
         {
             if let Some((0, bytes)) = self.amount.single_dimension() {
                 if let Err(exhaustion) = target.try_add_bytes_local(bytes) {

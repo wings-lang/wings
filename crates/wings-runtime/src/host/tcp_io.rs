@@ -154,10 +154,7 @@ impl Drop for Sessions {
 
 impl Sessions {
     fn ensure_sweeper(self: &Arc<Self>) {
-        let mut sweeper = self
-            .sweeper
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
+        let mut sweeper = self.sweeper.lock().unwrap_or_else(|err| err.into_inner());
         if sweeper.as_ref().is_some_and(|h| !h.is_finished()) {
             return;
         }

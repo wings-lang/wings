@@ -170,7 +170,10 @@ impl ResourceAccount {
         if let Some(shards) = self.credits()
             && delta <= CREDIT_MAX_REQUESTS
         {
-            self.deposit_requests_credit(&shards[shard.unwrap_or_else(thread_credit_shard)].1, delta);
+            self.deposit_requests_credit(
+                &shards[shard.unwrap_or_else(thread_credit_shard)].1,
+                delta,
+            );
             return;
         }
         self.sub_requests_central(delta);
