@@ -187,14 +187,17 @@ pub(super) fn try_compile_inline_body(
                     emit_poll!(&pre_live, deferred_steps as i64);
                     deferred_steps = 0;
                 }
-                // No work separates a backedge from the next header poll.
-                // Charge the same header on every incoming edge, including continue.
+                // Charge pure-scalar loop headers once on entry and on every
+                // backedge (`EndLoop` / `Continue`), publishing pre-loop roots.
                 let mut header_steps = 0;
-                if !block_terminated && roots.is_none() {
+                if !block_terminated {
                     let start = index + initials.len();
-                    header_steps = control::scalar_header_steps(function, analysis, start);
+                    header_steps =
+                        control::scalar_header_steps(function, analysis, start, roots.is_some());
                     if header_steps != 0 {
-                        emit_poll!(&[], header_steps as i64);
+                        let pre_live =
+                            crate::emit::remap_pre_loop_roots(&plan.at[index], index, initials);
+                        emit_poll!(&pre_live, header_steps as i64);
                         prepaid_until = start + header_steps - 1;
                     }
                 }

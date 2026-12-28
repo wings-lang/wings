@@ -1,14 +1,14 @@
 mod checked_slot;
 
 pub(crate) use super::heap_alloc::is_inline_alloc_op;
-use super::heap_alloc::{emit_inline_bytes_read, emit_inline_empty_ints, emit_inline_record_new};
+use super::heap_alloc::{emit_inline_empty_ints, emit_inline_record_new};
 use super::heap_reuse::{emit_inline_prepend_int, pack_triple};
 use super::string::emit_inline_string_op;
 use super::{BudgetVars, ShadowRoots, call_heap};
 use crate::sra::RecordAnalysis;
 use crate::*;
 pub(crate) use checked_slot::CheckedSlotCache;
-use checked_slot::emit_inline_slot_read;
+use checked_slot::{emit_inline_bytes_read, emit_inline_slot_read};
 
 /// Shared inline slot-table lookup and generation/occupied validation for
 /// 32-byte `#[repr(C)]` `RecordHeap::Slot` fast paths. Returns `(slot_ptr, slot_layout)`
@@ -156,10 +156,12 @@ pub(crate) fn emit_heap_op(
                 builder,
                 pointer_type,
                 context,
+                value,
                 registers[value],
                 index_val,
                 width,
                 crate::value_flow::guarded_read(function, index),
+                checked_slots,
                 |builder| {
                     let zero = builder.ins().iconst(types::I64, 0);
                     builder

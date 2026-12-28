@@ -8,6 +8,7 @@ pub(super) fn scalar_header_steps(
     function: &Function,
     analysis: &crate::sra::RecordAnalysis,
     start: usize,
+    has_roots: bool,
 ) -> usize {
     for (offset, instruction) in function.instructions[start..].iter().take(32).enumerate() {
         if matches!(instruction.operation, Operation::While(..)) {
@@ -16,6 +17,9 @@ pub(super) fn scalar_header_steps(
         if !crate::emit::is_pure_scalar(&instruction.operation)
             && !analysis.is_no_op_heap(start + offset)
         {
+            break;
+        }
+        if has_roots && crate::emit::needs_inline_roots(&instruction.operation) {
             break;
         }
     }
