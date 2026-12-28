@@ -460,11 +460,32 @@ fn in_place_outcome_reports_shared_slot_missing_and_unsupported() {
         heap.replace_unique_scalar_outcome(map_ref, entry(6)),
         InplaceOutcome::SlotShared
     );
+    // Young non-scalar map is eligible for in-place replacement; empty reports MissingKey.
     let non_scalar = commit_map(&mut heap, PreparedMap::empty(1));
     assert_eq!(
         heap.replace_unique_scalar_outcome(non_scalar, entry(6)),
+        InplaceOutcome::MissingKey
+    );
+    // Non-map slot reports Unsupported.
+    let layout = heap.register_layout(&[crate::FieldType::Int]).unwrap();
+    let mut cursor = 0;
+    let non_map = heap
+        .allocate_chunk(layout, &[crate::heap::RecordValue::Int(1)], &mut cursor)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        heap.replace_unique_scalar_outcome(non_map, entry(6)),
         InplaceOutcome::Unsupported
     );
+    // Old-generation reference map must reject in-place replacement to protect barrier-free minor GC.
+    let mut roots = crate::heap::ShadowRoots::new(&heap, 4).unwrap();
+    roots.try_replace_encoded(&[non_scalar.encoded()]).unwrap();
+    let _ = heap.collect_minor(&roots).unwrap();
+    assert_eq!(
+        heap.replace_unique_scalar_outcome(non_scalar, entry(6)),
+        InplaceOutcome::SlotShared
+    );
+    drop(roots);
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }

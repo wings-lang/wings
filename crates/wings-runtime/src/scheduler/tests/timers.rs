@@ -262,7 +262,7 @@ fn indexed_timer_wheel_drains_single_target_across_bucket_overflow_and_ready_pre
                 ..Resources::default()
             })
             .unwrap();
-        TimerEntry(Box::new(ScheduledTimer {
+        TimerEntry(ScheduledTimer {
             owner: target,
             target,
             deadline: base + Duration::from_millis(offset_ms),
@@ -272,7 +272,7 @@ fn indexed_timer_wheel_drains_single_target_across_bucket_overflow_and_ready_pre
             replies: replies.clone(),
             _node_charge: node_charge,
             retries: 0,
-        }))
+        })
     };
 
     wheel.push(make_entry(pid_a, 10, 1));

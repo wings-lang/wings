@@ -140,6 +140,72 @@ pub(crate) unsafe fn import_single_shared_int_list(
     Ok(())
 }
 
+pub(super) unsafe fn export_typed_shared_int_slice(
+    context: &mut ScalarContext,
+    data: std::sync::Arc<[u8]>,
+    slice_start: usize,
+    slice_len: usize,
+    nodes: &mut usize,
+    total_bytes: &mut usize,
+    overflow_status: u32,
+) -> Result<crate::message_values::TypedValue, u32> {
+    use crate::message_values::{
+        MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, SharedIntSlice, TypedValue,
+    };
+    *nodes = nodes.saturating_add(slice_len);
+    *total_bytes = total_bytes.saturating_add(slice_len.saturating_mul(8));
+    if *nodes > MAX_TYPED_LIST_NODES || *total_bytes > MAX_MESSAGE_BYTES {
+        return Err(overflow_status);
+    }
+    if slice_len >= crate::heap::SHARED_INT_LIST_THRESHOLD
+        && slice_len.saturating_mul(16) >= data.len()
+    {
+        let mut rem = slice_len.div_ceil(16);
+        while rem > 0 {
+            rem -= crate::execution::runtime_checkpoint_batch(context, rem)?;
+        }
+        return Ok(TypedValue::SharedIntList(SharedIntSlice {
+            data,
+            start: slice_start as u32,
+            len: slice_len as u32,
+        }));
+    }
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(slice_len)
+        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+    for i in 0..slice_len {
+        values.push(crate::heap::decode_int_slice_at(&data, slice_start + i));
+    }
+    #[cfg(feature = "transfer-probe")]
+    if !values.is_empty() {
+        crate::allocator::record_payload_copy(values.len() * std::mem::size_of::<i64>());
+    }
+    Ok(TypedValue::IntList(values))
+}
+
+pub(super) unsafe fn import_shared_scalar_list(
+    context: &mut ScalarContext,
+    slice: &crate::message_values::SharedIntSlice,
+) -> Result<i64, u32> {
+    if slice.is_empty() {
+        let layout = unsafe { &*context.heap_data.cast::<AotHeap>() }
+            .heap
+            .layout_for_index(0);
+        let encoded = unsafe { allocate_managed(context, layout, &[RecordValue::Unit]) }?;
+        return Ok(encoded as i64);
+    }
+    let encoded = unsafe {
+        import_shared_int_slice(
+            context,
+            std::sync::Arc::clone(&slice.data),
+            slice.start as usize,
+            slice.len as usize,
+        )
+    }?;
+    Ok(encoded as i64)
+}
+
 pub(crate) unsafe fn import_single_shared_bytes(
     context: &mut ScalarContext,
     arguments: &mut [i64],

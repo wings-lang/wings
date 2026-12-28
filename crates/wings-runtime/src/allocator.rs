@@ -100,14 +100,22 @@ unsafe fn usable_size_of(_ptr: *mut u8, layout: Layout) -> u64 {
     allocator_usable_size(layout) as u64
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(all(
+    test,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
 const MEASURED: bool = false;
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "android", target_os = "macos")
+))]
 const MEASURED: bool = true;
 
 // Keep the test-only hard limit isolated on its own cache line so hot-path
 // `alloc` loads stay in MESI Shared state even while other threads flush deltas.
-// Outside `#[cfg(test)]` the limit stays 0 and the admission branch is never taken.
+// Only compiled into test builds; production builds enforce quotas exclusively
+// through the three-level `Resources` ledger and charge once by measured size.
+#[cfg(test)]
 #[repr(align(64))]
 struct LimitLine(AtomicU64);
 
@@ -131,6 +139,7 @@ struct GlobalCounters {
     payload_copy_bytes: AtomicU64,
 }
 
+#[cfg(test)]
 static ACTIVE_LIMIT: LimitLine = LimitLine(AtomicU64::new(0));
 static ACTIVE_COUNTERS: GlobalCounters = GlobalCounters {
     requested: AtomicI64::new(0),
@@ -265,6 +274,7 @@ fn active_sync() {
     flush_current_thread_stats();
 }
 
+#[cfg(test)]
 #[cold]
 #[inline(never)]
 fn try_reserve_limited(req_delta: u64, usable_delta: u64, limit: u64) -> bool {
@@ -318,7 +328,10 @@ pub fn global_allocator_stats() -> NativeAllocatorStats {
         usable_bytes: usable,
         fragmentation_bytes: usable.saturating_sub(requested),
         peak_usable_bytes: ACTIVE_COUNTERS.peak_usable.load(Ordering::Acquire),
+        #[cfg(test)]
         limit_bytes: ACTIVE_LIMIT.0.load(Ordering::Acquire),
+        #[cfg(not(test))]
+        limit_bytes: 0,
         rejected_allocations: ACTIVE_COUNTERS.rejected.load(Ordering::Acquire),
         #[cfg(feature = "transfer-probe")]
         total_allocations: ACTIVE_COUNTERS.total_allocations.load(Ordering::Acquire),
@@ -352,6 +365,7 @@ impl WingsAllocator {
         global_allocator_stats()
     }
 
+    #[cfg(test)]
     #[inline]
     fn try_reserve(&self, req_delta: u64, usable_delta: u64) -> bool {
         let limit = ACTIVE_LIMIT.0.load(Ordering::Relaxed);
@@ -362,11 +376,13 @@ impl WingsAllocator {
         true
     }
 
+    #[cfg(test)]
     #[inline]
     fn release(&self, req_delta: u64, usable_delta: u64) {
         self.adjust_active(-(req_delta as i64), -(usable_delta as i64));
     }
 
+    #[cfg(test)]
     #[inline]
     fn adjust_active(&self, req_delta: i64, usable_delta: i64) {
         if req_delta == 0 && usable_delta == 0 {
@@ -383,6 +399,66 @@ impl WingsAllocator {
     }
 }
 
+#[cfg(not(test))]
+unsafe impl GlobalAlloc for WingsAllocator {
+    // Production builds carry no global hard limit (quotas are admitted upfront
+    // via `Resources`), so each successful allocation measures its actual block
+    // size and records the delta once in the thread-local ledger with zero
+    // estimate/correction round-trips.
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            let req = layout.size() as u64;
+            let actual = unsafe { usable_size_of(ptr, layout) };
+            active_add(req as i64, actual as i64);
+            #[cfg(feature = "transfer-probe")]
+            record_allocation(req);
+        }
+        ptr
+    }
+
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            let req = layout.size() as u64;
+            let actual = unsafe { usable_size_of(ptr, layout) };
+            active_add(req as i64, actual as i64);
+            #[cfg(feature = "transfer-probe")]
+            record_allocation(req);
+        }
+        ptr
+    }
+
+    #[inline]
+    unsafe fn realloc(&self, ptr: *mut u8, old_layout: Layout, new_size: usize) -> *mut u8 {
+        let Ok(new_layout) = Layout::from_size_align(new_size, old_layout.align()) else {
+            return std::ptr::null_mut();
+        };
+        let old_req = old_layout.size() as i64;
+        let old_usable = unsafe { usable_size_of(ptr, old_layout) } as i64;
+        let resized = unsafe { System.realloc(ptr, old_layout, new_size) };
+        if !resized.is_null() {
+            let new_req = new_size as i64;
+            let new_usable = unsafe { usable_size_of(resized, new_layout) } as i64;
+            active_add(new_req - old_req, new_usable - old_usable);
+            #[cfg(feature = "transfer-probe")]
+            record_allocation(new_size as u64);
+        }
+        resized
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        let req = layout.size() as i64;
+        let usable = unsafe { usable_size_of(ptr, layout) } as i64;
+        unsafe { System.dealloc(ptr, layout) };
+        active_add(-req, -usable);
+    }
+}
+
+#[cfg(test)]
 unsafe impl GlobalAlloc for WingsAllocator {
     // Charges are admitted against the size-class estimate *before* the system
     // allocator runs so a hard-limit rejection never pays for a syscall, then

@@ -19,6 +19,22 @@ impl RecordHeap {
     }
 
     #[inline]
+    pub(super) fn string_bytes_parts<'a>(
+        slots: &[super::Slot],
+        buffers: &'a super::BufferStorage,
+        encoded: u64,
+    ) -> Option<&'a [u8]> {
+        let slot = slots.get(encoded as u32 as usize)?;
+        if !slot.occupied
+            || slot.generation != (encoded >> 32) as u32
+            || slot.layout != STRING_LAYOUT
+        {
+            return None;
+        }
+        Some(buffers.get(slot.extra.buffer_index()?)?.as_slice())
+    }
+
+    #[inline]
     pub(crate) fn string_char_len(&self, reference: HeapRef) -> Result<usize, String> {
         let slot = self.validate(reference)?;
         if slot.layout != STRING_LAYOUT {

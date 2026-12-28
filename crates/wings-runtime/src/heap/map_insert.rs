@@ -314,13 +314,15 @@ pub(super) fn replace_shared_path(
     shift: u32,
     account: &ResourceAccount,
     charge: &mut Option<Reservation>,
+    eq: &mut impl FnMut(u64, u64) -> bool,
 ) -> Result<Option<(HamtNodeRef, u32)>, u32> {
-    let matches_key =
-        |entry: &MapEntry| entry.hash == replacement.hash && entry.key == replacement.key;
     match node.kind() {
         NodeKind::Flat => {
             let entries = node.entries();
-            let Some(index) = entries.iter().position(matches_key) else {
+            let Some(index) = entries
+                .iter()
+                .position(|entry| entry.hash == replacement.hash && eq(entry.key, replacement.key))
+            else {
                 return Ok(None);
             };
             let mut buf = [MapEntry {
@@ -329,18 +331,21 @@ pub(super) fn replace_shared_path(
                 value: 0,
             }; FLAT_MAP_MAX_ENTRIES + 1];
             buf[..entries.len()].copy_from_slice(entries);
-            buf[index] = replacement;
+            buf[index].value = replacement.value;
             let built = HamtNodeRef::new_flat(&buf[..entries.len()], account, charge)?;
             Ok(Some((built, 1)))
         }
         NodeKind::Collision => {
             let entries = node.entries();
-            let Some(index) = entries.iter().position(matches_key) else {
+            let Some(index) = entries
+                .iter()
+                .position(|entry| entry.hash == replacement.hash && eq(entry.key, replacement.key))
+            else {
                 return Ok(None);
             };
             let mut next = Vec::with_capacity(entries.len());
             next.extend_from_slice(entries);
-            next[index] = replacement;
+            next[index].value = replacement.value;
             let built = HamtNodeRef::new_collision(node.collision_hash(), &next, account, charge)?;
             Ok(Some((built, 1)))
         }
@@ -357,9 +362,13 @@ pub(super) fn replace_shared_path(
             if entry_bitmap & bit != 0 {
                 let index = (entry_bitmap & (bit - 1)).count_ones() as usize;
                 let existing = entries[index];
-                if existing.hash != replacement.hash || existing.key != replacement.key {
+                if existing.hash != replacement.hash || !eq(existing.key, replacement.key) {
                     return Ok(None);
                 }
+                let updated = MapEntry {
+                    value: replacement.value,
+                    ..existing
+                };
                 let built = HamtNodeRef::new_branch_from_init(
                     bitmap,
                     entry_bitmap,
@@ -369,7 +378,7 @@ pub(super) fn replace_shared_path(
                     charge,
                     |dst_entries, dst_children| {
                         for (i, &slot) in entries.iter().enumerate() {
-                            dst_entries[i].write(if i == index { replacement } else { slot });
+                            dst_entries[i].write(if i == index { updated } else { slot });
                         }
                         for (target, child) in dst_children.iter_mut().zip(children) {
                             target.write(child.clone());
@@ -385,6 +394,7 @@ pub(super) fn replace_shared_path(
                     next_shift(shift),
                     account,
                     charge,
+                    eq,
                 )?
                 else {
                     return Ok(None);

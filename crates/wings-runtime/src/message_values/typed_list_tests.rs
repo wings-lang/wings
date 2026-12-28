@@ -4,7 +4,7 @@ use wings_abi::{MAX_LIST_DEPTH, MapSchema, RecordSchema, ValueType};
 
 use super::MAX_MESSAGE_BYTES;
 use super::typed_list::{
-    MAX_TYPED_LIST_NODES, TypedBuffer, TypedListPayload, TypedListReply, TypedValue,
+    MAX_TYPED_LIST_NODES, SharedIntSlice, TypedBuffer, TypedListPayload, TypedListReply, TypedValue,
 };
 use crate::{ResourceAccount, Resources};
 
@@ -487,4 +487,75 @@ fn typed_list_reply_requires_process_account_and_tracks_length() {
 
     let tiny = new_account(1);
     assert!(TypedListReply::new(&tiny, TypedValue::Int(1)).is_err());
+}
+
+#[test]
+fn shared_int_list_validates_bounds_types_and_equality() {
+    let encoded = crate::heap::encode_int_slice(&[10, 20, 30, 40]);
+    let slice = SharedIntSlice {
+        data: Arc::clone(&encoded),
+        start: 1,
+        len: 2,
+    };
+    let shared_val = TypedValue::SharedIntList(slice.clone());
+    assert_eq!(shared_val, TypedValue::IntList(vec![20, 30]));
+    assert_eq!(TypedValue::IntList(vec![20, 30]), shared_val);
+    assert_ne!(shared_val, TypedValue::IntList(vec![20, 31]));
+    assert_eq!(
+        shared_val.byte_size(),
+        std::mem::size_of::<TypedValue>() + encoded.len()
+    );
+
+    assert!(check(&shared_val, ValueType::ListRef, &[]).is_ok());
+    assert!(check(&shared_val, ValueType::TypedListRef(0), &[ValueType::Int]).is_ok());
+    assert!(check(&shared_val, ValueType::TypedListRef(0), &[ValueType::Pid]).is_ok());
+    assert!(check(&shared_val, ValueType::TypedListRef(0), &[ValueType::Bool]).is_err());
+    assert!(
+        check(
+            &shared_val,
+            ValueType::TypedListRef(0),
+            &[ValueType::StringRef]
+        )
+        .is_err()
+    );
+    assert!(
+        check(
+            &shared_val,
+            ValueType::TypedListRef(0),
+            &[ValueType::RequestId]
+        )
+        .is_err()
+    );
+
+    let empty = TypedValue::SharedIntList(SharedIntSlice {
+        data: Arc::clone(&encoded),
+        start: 4,
+        len: 0,
+    });
+    assert!(check(&empty, ValueType::TypedListRef(0), &[ValueType::StringRef]).is_ok());
+
+    let unaligned = TypedValue::SharedIntList(SharedIntSlice {
+        data: Arc::from(&[1u8, 2, 3][..]),
+        start: 0,
+        len: 0,
+    });
+    assert_eq!(
+        check(&unaligned, ValueType::ListRef, &[]),
+        Err("typed shared int slice out of bounds")
+    );
+    let oob = TypedValue::SharedIntList(SharedIntSlice {
+        data: Arc::clone(&encoded),
+        start: 3,
+        len: 2,
+    });
+    assert_eq!(
+        check(&oob, ValueType::TypedListRef(0), &[ValueType::Int]),
+        Err("typed shared int slice out of bounds")
+    );
+
+    let account = new_account(1 << 20);
+    let reply = TypedListReply::new(&account, shared_val).unwrap();
+    assert_eq!(reply.len(), 2);
+    drop(reply);
+    assert_eq!(account.used(), Resources::default());
 }

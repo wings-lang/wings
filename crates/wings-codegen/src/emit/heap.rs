@@ -1,3 +1,5 @@
+mod checked_slot;
+
 pub(crate) use super::heap_alloc::is_inline_alloc_op;
 use super::heap_alloc::{emit_inline_bytes_read, emit_inline_empty_ints, emit_inline_record_new};
 use super::heap_reuse::{emit_inline_prepend_int, pack_triple};
@@ -5,6 +7,8 @@ use super::string::emit_inline_string_op;
 use super::{BudgetVars, ShadowRoots, call_heap};
 use crate::sra::RecordAnalysis;
 use crate::*;
+pub(crate) use checked_slot::CheckedSlotCache;
+use checked_slot::emit_inline_slot_read;
 
 /// Shared inline slot-table lookup and generation/occupied validation for
 /// 32-byte `#[repr(C)]` `RecordHeap::Slot` fast paths. Returns `(slot_ptr, slot_layout)`
@@ -84,50 +88,6 @@ pub(super) fn emit_inline_slot_checked(
     (slot_ptr, slot_layout)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_inline_slot_read(
-    builder: &mut FunctionBuilder<'_>,
-    pointer_type: types::Type,
-    context: Value,
-    reference: Value,
-    expected_layout: u16,
-    field_index: usize,
-    slow_fallback: impl FnOnce(&mut FunctionBuilder<'_>) -> Value,
-) -> Value {
-    debug_assert!(field_index < wings_abi::HEAP_SLOT_INLINE_FIELDS);
-    let slow_block = builder.create_block();
-    builder.set_cold_block(slow_block);
-    let done_block = builder.create_block();
-    builder.append_block_param(done_block, types::I64);
-
-    let (slot_ptr, _) = emit_inline_slot_checked(
-        builder,
-        pointer_type,
-        context,
-        reference,
-        slow_block,
-        |builder, slot_layout| {
-            builder
-                .ins()
-                .icmp_imm(IntCC::Equal, slot_layout, i64::from(expected_layout))
-        },
-    );
-    let field_val = builder.ins().load(
-        types::I64,
-        MemFlags::new(),
-        slot_ptr,
-        wings_abi::HEAP_SLOT_INLINE_OFFSET + (field_index * 8) as i32,
-    );
-    builder.ins().jump(done_block, &[field_val]);
-
-    builder.switch_to_block(slow_block);
-    let slow_val = slow_fallback(builder);
-    builder.ins().jump(done_block, &[slow_val]);
-
-    builder.switch_to_block(done_block);
-    builder.block_params(done_block)[0]
-}
-
 pub(crate) fn emit_fail_none(builder: &mut FunctionBuilder<'_>, exit: Block) -> Value {
     let status = builder
         .ins()
@@ -156,6 +116,7 @@ pub(crate) fn emit_heap_op(
     live: &[usize],
     live_after: &[usize],
     registers: &[Value],
+    checked_slots: &mut CheckedSlotCache,
     exit: Block,
 ) -> Value {
     match *operation {
@@ -443,9 +404,11 @@ pub(crate) fn emit_heap_op(
                     builder,
                     pointer_type,
                     context,
+                    value,
                     registers[value],
                     wings_abi::HEAP_LAYOUT_NAMED_BASE + schema,
                     field,
+                    checked_slots,
                     slow,
                 )
             } else {
@@ -481,13 +444,15 @@ pub(crate) fn emit_heap_op(
                 Operation::TailRefs(_) => (wings_abi::HEAP_LAYOUT_CONS_REF_LIST, 1, HEAP_TAIL_REFS),
                 _ => unreachable!(),
             };
-            emit_inline_slot_read(
+            let result = emit_inline_slot_read(
                 builder,
                 pointer_type,
                 context,
+                value,
                 registers[value],
                 layout,
                 field,
+                checked_slots,
                 |builder| {
                     call_heap(
                         builder,
@@ -501,7 +466,13 @@ pub(crate) fn emit_heap_op(
                         exit,
                     )
                 },
-            )
+            );
+            // `TailInts` slow path on `INT_SLICE_LAYOUT` may allocate a tail
+            // slot and grow `heap_slots`, invalidating cached raw pointers.
+            if matches!(operation, Operation::TailInts(_)) {
+                checked_slots.clear();
+            }
+            result
         }
         Operation::IsEmptyInts(value) => super::list::emit_inline_is_empty_ints(
             builder,

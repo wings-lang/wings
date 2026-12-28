@@ -62,7 +62,7 @@ impl TimerFixture {
 
     fn entry(&self, target: SchedulerPid, deadline: Instant, seq: u64) -> TimerEntry {
         let (envelope, node_charge) = self.parts();
-        TimerEntry(Box::new(ScheduledTimer {
+        TimerEntry(ScheduledTimer {
             owner: target,
             target,
             deadline,
@@ -72,7 +72,7 @@ impl TimerFixture {
             replies: self.replies.clone(),
             _node_charge: node_charge,
             retries: 0,
-        }))
+        })
     }
 
     fn admit(&self, hub: &TimerHub, target: SchedulerPid, deadline: Instant) {

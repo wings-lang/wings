@@ -36,7 +36,31 @@ impl PartialEq for TypedBuffer {
 
 impl Eq for TypedBuffer {}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
+pub(crate) struct SharedIntSlice {
+    pub(crate) data: Arc<[u8]>,
+    pub(crate) start: u32,
+    pub(crate) len: u32,
+}
+
+impl SharedIntSlice {
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    pub(crate) fn value_at(&self, offset: usize) -> i64 {
+        crate::heap::decode_int_slice_at(&self.data, self.start as usize + offset)
+    }
+}
+
+#[derive(Clone, Debug)]
 pub(crate) enum TypedValue {
     Int(i64),
     Bool(bool),
@@ -44,10 +68,36 @@ pub(crate) enum TypedValue {
     Pid(i64),
     Buffer(TypedBuffer),
     IntList(Vec<i64>),
+    SharedIntList(SharedIntSlice),
     List(Vec<TypedValue>),
     Record(Vec<TypedValue>),
     Map(Vec<(TypedValue, TypedValue)>),
 }
+
+impl PartialEq for TypedValue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(a), Self::Int(b)) => a == b,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Unit, Self::Unit) => true,
+            (Self::Pid(a), Self::Pid(b)) => a == b,
+            (Self::Buffer(a), Self::Buffer(b)) => a == b,
+            (Self::IntList(a), Self::IntList(b)) => a == b,
+            (Self::SharedIntList(a), Self::SharedIntList(b)) => {
+                a.len == b.len && (0..a.len()).all(|i| a.value_at(i) == b.value_at(i))
+            }
+            (Self::IntList(a), Self::SharedIntList(b))
+            | (Self::SharedIntList(b), Self::IntList(a)) => {
+                a.len() == b.len() && a.iter().enumerate().all(|(i, &v)| v == b.value_at(i))
+            }
+            (Self::List(a), Self::List(b)) | (Self::Record(a), Self::Record(b)) => a == b,
+            (Self::Map(a), Self::Map(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TypedValue {}
 
 impl TypedValue {
     pub(crate) fn byte_size(&self) -> usize {
@@ -56,6 +106,7 @@ impl TypedValue {
             Self::Int(_) | Self::Bool(_) | Self::Unit | Self::Pid(_) => own,
             Self::Buffer(buffer) => own.saturating_add(buffer.data().len()),
             Self::IntList(v) => own.saturating_add(v.len().saturating_mul(8)),
+            Self::SharedIntList(slice) => own.saturating_add(slice.data.len()),
             Self::List(items) | Self::Record(items) => items
                 .iter()
                 .fold(own, |acc, item| acc.saturating_add(item.byte_size())),
@@ -108,6 +159,26 @@ impl TypedValue {
                 }
                 Ok(())
             }
+            (ValueType::ListRef, Self::SharedIntList(slice)) => {
+                let total_elems = slice.data.len() / 8;
+                if slice.data.len() % 8 != 0
+                    || slice
+                        .start
+                        .checked_add(slice.len)
+                        .is_none_or(|end| end as usize > total_elems)
+                {
+                    return Err("typed shared int slice out of bounds");
+                }
+                *nodes = nodes.saturating_add(slice.len());
+                *total_bytes = total_bytes.saturating_add(slice.len().saturating_mul(8));
+                if *nodes > MAX_TYPED_LIST_NODES {
+                    return Err("typed list node limit exceeded");
+                }
+                if *total_bytes > MAX_MESSAGE_BYTES {
+                    return Err("typed list byte limit exceeded");
+                }
+                Ok(())
+            }
             (ValueType::ListRef, Self::List(items)) => {
                 for item in items {
                     item.validate_against(
@@ -146,6 +217,49 @@ impl TypedValue {
                     };
                     if !ok {
                         return Err("typed list scalar element mismatch");
+                    }
+                }
+                Ok(())
+            }
+            (ValueType::TypedListRef(idx), Self::SharedIntList(slice)) => {
+                let Some(&elem_ty) = list_schemas.get(usize::from(idx)) else {
+                    return Err("invalid typed list schema");
+                };
+                let total_elems = slice.data.len() / 8;
+                if slice.data.len() % 8 != 0
+                    || slice
+                        .start
+                        .checked_add(slice.len)
+                        .is_none_or(|end| end as usize > total_elems)
+                {
+                    return Err("typed shared int slice out of bounds");
+                }
+                if elem_ty.is_reference() {
+                    if slice.is_empty() {
+                        return Ok(());
+                    }
+                    return Err("typed list element type mismatch");
+                }
+                *nodes = nodes.saturating_add(slice.len());
+                *total_bytes = total_bytes.saturating_add(slice.len().saturating_mul(8));
+                if *nodes > MAX_TYPED_LIST_NODES {
+                    return Err("typed list node limit exceeded");
+                }
+                if *total_bytes > MAX_MESSAGE_BYTES {
+                    return Err("typed list byte limit exceeded");
+                }
+                if !matches!(elem_ty, ValueType::Int | ValueType::Float) {
+                    for off in 0..slice.len() {
+                        let v = slice.value_at(off);
+                        let ok = match elem_ty {
+                            ValueType::Bool => matches!(v, 0 | 1),
+                            ValueType::Unit => v == 0,
+                            ValueType::Pid => v >= 0,
+                            _ => false,
+                        };
+                        if !ok {
+                            return Err("typed list scalar element mismatch");
+                        }
                     }
                 }
                 Ok(())
@@ -337,6 +451,7 @@ impl TypedListReply {
     pub fn len(&self) -> usize {
         match &self.inner.value {
             TypedValue::IntList(v) => v.len(),
+            TypedValue::SharedIntList(s) => s.len(),
             TypedValue::List(v) => v.len(),
             TypedValue::Map(v) => v.len(),
             _ => 0,

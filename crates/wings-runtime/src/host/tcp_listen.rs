@@ -114,13 +114,32 @@ impl WriteQueue {
     }
 }
 
+pub(super) struct ReadAux {
+    read_lock: AsyncMutex<()>,
+    read_state: Mutex<ReadState>,
+    read_data_notify: Notify,
+    read_space_notify: Notify,
+    peer_eof_notify: Notify,
+}
+
+impl ReadAux {
+    pub(super) fn new() -> Self {
+        Self {
+            read_lock: AsyncMutex::new(()),
+            read_state: Mutex::new(ReadState::default()),
+            read_data_notify: Notify::new(),
+            read_space_notify: Notify::new(),
+            peer_eof_notify: Notify::new(),
+        }
+    }
+}
+
 pub(super) struct ConnEntry {
     pub(super) stream: tokio::net::TcpStream,
-    pub(super) read_lock: AsyncMutex<()>,
-    read_state: Mutex<ReadState>,
-    pub(super) read_data_notify: Notify,
-    pub(super) read_space_notify: Notify,
-    pub(super) peer_eof_notify: Notify,
+    /// On-demand buffered-read state used only by `OP_READ` / `OP_WAIT_CLOSE`.
+    /// Released once `OP_SUBSCRIBE` drains any pre-buffered bytes so idle
+    /// subscribed connections do not retain ~300 B of unused read sync state.
+    pub(super) read_aux: Mutex<Option<Arc<ReadAux>>>,
     pub(super) write_queue: Mutex<WriteQueue>,
     writable_notify: Notify,
     pub(super) subscribed: AtomicBool,
@@ -131,19 +150,39 @@ pub(super) struct ConnEntry {
 }
 
 impl ConnEntry {
+    pub(super) fn get_or_init_read_aux(&self) -> Arc<ReadAux> {
+        let mut slot = self.read_aux.lock().unwrap_or_else(|err| err.into_inner());
+        Arc::clone(slot.get_or_insert_with(|| Arc::new(ReadAux::new())))
+    }
+
+    pub(super) fn read_aux_if_present(&self) -> Option<Arc<ReadAux>> {
+        self.read_aux
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
+    pub(super) fn clear_read_aux(&self) {
+        if let Ok(mut slot) = self.read_aux.lock() {
+            *slot = None;
+        }
+    }
+
     pub(super) fn mark_closed(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             if let Ok(mut q) = self.write_queue.lock() {
                 *q = WriteQueue::default();
             }
-            if let Ok(mut r) = self.read_state.lock() {
-                r.release_buffer();
+            if let Some(aux) = self.read_aux.lock().ok().and_then(|mut slot| slot.take()) {
+                if let Ok(mut r) = aux.read_state.lock() {
+                    r.release_buffer();
+                }
+                aux.read_data_notify.notify_waiters();
+                aux.read_space_notify.notify_waiters();
+                aux.peer_eof_notify.notify_waiters();
             }
             self.closed_notify.notify_waiters();
             self.writable_notify.notify_waiters();
-            self.read_data_notify.notify_waiters();
-            self.read_space_notify.notify_waiters();
-            self.peer_eof_notify.notify_waiters();
         }
     }
 

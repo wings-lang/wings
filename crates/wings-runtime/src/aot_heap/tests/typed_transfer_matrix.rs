@@ -539,3 +539,88 @@ fn typed_map_import_export_round_trips_scalar_and_nested_record_entries() {
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop() {
+    let list_schemas = [ValueType::ListRef];
+    let (runtime_s, mut sender) = shared_fixture_with(&[], &list_schemas, 256);
+    let (runtime_r, mut receiver) = shared_fixture_with(&[], &list_schemas, 256);
+    let flag = AtomicU32::new(0);
+    let mut s_ctx = context(&mut sender, &flag);
+    s_ctx.slice_remaining = 8192;
+
+    // 1. Long nested `[int]` promotes on first export and shares the exact same Arc on repeat.
+    let long_vals: Vec<i64> = (0..64).collect();
+    let short_vals: Vec<i64> = vec![1, 2, 3];
+    let nested_input = TypedValue::List(vec![
+        TypedValue::IntList(long_vals.clone()),
+        TypedValue::IntList(short_vals.clone()),
+    ]);
+    let s_encoded = unsafe {
+        typed_transfer::import_typed_value(&mut s_ctx, &nested_input, ValueType::TypedListRef(0), 0)
+    }
+    .unwrap();
+
+    let first_export =
+        unsafe { export_typed_list_root(&mut s_ctx, s_encoded, STATUS_INVALID_ROOT) }.unwrap();
+    let second_export =
+        unsafe { export_typed_list_root(&mut s_ctx, s_encoded, STATUS_INVALID_ROOT) }.unwrap();
+
+    let TypedValue::List(first_items) = &first_export else {
+        panic!("expected outer list");
+    };
+    let TypedValue::List(second_items) = &second_export else {
+        panic!("expected outer list");
+    };
+    let TypedValue::SharedIntList(first_shared) = &first_items[0] else {
+        panic!("expected long nested list to share");
+    };
+    let TypedValue::SharedIntList(second_shared) = &second_items[0] else {
+        panic!("expected repeat export to reuse shared backing");
+    };
+    assert!(Arc::ptr_eq(&first_shared.data, &second_shared.data));
+    assert!(matches!(&first_items[1], TypedValue::IntList(v) if v == &short_vals));
+
+    // 2. Drop sender completely before receiver imports and reads the shared slice.
+    drop(sender);
+    assert_eq!(runtime_s.used(), Resources::default());
+
+    let mut r_ctx = context(&mut receiver, &flag);
+    r_ctx.slice_remaining = 8192;
+    let r_encoded = unsafe {
+        typed_transfer::import_typed_value(
+            &mut r_ctx,
+            &second_export,
+            ValueType::TypedListRef(0),
+            0,
+        )
+    }
+    .unwrap();
+    let r_exported =
+        unsafe { export_typed_list_root(&mut r_ctx, r_encoded, STATUS_INVALID_ROOT) }.unwrap();
+    assert_eq!(r_exported, nested_input);
+
+    // 3. Small tail view (< half of backing) copies into IntList instead of pinning backing.
+    let small_tail = TypedValue::SharedIntList(crate::message_values::SharedIntSlice {
+        data: Arc::clone(&first_shared.data),
+        start: 48,
+        len: 16,
+    });
+    let r_tail = unsafe {
+        typed_transfer::import_typed_value(&mut r_ctx, &small_tail, ValueType::ListRef, 0)
+    }
+    .unwrap();
+    let tail_exported =
+        unsafe { export_typed_list_root(&mut r_ctx, r_tail, STATUS_INVALID_ROOT) }.unwrap();
+    assert!(matches!(tail_exported, TypedValue::IntList(ref v) if v.len() == 16 && v[0] == 48));
+
+    drop(receiver);
+    drop((
+        first_export,
+        second_export,
+        r_exported,
+        small_tail,
+        tail_exported,
+    ));
+    assert_eq!(runtime_r.used(), Resources::default());
+}
