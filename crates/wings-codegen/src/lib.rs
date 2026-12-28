@@ -558,7 +558,7 @@ fn compile_function(
         i64::from(frame_bytes + ENTRY_STACK_MARGIN),
     );
     fail_if(&mut builder, insufficient, STATUS_STACK_EXHAUSTED);
-    let call = builder.ins().call(
+    builder.ins().return_call(
         body,
         &[
             parameters[0],
@@ -568,8 +568,6 @@ fn compile_function(
             parameters[4],
         ],
     );
-    let status = builder.inst_results(call)[0];
-    builder.ins().return_(&[status]);
     builder.seal_all_blocks();
     builder.finalize();
     module
