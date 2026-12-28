@@ -8,6 +8,13 @@ use wings_syntax::ast::{BinaryOperator, ConstDecl, Expr, ExprKind, Program};
 use crate::types::builtin_type;
 use crate::{Checker, ConstValue, Reference, Symbol, SymbolKind, Type, is_pascal_case};
 
+struct ConstBinary<'a> {
+    operator: BinaryOperator,
+    left: &'a Expr,
+    right: &'a Expr,
+    span: Span,
+}
+
 impl Checker {
     pub(super) fn register_type_alias_decls(&mut self, program: &Program, file_span: Span) {
         let mut seen = HashSet::new();
@@ -318,10 +325,12 @@ impl Checker {
                 left,
                 right,
             } => self.eval_const_binary(
-                *operator,
-                left,
-                right,
-                expr.span,
+                ConstBinary {
+                    operator: *operator,
+                    left,
+                    right,
+                    span: expr.span,
+                },
                 decls,
                 visiting,
                 depth + 1,
@@ -338,17 +347,19 @@ impl Checker {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn eval_const_binary(
         &mut self,
-        operator: BinaryOperator,
-        left: &Expr,
-        right: &Expr,
-        span: Span,
+        binary: ConstBinary<'_>,
         decls: &HashMap<String, (usize, usize, ConstDecl)>,
         visiting: &mut HashSet<String>,
         depth: usize,
     ) -> Option<ConstValue> {
+        let ConstBinary {
+            operator,
+            left,
+            right,
+            span,
+        } = binary;
         let lv = self.eval_const_expr(left, decls, visiting, depth)?;
         if matches!(operator, BinaryOperator::And | BinaryOperator::Or) {
             let ConstValue::Bool(lb) = lv else {

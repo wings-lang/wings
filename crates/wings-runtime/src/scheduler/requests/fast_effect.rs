@@ -305,13 +305,17 @@ impl Shared {
         }
         let valid_cb = match (callback.schema().completion_reply(), schema.reply) {
             (Some(cb_ty), Some(rep_ty)) => wings_abi::equivalent_types_with_schemas(
-                &owner_module.manifest().records,
-                &owner_module.manifest().list_schemas,
-                &owner_module.manifest().map_schemas,
+                wings_abi::SchemaSet {
+                    records: &owner_module.manifest().records,
+                    lists: &owner_module.manifest().list_schemas,
+                    maps: &owner_module.manifest().map_schemas,
+                },
                 cb_ty,
-                &target_module.manifest().records,
-                &target_module.manifest().list_schemas,
-                &target_module.manifest().map_schemas,
+                wings_abi::SchemaSet {
+                    records: &target_module.manifest().records,
+                    lists: &target_module.manifest().list_schemas,
+                    maps: &target_module.manifest().map_schemas,
+                },
                 rep_ty,
             ),
             _ => false,

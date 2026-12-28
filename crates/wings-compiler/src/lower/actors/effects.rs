@@ -247,17 +247,17 @@ impl Lowerer<'_> {
                     .and_then(|map| map.get(&(self.source, expression.span)))
                     .cloned()
                 {
-                    self.lower_service_ask(
-                        &service_name,
-                        expression.span,
+                    self.lower_service_ask(&super::service_dispatch::ServiceAskSpec {
+                        service_name: &service_name,
+                        span: expression.span,
                         target_reg,
-                        &message.text,
+                        message: &message.text,
                         callback,
-                        timeout_reg,
-                        &flattened,
-                        &context,
+                        timeout: timeout_reg,
+                        arguments: &flattened,
+                        context: &context,
                         result_ty,
-                    )?
+                    })?
                 } else {
                     let target_actor = self
                         .target_actors

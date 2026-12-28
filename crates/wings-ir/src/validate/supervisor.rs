@@ -58,13 +58,17 @@ impl Program {
                         .zip(&ext.init_parameters)
                         .any(|(register, (_, ty))| {
                             !wings_abi::equivalent_types_with_schemas(
-                                &self.records,
-                                &self.list_schemas,
-                                &self.map_schemas,
+                                wings_abi::SchemaSet {
+                                    records: &self.records,
+                                    lists: &self.list_schemas,
+                                    maps: &self.map_schemas,
+                                },
                                 handler.function.instructions[*register].ty,
-                                &ext.records,
-                                &ext.list_schemas,
-                                &ext.map_schemas,
+                                wings_abi::SchemaSet {
+                                    records: &ext.records,
+                                    lists: &ext.list_schemas,
+                                    maps: &ext.map_schemas,
+                                },
                                 *ty,
                             )
                         })
@@ -102,13 +106,17 @@ impl Program {
                         .zip(&ext.init_parameters)
                         .any(|(register, (_, ty))| {
                             !wings_abi::equivalent_types_with_schemas(
-                                &self.records,
-                                &self.list_schemas,
-                                &self.map_schemas,
+                                wings_abi::SchemaSet {
+                                    records: &self.records,
+                                    lists: &self.list_schemas,
+                                    maps: &self.map_schemas,
+                                },
                                 handler.function.instructions[*register].ty,
-                                &ext.records,
-                                &ext.list_schemas,
-                                &ext.map_schemas,
+                                wings_abi::SchemaSet {
+                                    records: &ext.records,
+                                    lists: &ext.list_schemas,
+                                    maps: &ext.map_schemas,
+                                },
                                 *ty,
                             )
                         })

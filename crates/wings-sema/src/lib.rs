@@ -58,10 +58,25 @@ type HandlerTriple = (Vec<(String, Type, Span)>, Option<Type>);
 
 use module_support::ModuleVisibility;
 
+#[derive(Clone, Copy)]
+pub(crate) struct LocalDeclCounts {
+    pub(crate) actors: usize,
+    pub(crate) supervisors: usize,
+    pub(crate) functions: usize,
+}
+
 pub fn analyze(text: &str) -> Analysis {
     let parsed = infer::parse(text);
-    let counts = model::declaration_counts(&parsed.program);
-    let mut analysis = analyze_parsed(parsed, text.len(), counts.0, counts.1, counts.2);
+    let (actors, supervisors, functions) = model::declaration_counts(&parsed.program);
+    let mut analysis = analyze_parsed(
+        parsed,
+        text.len(),
+        LocalDeclCounts {
+            actors,
+            supervisors,
+            functions,
+        },
+    );
     analysis
         .source_lines
         .insert(SourceId(0), wings_source::line_starts(text));
@@ -71,28 +86,15 @@ pub fn analyze(text: &str) -> Analysis {
 pub(crate) fn analyze_parsed(
     parsed: wings_syntax::Parse,
     file_len: usize,
-    local_actor_count: usize,
-    local_supervisor_count: usize,
-    local_function_count: usize,
+    counts: LocalDeclCounts,
 ) -> Analysis {
-    analyze_parsed_with_context(
-        parsed,
-        file_len,
-        local_actor_count,
-        local_supervisor_count,
-        local_function_count,
-        None,
-        None,
-    )
+    analyze_parsed_with_context(parsed, file_len, counts, None, None)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn analyze_module_parsed(
     parsed: wings_syntax::Parse,
     file_len: usize,
-    local_actor_count: usize,
-    local_supervisor_count: usize,
-    local_function_count: usize,
+    counts: LocalDeclCounts,
     visibility: ModuleVisibility,
     sources: ProgramSources,
     fallback: SourceId,
@@ -100,9 +102,7 @@ pub(crate) fn analyze_module_parsed(
     analyze_parsed_with_context(
         parsed,
         file_len,
-        local_actor_count,
-        local_supervisor_count,
-        local_function_count,
+        counts,
         Some(visibility),
         Some(SourceContext {
             program: sources,
@@ -116,13 +116,15 @@ pub(crate) fn analyze_merged_parsed(
     sources: ProgramSources,
     fallback: SourceId,
 ) -> Analysis {
-    let (actor_count, sup_count, function_count) = model::declaration_counts(&parsed.program);
+    let (actors, supervisors, functions) = model::declaration_counts(&parsed.program);
     analyze_parsed_with_context(
         parsed,
         0,
-        actor_count,
-        sup_count,
-        function_count,
+        LocalDeclCounts {
+            actors,
+            supervisors,
+            functions,
+        },
         None,
         Some(SourceContext {
             program: sources,
@@ -134,12 +136,15 @@ pub(crate) fn analyze_merged_parsed(
 fn analyze_parsed_with_context(
     parsed: wings_syntax::Parse,
     file_len: usize,
-    local_actor_count: usize,
-    local_supervisor_count: usize,
-    local_function_count: usize,
+    counts: LocalDeclCounts,
     visibility: Option<ModuleVisibility>,
     source_context: Option<SourceContext>,
 ) -> Analysis {
+    let LocalDeclCounts {
+        actors: local_actor_count,
+        supervisors: local_supervisor_count,
+        functions: local_function_count,
+    } = counts;
     let file_span = Span::new(0, file_len);
     let current_source = source_context.as_ref().map(|context| context.fallback);
     let source_map = source_context.map(|context| context.program);

@@ -333,18 +333,20 @@ impl Checker {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_builtin_enum_pattern(
         &mut self,
         enum_name: &Name,
         variant: &Name,
         args: &EnumPatternArgs,
-        pat_span: Span,
-        scrutinee_ty: &Type,
-        body_span: Span,
+        ctx: crate::pattern::PatternMatchCtx<'_>,
         seen: &mut HashSet<String>,
         arm_scope: &mut HashMap<String, usize>,
     ) -> bool {
+        let crate::pattern::PatternMatchCtx {
+            pat_span,
+            scrutinee_ty,
+            body_span,
+        } = ctx;
         match enum_name.text.as_str() {
             "ExitReason" => {
                 self.require(&Type::ExitReason, scrutinee_ty, pat_span);

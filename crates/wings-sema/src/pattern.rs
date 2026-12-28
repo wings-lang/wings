@@ -7,6 +7,13 @@ use super::exhaustiveness::{PatternCoverage, patterns_coverage, unreachable_afte
 use super::*;
 use key::{pattern_case, pattern_key};
 
+#[derive(Clone, Copy)]
+pub(crate) struct PatternMatchCtx<'a> {
+    pub(crate) pat_span: Span,
+    pub(crate) scrutinee_ty: &'a Type,
+    pub(crate) body_span: Span,
+}
+
 impl Checker {
     pub(super) fn check_match(
         &mut self,
@@ -284,9 +291,11 @@ impl Checker {
                 self.check_struct_pattern(
                     name,
                     fields,
-                    *pat_span,
-                    scrutinee_ty,
-                    body_span,
+                    PatternMatchCtx {
+                        pat_span: *pat_span,
+                        scrutinee_ty,
+                        body_span,
+                    },
                     seen_bindings,
                     arm_scope,
                 );
@@ -395,9 +404,11 @@ impl Checker {
                     enum_name,
                     variant,
                     args,
-                    *pat_span,
-                    scrutinee_ty,
-                    body_span,
+                    PatternMatchCtx {
+                        pat_span: *pat_span,
+                        scrutinee_ty,
+                        body_span,
+                    },
                     seen_bindings,
                     arm_scope,
                 ) {

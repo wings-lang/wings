@@ -184,9 +184,11 @@ fn analyze_project(
                 diagnostics: Vec::new(),
             },
             file_len,
-            local_actor_count,
-            local_supervisor_count,
-            local_fn_count,
+            crate::LocalDeclCounts {
+                actors: local_actor_count,
+                supervisors: local_supervisor_count,
+                functions: local_fn_count,
+            },
             crate::ModuleVisibility {
                 local_struct_count,
                 local_enum_count,

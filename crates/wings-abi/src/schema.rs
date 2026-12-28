@@ -80,6 +80,27 @@ pub fn equivalent_types(
     equivalent_types_with_lists(left_records, &[], left, right_records, &[], right)
 }
 
+#[derive(Clone, Copy)]
+pub struct SchemaSet<'a> {
+    pub records: &'a [RecordSchema],
+    pub lists: &'a [ValueType],
+    pub maps: &'a [MapSchema],
+}
+
+impl<'a> SchemaSet<'a> {
+    pub const fn new(
+        records: &'a [RecordSchema],
+        lists: &'a [ValueType],
+        maps: &'a [MapSchema],
+    ) -> Self {
+        Self {
+            records,
+            lists,
+            maps,
+        }
+    }
+}
+
 pub fn equivalent_types_with_lists(
     left_records: &[RecordSchema],
     left_lists: &[ValueType],
@@ -89,141 +110,78 @@ pub fn equivalent_types_with_lists(
     right: ValueType,
 ) -> bool {
     equivalent_types_with_schemas(
-        left_records,
-        left_lists,
-        &[],
+        SchemaSet::new(left_records, left_lists, &[]),
         left,
-        right_records,
-        right_lists,
-        &[],
+        SchemaSet::new(right_records, right_lists, &[]),
         right,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn equivalent_types_with_schemas(
-    left_records: &[RecordSchema],
-    left_lists: &[ValueType],
-    left_maps: &[MapSchema],
-    left: ValueType,
-    right_records: &[RecordSchema],
-    right_lists: &[ValueType],
-    right_maps: &[MapSchema],
-    right: ValueType,
+    left: SchemaSet<'_>,
+    left_ty: ValueType,
+    right: SchemaSet<'_>,
+    right_ty: ValueType,
 ) -> bool {
-    #[allow(clippy::too_many_arguments)]
     fn equal(
-        left_records: &[RecordSchema],
-        left_lists: &[ValueType],
-        left_maps: &[MapSchema],
-        left: ValueType,
-        right_records: &[RecordSchema],
-        right_lists: &[ValueType],
-        right_maps: &[MapSchema],
-        right: ValueType,
+        left: SchemaSet<'_>,
+        left_ty: ValueType,
+        right: SchemaSet<'_>,
+        right_ty: ValueType,
         remaining: &mut usize,
     ) -> bool {
         if *remaining == 0 {
             return false;
         }
         *remaining -= 1;
-        match (left, right) {
-            (ValueType::RecordRef(left), ValueType::RecordRef(right)) => {
-                let (Some(left), Some(right)) = (
-                    left_records.get(usize::from(left)),
-                    right_records.get(usize::from(right)),
+        match (left_ty, right_ty) {
+            (ValueType::RecordRef(l_idx), ValueType::RecordRef(r_idx)) => {
+                let (Some(l_rec), Some(r_rec)) = (
+                    left.records.get(usize::from(l_idx)),
+                    right.records.get(usize::from(r_idx)),
                 ) else {
                     return false;
                 };
-                left.name == right.name
-                    && left.fields.len() == right.fields.len()
-                    && left.fields.iter().zip(&right.fields).all(
+                l_rec.name == r_rec.name
+                    && l_rec.fields.len() == r_rec.fields.len()
+                    && l_rec.fields.iter().zip(&r_rec.fields).all(
                         |((left_name, left_type), (right_name, right_type))| {
                             left_name == right_name
-                                && equal(
-                                    left_records,
-                                    left_lists,
-                                    left_maps,
-                                    *left_type,
-                                    right_records,
-                                    right_lists,
-                                    right_maps,
-                                    *right_type,
-                                    remaining,
-                                )
+                                && equal(left, *left_type, right, *right_type, remaining)
                         },
                     )
             }
             (ValueType::TypedListRef(l), ValueType::TypedListRef(r)) => {
                 let (Some(&l_elem), Some(&r_elem)) = (
-                    left_lists.get(usize::from(l)),
-                    right_lists.get(usize::from(r)),
+                    left.lists.get(usize::from(l)),
+                    right.lists.get(usize::from(r)),
                 ) else {
                     return false;
                 };
-                equal(
-                    left_records,
-                    left_lists,
-                    left_maps,
-                    l_elem,
-                    right_records,
-                    right_lists,
-                    right_maps,
-                    r_elem,
-                    remaining,
-                )
+                equal(left, l_elem, right, r_elem, remaining)
             }
             (ValueType::MapRef(l), ValueType::MapRef(r)) => {
                 let (Some(&l_map), Some(&r_map)) = (
-                    left_maps.get(usize::from(l)),
-                    right_maps.get(usize::from(r)),
+                    left.maps.get(usize::from(l)),
+                    right.maps.get(usize::from(r)),
                 ) else {
                     return false;
                 };
-                equal(
-                    left_records,
-                    left_lists,
-                    left_maps,
-                    l_map.key,
-                    right_records,
-                    right_lists,
-                    right_maps,
-                    r_map.key,
-                    remaining,
-                ) && equal(
-                    left_records,
-                    left_lists,
-                    left_maps,
-                    l_map.value,
-                    right_records,
-                    right_lists,
-                    right_maps,
-                    r_map.value,
-                    remaining,
-                )
+                equal(left, l_map.key, right, r_map.key, remaining)
+                    && equal(left, l_map.value, right, r_map.value, remaining)
             }
             (ValueType::ListRef, ValueType::TypedListRef(r)) => {
-                right_lists.get(usize::from(r)) == Some(&ValueType::Int)
+                right.lists.get(usize::from(r)) == Some(&ValueType::Int)
             }
             (ValueType::TypedListRef(l), ValueType::ListRef) => {
-                left_lists.get(usize::from(l)) == Some(&ValueType::Int)
+                left.lists.get(usize::from(l)) == Some(&ValueType::Int)
             }
-            (left, right) => left == right,
+            (l, r) => l == r,
         }
     }
 
     let mut remaining = MAX_RECORD_REPLY_NODES;
-    equal(
-        left_records,
-        left_lists,
-        left_maps,
-        left,
-        right_records,
-        right_lists,
-        right_maps,
-        right,
-        &mut remaining,
-    )
+    equal(left, left_ty, right, right_ty, &mut remaining)
 }
 
 /// Returns whether a schema type transitively contains a `RequestId`
