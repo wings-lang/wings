@@ -427,3 +427,179 @@ fn module_data_and_charge_share_one_last_owner_even_across_threads() {
     assert!(weak.upgrade().is_none());
     assert_eq!(runtime.used(), Resources::default());
 }
+
+fn load_test_fixture() -> (Vec<u8>, Vec<u8>) {
+    use object::write::{Object, SectionId, StandardSection, Symbol, SymbolSection};
+    use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
+
+    let (format, architecture) = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        (BinaryFormat::MachO, Architecture::Aarch64)
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        (BinaryFormat::MachO, Architecture::X86_64)
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        (BinaryFormat::Elf, Architecture::Aarch64)
+    } else {
+        (BinaryFormat::Elf, Architecture::X86_64)
+    };
+    fn text_symbol(name: &[u8], section: SectionId, value: u64, size: u64) -> Symbol {
+        Symbol {
+            name: name.to_vec(),
+            value,
+            size,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(section),
+            flags: SymbolFlags::None,
+        }
+    }
+    let mut obj = Object::new(format, architecture, Endianness::Little);
+    let text = obj.section_id(StandardSection::Text);
+    obj.append_section_data(text, &[0u8; 16], 4);
+    obj.add_symbol(text_symbol(
+        wings_artifact::initializer_symbol(0).as_bytes(),
+        text,
+        0,
+        8,
+    ));
+    obj.add_symbol(text_symbol(
+        wings_artifact::handler_symbol(0, 0).as_bytes(),
+        text,
+        8,
+        8,
+    ));
+    let object = obj.write().unwrap();
+    let manifest = wings_artifact::Manifest {
+        format: wings_artifact::FORMAT_VERSION,
+        abi: wings_abi::SCALAR_ABI_VERSION,
+        target: wings_abi::host_target().unwrap().into(),
+        process: "Measure".into(),
+        schemas: wings_abi::TypeSchemas::default(),
+        state: wings_abi::ValueType::Int,
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
+        handlers: vec![wings_artifact::Handler {
+            public: true,
+            source_line: None,
+            name: "Get".into(),
+            kind: wings_abi::HandlerKind::Request,
+            parameters: vec![],
+            reply: Some(wings_abi::ValueType::Int),
+            source_parameters: None,
+            context: Vec::new(),
+            completion: None,
+        }],
+        uses_heap: false,
+        capabilities: vec![],
+        supervisor: None,
+        functions: Vec::new(),
+    };
+    let manifest_bytes = wings_artifact::ArtifactManifest::single(manifest)
+        .encode()
+        .unwrap();
+    (manifest_bytes, object)
+}
+
+#[test]
+fn embedded_module_load_peak_includes_read_charge_and_retains_only_control_and_image() {
+    let (manifest_bytes, object) = load_test_fixture();
+    let runtime = ResourceAccount::runtime_accounted(Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    })
+    .unwrap();
+    let bootstrap = runtime.used().bytes;
+    let (modules, entry) =
+        unsafe { ScalarModule::load_embedded_accounted(&manifest_bytes, &object, &runtime) }
+            .unwrap();
+    assert_eq!(entry, 0);
+    let mapped = modules[0].inner._image.as_ref().unwrap().mapped_bytes();
+    let control = super::lease::MODULE_CONTROL_BYTES;
+    let rounded = (object.len() as u64).div_ceil(4096) * 4096;
+    assert_eq!(runtime.used().bytes - bootstrap, control + mapped);
+    assert!(modules[0].has_symbol(&wings_artifact::initializer_symbol(0)));
+    assert!(modules[0].has_symbol(&wings_artifact::handler_symbol(0, 0)));
+    assert!(!modules[0].has_symbol("wings_actor_0_missing"));
+    drop(modules);
+    assert_eq!(runtime.used().bytes, bootstrap);
+
+    // The transient read charge still has to fit the same load peak boundary.
+    let peak = control + rounded + mapped;
+    let probe = ResourceAccount::runtime_accounted(Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    })
+    .unwrap();
+    let probe_bootstrap = probe.used().bytes;
+    drop(probe);
+    let below = ResourceAccount::runtime_accounted(Resources {
+        bytes: probe_bootstrap + peak - 1,
+        ..Resources::default()
+    })
+    .unwrap();
+    let error = unsafe { ScalarModule::load_embedded_accounted(&manifest_bytes, &object, &below) }
+        .err()
+        .unwrap();
+    assert!(error.contains("resource_exhausted"), "{error}");
+    assert_eq!(below.used().bytes, probe_bootstrap);
+    let exact = ResourceAccount::runtime_accounted(Resources {
+        bytes: probe_bootstrap + peak,
+        ..Resources::default()
+    })
+    .unwrap();
+    let (modules, _) =
+        unsafe { ScalarModule::load_embedded_accounted(&manifest_bytes, &object, &exact) }.unwrap();
+    assert_eq!(exact.used().bytes, probe_bootstrap + control + mapped);
+    drop(modules);
+    assert_eq!(exact.used().bytes, probe_bootstrap);
+    drop((below, exact, runtime));
+
+    // Failed loads refund every reservation.
+    let runtime = ResourceAccount::runtime_accounted(Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    })
+    .unwrap();
+    let bootstrap = runtime.used().bytes;
+    assert!(
+        unsafe {
+            ScalarModule::load_embedded_accounted(&manifest_bytes, b"not an object", &runtime)
+        }
+        .is_err()
+    );
+    assert_eq!(runtime.used().bytes, bootstrap);
+    assert!(unsafe { ScalarModule::load_embedded_accounted(b"{}", &object, &runtime) }.is_err());
+    assert_eq!(runtime.used().bytes, bootstrap);
+}
+
+#[test]
+fn file_module_load_matches_embedded_accounting_and_releases_on_unload() {
+    let (manifest_bytes, object) = load_test_fixture();
+    let dir = std::env::temp_dir().join(format!(
+        "wings-module-load-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(wings_artifact::MANIFEST_FILE), &manifest_bytes).unwrap();
+    std::fs::write(dir.join(wings_artifact::library_name()), &object).unwrap();
+    let runtime = ResourceAccount::runtime_accounted(Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    })
+    .unwrap();
+    let bootstrap = runtime.used().bytes;
+    let module = unsafe { ScalarModule::load_accounted(&dir, &runtime) }.unwrap();
+    let mapped = module.inner._image.as_ref().unwrap().mapped_bytes();
+    assert_eq!(
+        runtime.used().bytes - bootstrap,
+        super::lease::MODULE_CONTROL_BYTES + mapped
+    );
+    assert!(module.has_symbol(&wings_artifact::handler_symbol(0, 0)));
+    drop(module);
+    assert_eq!(runtime.used().bytes, bootstrap);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

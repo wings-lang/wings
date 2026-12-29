@@ -138,6 +138,7 @@ impl ScalarModule {
         lease.reserve_library(object.len() as u64)?;
         let artifact = ArtifactManifest::decode(manifest)?;
         let library = Arc::new(LoadedCodeImage::load_bytes(object, Some(runtime))?);
+        lease.release_library();
         // SAFETY: Caller guarantees `object` is trusted native code matching `manifest`.
         unsafe { Self::resolve_artifact(artifact, library, Some(Arc::new(lease))) }
     }
@@ -210,6 +211,9 @@ impl ScalarModule {
             metadata.len(),
             lease.as_ref().map(|l| &l.runtime),
         )?);
+        if let Some(lease) = lease.as_mut() {
+            lease.release_library();
+        }
         Ok((directory, image, lease.map(Arc::new)))
     }
 
