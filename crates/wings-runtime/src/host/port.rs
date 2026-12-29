@@ -4,7 +4,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Duration;
 
 use crate::{
@@ -35,6 +35,53 @@ struct Process {
     _lease: Lease,
 }
 
+struct SharedReaper {
+    sender: mpsc::Sender<Process>,
+    #[cfg(test)]
+    exited: Arc<std::sync::atomic::AtomicBool>,
+}
+
+static REAPER: Mutex<Option<Weak<SharedReaper>>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) static PORT_REAPER_TEST_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn acquire_reaper() -> Result<Arc<SharedReaper>, HostcallError> {
+    let mut guard = REAPER.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(existing) = guard.as_ref().and_then(Weak::upgrade) {
+        return Ok(existing);
+    }
+    let (sender, receiver) = mpsc::channel::<Process>();
+    #[cfg(test)]
+    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(test)]
+    let exited_thread = Arc::clone(&exited);
+    std::thread::Builder::new()
+        .name("wings-port-reaper".into())
+        .spawn(move || {
+            #[cfg(test)]
+            struct ExitFlag(Arc<std::sync::atomic::AtomicBool>);
+            #[cfg(test)]
+            impl Drop for ExitFlag {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            #[cfg(test)]
+            let _flag = ExitFlag(exited_thread);
+            for mut process in receiver {
+                let _ = process.child.wait();
+            }
+        })
+        .map_err(failed)?;
+    let shared = Arc::new(SharedReaper {
+        sender,
+        #[cfg(test)]
+        exited,
+    });
+    *guard = Some(Arc::downgrade(&shared));
+    Ok(shared)
+}
+
 #[derive(Clone)]
 pub(crate) struct PortConfig {
     factory: fn(PortConfig) -> Binding,
@@ -42,7 +89,7 @@ pub(crate) struct PortConfig {
     program: PathBuf,
     args: Vec<String>,
     active: Arc<AtomicUsize>,
-    reaper: mpsc::Sender<Process>,
+    reaper: Arc<Mutex<Option<Arc<SharedReaper>>>>,
 }
 
 impl PortConfig {
@@ -85,15 +132,6 @@ impl PortConfig {
         if !program.is_file() {
             return Err(format!("missing port executable: {}", program.display()));
         }
-        let (reaper, receiver) = mpsc::channel::<Process>();
-        std::thread::Builder::new()
-            .name("wings-port-reaper".into())
-            .spawn(move || {
-                for mut process in receiver {
-                    let _ = process.child.wait();
-                }
-            })
-            .map_err(|err| err.to_string())?;
         Ok(Self {
             factory: |config| {
                 let session = Arc::new(Port::new(config));
@@ -106,11 +144,22 @@ impl PortConfig {
             program,
             args,
             active: Arc::new(AtomicUsize::new(0)),
-            reaper,
+            reaper: Arc::new(Mutex::new(None)),
         })
     }
 
+    fn ensure_reaper(&self) -> Result<Arc<SharedReaper>, HostcallError> {
+        let mut slot = self.reaper.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(existing) = slot.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let shared = acquire_reaper()?;
+        *slot = Some(Arc::clone(&shared));
+        Ok(shared)
+    }
+
     fn start(&self, context: &HostcallContext<'_>) -> Result<Session, HostcallError> {
+        let reaper = self.ensure_reaper()?;
         let charge = context
             .account
             .reserve(Resources {
@@ -146,7 +195,7 @@ impl PortConfig {
                 child,
                 _lease: lease,
             }),
-            reaper: self.reaper.clone(),
+            reaper,
         })
     }
 }
@@ -158,14 +207,14 @@ fn failed(error: io::Error) -> HostcallError {
 struct Session {
     socket: UnixStream,
     process: Option<Process>,
-    reaper: mpsc::Sender<Process>,
+    reaper: Arc<SharedReaper>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(mut process) = self.process.take() {
             let _ = process.child.kill();
-            if let Err(mut error) = self.reaper.send(process) {
+            if let Err(mut error) = self.reaper.sender.send(process) {
                 let _ = error.0.child.wait();
             }
         }

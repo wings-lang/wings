@@ -113,7 +113,7 @@ impl Shared {
                 let eff = effect.take().expect("effect");
                 Some(self.effect_spawn(pid, decoded.op, decoded.is_try, &eff))
             }
-            EffectOp::SendAfterSelf | EffectOp::SendAfter
+            EffectOp::SendAfterSelf | EffectOp::SendAfter | EffectOp::SendAfterActor
                 if !self.run_queues.closed.load(Ordering::Acquire) =>
             {
                 let eff = effect.take().expect("effect");
@@ -176,13 +176,13 @@ impl Shared {
         budget: u64,
         wake: &mut WakeSignal,
     ) -> Result<i64, crate::RuntimeError> {
-        if !effect.arguments.is_empty()
-            || effect.target <= 0
-            || state.monitors.count() >= self.config.max_monitors
-        {
+        if !effect.arguments.is_empty() || effect.target <= 0 {
             return Err(crate::RuntimeError::InvalidArguments(
-                "invalid monitor target or capacity",
+                "invalid monitor target or arguments",
             ));
+        }
+        if state.monitors.count() >= self.config.max_monitors {
+            return Err(crate::RuntimeError::MonitorCapacityExhausted);
         }
         let handler = module.handler_by_index(effect.handler)?;
         let schema = handler.schema();
@@ -229,6 +229,7 @@ impl Shared {
         });
         state.monitors.insert(&mut state.slots, entry, live_target);
         if reason.is_some() {
+            self.run_queues.notify_maintain_work();
             *wake = state.maintain(self.identity);
         }
         Ok(mon_handle)
@@ -242,11 +243,16 @@ impl Shared {
         base_op: EffectOp,
         effect: crate::execution::ProcessEffect,
         budget: u64,
-    ) -> Result<(i64, WakeSignal, bool), crate::RuntimeError> {
+    ) -> Result<(i64, WakeSignal, SendTimerAction), crate::RuntimeError> {
         let is_after = matches!(
             base_op,
             EffectOp::SendAfterSelf | EffectOp::SendAfter | EffectOp::SendAfterActor
         );
+        if is_after && !(0..=86_400_000).contains(&effect.timeout_ms) {
+            return Err(crate::RuntimeError::InvalidArguments(
+                "invalid send_after timeout",
+            ));
+        }
         let is_cross_actor = matches!(base_op, EffectOp::SendActor | EffectOp::SendAfterActor);
         let target = if matches!(base_op, EffectOp::SendSelf | EffectOp::SendAfterSelf) {
             pid
@@ -277,13 +283,11 @@ impl Shared {
             &effect.bytes,
         )?;
         if is_after {
-            if schema.reply.is_some()
-                || !(0..=86_400_000).contains(&effect.timeout_ms)
-                || !self.timers.try_reserve_slot(self.config.max_timers)
-            {
-                return Err(crate::RuntimeError::InvalidArguments(
-                    "invalid send_after parameters or timer capacity",
-                ));
+            if schema.reply.is_some() {
+                return Err(crate::RuntimeError::OneWayHandlerRequired);
+            }
+            if !self.timers.try_reserve_slot(self.config.max_timers) {
+                return Err(crate::RuntimeError::TimerCapacityExhausted);
             }
             let Some(deadline) = self
                 .clock
@@ -339,16 +343,14 @@ impl Shared {
             let timer_handle =
                 wings_abi::encode_timer_handle(self.identity, shard_idx, seq).unwrap_or(0);
             let inserted_at_head = self.run_queues.publish_earlier_timer(deadline);
-            let mut wake = WakeSignal::NONE;
-            let drain_timers_after = if effect.timeout_ms == 0 {
-                true
+            let post_action = if effect.timeout_ms == 0 {
+                SendTimerAction::DrainDue
+            } else if inserted_at_head && effect.timeout_ms < 50 {
+                SendTimerAction::WakeOne
             } else {
-                if inserted_at_head && effect.timeout_ms < 50 {
-                    wake = state.wake_all_parked();
-                }
-                false
+                SendTimerAction::None
             };
-            return Ok((timer_handle, wake, drain_timers_after));
+            return Ok((timer_handle, WakeSignal::NONE, post_action));
         }
         if schema.reply.is_some() {
             return Err(crate::RuntimeError::InvalidHandler);
@@ -367,7 +369,7 @@ impl Shared {
             .mailbox
             .push(message)?;
         let wake = state.enqueue(target);
-        Ok((0, wake, false))
+        Ok((0, wake, SendTimerAction::None))
     }
 
     pub(super) fn effect(
@@ -384,7 +386,7 @@ impl Shared {
         let effect = maybe_effect.expect("unconsumed slow-path effect");
         let is_try = effect.operation.is_try;
         let base_op = effect.operation.op;
-        let mut drain_timers_after = false;
+        let mut timer_action = SendTimerAction::None;
         let mut state = self.lock();
         if state.closed || state.actor(self.identity, pid).is_err() {
             return (wings_abi::STATUS_CANCELLED, 0);
@@ -447,10 +449,10 @@ impl Shared {
                 | EffectOp::SendAfterSelf
                 | EffectOp::SendAfter
                 | EffectOp::SendAfterActor => {
-                    let (value, send_wake, drain_after) =
+                    let (value, send_wake, post_action) =
                         self.effect_send_locked(&mut state, pid, &module, base_op, effect, budget)?;
                     wake = send_wake;
-                    drain_timers_after = drain_after;
+                    timer_action = post_action;
                     Ok(value)
                 }
                 EffectOp::SelfPid
@@ -473,8 +475,10 @@ impl Shared {
         self.publish_signal(&mut state);
         drop(state);
         wake.fire(&self.run_queues.changed);
-        if drain_timers_after {
-            self.drain_due_timers(self.clock.now());
+        match timer_action {
+            SendTimerAction::None => {}
+            SendTimerAction::DrainDue => self.drain_due_timers(self.clock.now()),
+            SendTimerAction::WakeOne => self.run_queues.changed.wake_one_other(0),
         }
         match result {
             Ok(value) => (wings_abi::STATUS_OK, value),
@@ -483,27 +487,27 @@ impl Shared {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SendTimerAction {
+    None,
+    DrainDue,
+    WakeOne,
+}
+
 fn map_effect_error(base_op: EffectOp, is_try: bool, err: crate::RuntimeError) -> (u32, i64) {
     if is_try {
         let code = match err {
             crate::RuntimeError::StalePid | crate::RuntimeError::InvalidCapability => {
                 wings_abi::SUBMIT_REJECT_TARGET_DEAD
             }
+            crate::RuntimeError::TimerCapacityExhausted
+            | crate::RuntimeError::MonitorCapacityExhausted => wings_abi::SUBMIT_REJECT_LOCAL_QUOTA,
             crate::RuntimeError::ResourceExhausted(_) => {
-                if matches!(
-                    base_op,
-                    EffectOp::SendAfterSelf
-                        | EffectOp::SendAfter
-                        | EffectOp::SendAfterActor
-                        | EffectOp::Monitor
-                ) {
+                if matches!(base_op, EffectOp::Monitor) {
                     wings_abi::SUBMIT_REJECT_LOCAL_QUOTA
                 } else {
                     wings_abi::SUBMIT_REJECT_TARGET_FULL
                 }
-            }
-            crate::RuntimeError::InvalidArguments(msg) if msg.contains("capacity") => {
-                wings_abi::SUBMIT_REJECT_LOCAL_QUOTA
             }
             _ => wings_abi::SUBMIT_REJECT_OTHER,
         };

@@ -34,7 +34,8 @@ pub(super) struct HamtNodeHeader {
     kind: NodeKind,
 }
 
-const HEADER_BYTES: usize = std::mem::size_of::<HamtNodeHeader>();
+pub(super) const HAMT_NODE_HEADER_BYTES: usize = std::mem::size_of::<HamtNodeHeader>();
+const HEADER_BYTES: usize = HAMT_NODE_HEADER_BYTES;
 const ENTRY_BYTES: usize = std::mem::size_of::<MapEntry>();
 
 const _: () = {
@@ -222,6 +223,31 @@ impl HamtNodeRef {
     }
 
     #[inline]
+    pub(super) fn raw_addr(&self) -> usize {
+        self.ptr.as_ptr() as usize
+    }
+
+    /// Returns the raw mutable base pointer and count of this node's direct
+    /// `MapEntry` payload for exclusive in-place compaction remapping.
+    #[inline]
+    pub(super) fn entries_raw_mut(&self) -> (*mut MapEntry, usize) {
+        let hdr = self.header();
+        let len = match hdr.kind {
+            NodeKind::Flat | NodeKind::Collision => usize::from(hdr.payload_len),
+            NodeKind::Branch => hdr.entry_bitmap.count_ones() as usize,
+        };
+        // SAFETY: Direct `MapEntry` items always start at `HEADER_BYTES` with count `len`.
+        let base = unsafe {
+            self.ptr
+                .as_ptr()
+                .cast::<u8>()
+                .add(HEADER_BYTES)
+                .cast::<MapEntry>()
+        };
+        (base, len)
+    }
+
+    #[inline]
     pub(super) fn is_unique(&self) -> bool {
         self.header().refs.load(Ordering::Acquire) == 1
     }
@@ -336,24 +362,18 @@ impl HamtNodeRef {
         }
     }
 
-    /// Consumes `self`, decrementing refcount and returning the node's charge
-    /// only when this handle was the last strong owner. Used by
-    /// `release_map_nodes` to iteratively refund and drop subtrees with zero
-    /// heap allocation.
-    pub(super) fn try_release_one(self, push_child: &mut impl FnMut(HamtNodeRef)) -> u64 {
-        let ptr = self.ptr;
-        std::mem::forget(self);
-        // SAFETY: `self` held a strong reference, so `ptr` is live for the decrement.
-        if unsafe { ptr.as_ref() }.refs.fetch_sub(1, Ordering::Release) != 1 {
-            return 0;
-        }
-        std::sync::atomic::fence(Ordering::Acquire);
-        // SAFETY: Refcount reached zero with Acquire fence; `ptr` is uniquely owned and `MapEntry: Copy`.
+    /// Deallocates a uniquely owned node (refcount already 0 with Acquire fence),
+    /// handing off any Branch children to `push_child`, and returns its charged bytes.
+    unsafe fn dealloc_unique_node(
+        ptr: NonNull<HamtNodeHeader>,
+        push_child: &mut impl FnMut(HamtNodeRef),
+    ) -> u64 {
+        // SAFETY: Caller verified refcount reached zero with Acquire fence; `ptr` is uniquely owned.
         unsafe {
             let hdr = ptr.as_ref();
             let charged = u64::from(hdr.charged_bytes);
             let len = usize::from(hdr.payload_len);
-            match hdr.kind {
+            let layout = match hdr.kind {
                 NodeKind::Branch => {
                     let entry_count = hdr.entry_bitmap.count_ones() as usize;
                     let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
@@ -366,17 +386,30 @@ impl HamtNodeRef {
                     for i in 0..child_count {
                         push_child(base.add(i).read());
                     }
-                    std::ptr::drop_in_place(ptr.as_ptr());
-                    dealloc(ptr.as_ptr().cast::<u8>(), layout);
+                    layout
                 }
-                NodeKind::Flat | NodeKind::Collision => {
-                    let (layout, _) = node_layout_entries(len);
-                    std::ptr::drop_in_place(ptr.as_ptr());
-                    dealloc(ptr.as_ptr().cast::<u8>(), layout);
-                }
-            }
+                NodeKind::Flat | NodeKind::Collision => node_layout_entries(len).0,
+            };
+            std::ptr::drop_in_place(ptr.as_ptr());
+            dealloc(ptr.as_ptr().cast::<u8>(), layout);
             charged
         }
+    }
+
+    /// Consumes `self`, decrementing refcount and returning the node's charge
+    /// only when this handle was the last strong owner. Used by
+    /// `release_map_nodes` to iteratively refund and drop subtrees with zero
+    /// heap allocation.
+    pub(super) fn try_release_one(self, push_child: &mut impl FnMut(HamtNodeRef)) -> u64 {
+        let ptr = self.ptr;
+        std::mem::forget(self);
+        // SAFETY: `self` held a strong reference, so `ptr` is live for the decrement.
+        if unsafe { ptr.as_ref() }.refs.fetch_sub(1, Ordering::Release) != 1 {
+            return 0;
+        }
+        std::sync::atomic::fence(Ordering::Acquire);
+        // SAFETY: Refcount reached zero with Acquire fence; `ptr` is uniquely owned.
+        unsafe { Self::dealloc_unique_node(ptr, push_child) }
     }
 
     /// Iterative drop for regular `Drop` (e.g. rollback on quota failure).
@@ -384,40 +417,17 @@ impl HamtNodeRef {
         let mut inline_stack: [Option<HamtNodeRef>; 64] = [const { None }; 64];
         let mut inline_len = 0usize;
         let mut overflow_stack: Vec<HamtNodeRef> = Vec::new();
-        let ptr = self.ptr;
-        // SAFETY: Caller verified refcount reached zero with Acquire fence; `ptr` is uniquely owned.
-        unsafe {
-            let hdr = ptr.as_ref();
-            let len = usize::from(hdr.payload_len);
-            match hdr.kind {
-                NodeKind::Branch => {
-                    let entry_count = hdr.entry_bitmap.count_ones() as usize;
-                    let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
-                    let (layout, _, child_offset) = node_layout_branch(entry_count, child_count);
-                    let base = ptr
-                        .as_ptr()
-                        .cast::<u8>()
-                        .add(child_offset)
-                        .cast::<HamtNodeRef>();
-                    for i in 0..child_count {
-                        let child = base.add(i).read();
-                        if inline_len < inline_stack.len() {
-                            inline_stack[inline_len] = Some(child);
-                            inline_len += 1;
-                        } else {
-                            overflow_stack.push(child);
-                        }
-                    }
-                    std::ptr::drop_in_place(ptr.as_ptr());
-                    dealloc(ptr.as_ptr().cast::<u8>(), layout);
+        // SAFETY: Caller verified refcount reached zero with Acquire fence; `self.ptr` is uniquely owned.
+        let _ = unsafe {
+            Self::dealloc_unique_node(self.ptr, &mut |child| {
+                if inline_len < inline_stack.len() {
+                    inline_stack[inline_len] = Some(child);
+                    inline_len += 1;
+                } else {
+                    overflow_stack.push(child);
                 }
-                NodeKind::Flat | NodeKind::Collision => {
-                    let (layout, _) = node_layout_entries(len);
-                    std::ptr::drop_in_place(ptr.as_ptr());
-                    dealloc(ptr.as_ptr().cast::<u8>(), layout);
-                }
-            }
-        }
+            })
+        };
         loop {
             let next = if let Some(n) = overflow_stack.pop() {
                 Some(n)
@@ -582,18 +592,4 @@ impl HamtNodeRef {
         );
         Ok(Self { ptr })
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum InplaceReplace {
-    Full,
-    Partial {
-        reused_ancestors: u32,
-        copied_nodes: u32,
-    },
-    PartialFallback {
-        shared_depth: u32,
-    },
-    MissingKey,
-    Shared(u32),
 }

@@ -493,7 +493,10 @@ fn idle_warm_table_retains_chunks_for_recent_actors_and_bounds_older_ones() {
     };
     let root = ResourceAccount::runtime(limits);
     let tenant = root.tenant_accounted(limits).unwrap();
-    let scheduler = Scheduler::new(
+    // Use `Scheduler::prepare` (no live background worker threads) so this
+    // manual `cool_mailbox(0, ...)` loop cannot race worker 0's 50ms idle
+    // `reclaim_idle_memory()` sweep on slow CI runners.
+    let scheduler = Scheduler::prepare(
         &tenant,
         SchedulerConfig {
             workers: 1,

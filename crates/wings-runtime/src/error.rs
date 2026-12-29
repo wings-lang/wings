@@ -26,6 +26,8 @@ pub enum RuntimeError {
     OneWayHandlerRequired,
     RequestDeadlineOverflow,
     SupervisorCapacityExhausted,
+    TimerCapacityExhausted,
+    MonitorCapacityExhausted,
     StaleSupervisorChild,
     TimerFailure,
     StackSizeOverflow,
@@ -38,7 +40,13 @@ pub enum RuntimeError {
 
 impl RuntimeError {
     pub const fn is_backpressure(self) -> bool {
-        matches!(self, Self::RequestTableFull | Self::ResourceExhausted(_))
+        matches!(
+            self,
+            Self::RequestTableFull
+                | Self::ResourceExhausted(_)
+                | Self::TimerCapacityExhausted
+                | Self::MonitorCapacityExhausted
+        )
     }
 
     pub fn is_resource_exhausted_at(self, level: ResourceLevel) -> bool {
@@ -76,6 +84,8 @@ impl RuntimeError {
             Self::OneWayHandlerRequired => "one_way_handler_required",
             Self::RequestDeadlineOverflow => "request_deadline_overflow",
             Self::SupervisorCapacityExhausted => "supervisor_capacity_exhausted",
+            Self::TimerCapacityExhausted => "timer_capacity_exhausted",
+            Self::MonitorCapacityExhausted => "monitor_capacity_exhausted",
             Self::StaleSupervisorChild => "stale_supervisor_child",
             Self::TimerFailure => "timer_failure",
             Self::StackSizeOverflow => "stack_size_overflow",
@@ -135,6 +145,8 @@ impl RuntimeError {
             Self::OneWayHandlerRequired => "send requires a one-way handler",
             Self::RequestDeadlineOverflow => "request deadline overflow",
             Self::SupervisorCapacityExhausted => "supervisor child capacity exhausted",
+            Self::TimerCapacityExhausted => "scheduler timer capacity exhausted",
+            Self::MonitorCapacityExhausted => "scheduler monitor capacity exhausted",
             Self::StaleSupervisorChild => "stale or foreign scheduler child ID",
             Self::TimerFailure => "scheduler timer failure",
             Self::StackSizeOverflow => "stack size overflow",
@@ -333,6 +345,14 @@ mod tests {
             (
                 RuntimeError::SupervisorCapacityExhausted,
                 "supervisor child capacity exhausted",
+            ),
+            (
+                RuntimeError::TimerCapacityExhausted,
+                "scheduler timer capacity exhausted",
+            ),
+            (
+                RuntimeError::MonitorCapacityExhausted,
+                "scheduler monitor capacity exhausted",
             ),
             (
                 RuntimeError::StaleSupervisorChild,

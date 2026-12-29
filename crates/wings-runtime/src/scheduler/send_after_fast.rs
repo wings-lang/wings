@@ -1,4 +1,3 @@
-use super::ready::WakeSignal;
 use super::*;
 
 impl Shared {
@@ -48,7 +47,16 @@ impl Shared {
         let Some(sender_module) = sender_module else {
             return reject(wings_abi::SUBMIT_REJECT_OTHER);
         };
-        let Ok(handler) = sender_module.handler_by_index(effect.handler) else {
+        let (target_module, handler_idx) = if base_op == wings_abi::EffectOp::SendAfterActor {
+            let (actor_idx, h_idx) = wings_abi::decode_actor_handler(effect.handler);
+            let Some(reg_mod) = self.registered_module(actor_idx) else {
+                return reject(wings_abi::SUBMIT_REJECT_OTHER);
+            };
+            (reg_mod, h_idx)
+        } else {
+            (sender_module, effect.handler)
+        };
+        let Ok(handler) = target_module.handler_by_index(handler_idx) else {
             return reject(wings_abi::SUBMIT_REJECT_OTHER);
         };
         let schema = handler.schema();
@@ -63,7 +71,7 @@ impl Shared {
             true,
             &effect.lists,
             &effect.bytes,
-            sender_module.manifest().schema_set(),
+            target_module.manifest().schema_set(),
         )
         .is_err()
         {
@@ -162,7 +170,7 @@ impl Shared {
         if effect.timeout_ms == 0 {
             self.drain_due_timers(self.clock.now());
         } else if inserted_at_head && effect.timeout_ms < 50 {
-            WakeSignal::ALL.fire(&self.run_queues.changed);
+            self.run_queues.changed.wake_one_other(0);
         }
         (wings_abi::STATUS_OK, timer_handle)
     }

@@ -1,7 +1,7 @@
 use super::MAX_LIBRARY_BYTES;
 use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
-const MODULE_CONTROL_BYTES: u64 = 2 << 20;
+pub(super) const MODULE_CONTROL_BYTES: u64 = 2 << 20;
 
 pub(crate) struct ModuleLease {
     pub(super) runtime: ResourceAccount,
@@ -33,5 +33,9 @@ impl ModuleLease {
             ..Resources::default()
         })?);
         Ok(())
+    }
+
+    pub(super) fn release_library(&mut self) {
+        self._library_charge = None;
     }
 }

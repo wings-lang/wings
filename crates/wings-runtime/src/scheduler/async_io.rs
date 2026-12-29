@@ -168,18 +168,8 @@ impl Shared {
             ));
         }
         let event_handler = if capability == crate::TCP_LISTEN_CAPABILITY
-            && payload.first() == Some(&crate::host::tcp_listen::OP_SUBSCRIBE)
+            && let Some(name) = crate::host::tcp_listen::parse_subscribe_handler(payload)?
         {
-            let raw_name = payload.get(9..).filter(|s| !s.is_empty()).ok_or_else(|| {
-                crate::HostcallError::ExecutionFailed(
-                    "missing inbound TCP subscribe handler name".into(),
-                )
-            })?;
-            let name = std::str::from_utf8(raw_name).map_err(|_| {
-                crate::HostcallError::ExecutionFailed(
-                    "invalid UTF-8 in inbound TCP subscribe handler name".into(),
-                )
-            })?;
             let target = module.handler(name).map_err(|_| {
                 crate::HostcallError::ExecutionFailed(format!(
                     "unknown inbound TCP subscribe handler '{name}'"

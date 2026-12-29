@@ -1,5 +1,5 @@
 use super::map::{HamtNodeRef, MapEntry, RemoveOutcome, insert_into_node, remove_from_node};
-use super::map_node::InplaceReplace;
+use super::map_traverse::InplaceReplace;
 use super::storage::{SlotExtraHandle, try_box};
 use super::{HeapRef, MAP_LAYOUT, RecordHeap, Slot, WORK_CHUNK, map::MAX_MAP_ENTRIES};
 use crate::{Reservation, ResourceAccount};

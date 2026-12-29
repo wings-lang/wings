@@ -1,5 +1,10 @@
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+
+use wings_abi::{
+    COMPLETION_STATUS_CANCELLED as ST_CANCELLED, COMPLETION_STATUS_DEAD as ST_DEAD,
+    COMPLETION_STATUS_FAILED as ST_FAILED, COMPLETION_STATUS_OK as ST_OK,
+    COMPLETION_STATUS_TIMEOUT as ST_TIMEOUT,
+};
 
 use super::super::ready::{WAKE_GLOBAL_BIT, WakeSignal};
 use super::super::*;
@@ -65,14 +70,17 @@ pub(in crate::scheduler) fn build_completion_envelope(
         completion.handler.schema().completion_reply()
     {
         let (reply, status) = match &outcome {
-            RequestOutcome::ReplyRecord(reply) => (Some(reply), 0),
-            RequestOutcome::TimedOut => (None, 1),
-            RequestOutcome::Cancelled => (None, 2),
-            _ => (None, 3),
+            RequestOutcome::ReplyRecord(reply) => (Some(reply), ST_OK),
+            RequestOutcome::TimedOut => (None, ST_TIMEOUT),
+            RequestOutcome::Cancelled => (None, ST_CANCELLED),
+            RequestOutcome::Dead => (None, ST_DEAD),
+            _ => (None, ST_FAILED),
         };
         let schemas = completion.handler.module.manifest().schema_set();
         let response = crate::RecordReply::completion(reply, schema, schemas, capability, status)
-            .or_else(|_| crate::RecordReply::completion(None, schema, schemas, capability, 3))
+            .or_else(|_| {
+                crate::RecordReply::completion(None, schema, schemas, capability, ST_FAILED)
+            })
             .expect("validated named record completion");
         arguments = response.arguments;
         count = response.count;
@@ -80,34 +88,34 @@ pub(in crate::scheduler) fn build_completion_envelope(
         bytes = response.bytes;
     } else {
         let (status, value) = match outcome {
-            RequestOutcome::Reply(value) => (0, value),
+            RequestOutcome::Reply(value) => (ST_OK, value),
             RequestOutcome::ReplyList(value) => {
                 let length = value.as_slice().len();
                 if lists.values.try_extend(value.as_slice()).is_err() {
                     lists = ListPayload::default();
-                    (3, ListPayload::encode(0, 0))
+                    (ST_FAILED, ListPayload::encode(0, 0))
                 } else {
-                    (0, ListPayload::encode(0, length))
+                    (ST_OK, ListPayload::encode(0, length))
                 }
             }
             RequestOutcome::ReplyTypedList(value) => {
                 lists.typed = Some(Box::new(value.into_payload(2)));
-                (0, ListPayload::encode(0, 0))
+                (ST_OK, ListPayload::encode(0, 0))
             }
             RequestOutcome::ReplyBytes(value) => {
                 let length = value.as_slice().len();
                 bytes = BytePayload::completion(Some(value));
-                (0, ListPayload::encode(0, length))
+                (ST_OK, ListPayload::encode(0, length))
             }
             RequestOutcome::ReplyString(value) => {
                 let length = value.as_str().len();
                 bytes = BytePayload::string_completion(Some(value));
-                (0, ListPayload::encode(0, length))
+                (ST_OK, ListPayload::encode(0, length))
             }
-            RequestOutcome::ReplyRecord(_) => (3, 0),
-            RequestOutcome::TimedOut => (1, 0),
-            RequestOutcome::Cancelled => (2, 0),
-            RequestOutcome::Failed => (3, 0),
+            RequestOutcome::ReplyRecord(_) | RequestOutcome::Failed => (ST_FAILED, 0),
+            RequestOutcome::TimedOut => (ST_TIMEOUT, 0),
+            RequestOutcome::Cancelled => (ST_CANCELLED, 0),
+            RequestOutcome::Dead => (ST_DEAD, 0),
         };
         arguments[..3].copy_from_slice(&[capability, status, value]);
     }
@@ -160,6 +168,7 @@ impl RequestHub {
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cancels = Vec::new();
         let Some(slot) = inner
             .slots
             .get_mut(local_idx)
@@ -170,18 +179,18 @@ impl RequestHub {
         let mut item = None;
         if let Some(pending) = &mut slot.pending {
             if pending.outcome.is_none() {
-                pending.outcome = Some(if self.now() >= pending.deadline {
-                    pending.cancel_io();
-                    RequestOutcome::TimedOut
+                if self.now() >= pending.deadline {
+                    pending.outcome = Some(RequestOutcome::TimedOut);
+                    cancels.extend(pending.io_cancel_token());
                 } else {
                     if matches!(
                         outcome,
                         RequestOutcome::Cancelled | RequestOutcome::TimedOut
                     ) {
-                        pending.cancel_io();
+                        cancels.extend(pending.io_cancel_token());
                     }
-                    outcome
-                });
+                    pending.outcome = Some(outcome);
+                }
             }
             pending.publisher = false;
             if !pending.delivering
@@ -202,6 +211,8 @@ impl RequestHub {
         }
         inner.retire_local(self, local_idx);
         let deadline_changed = self.sync_shard_counts(shard, &inner);
+        drop(inner);
+        super::cancel_after_unlock(cancels);
         (item, deadline_changed)
     }
 
@@ -286,6 +297,7 @@ impl RequestHub {
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cancels = Vec::new();
         let slot = inner
             .slots
             .get_mut(local_idx)
@@ -300,7 +312,7 @@ impl RequestHub {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
                 return Ok((None, false));
             }
-            pending.cancel(self.now());
+            cancels.extend(pending.cancel_outcome(self.now()));
             let item = if !pending.owner_retired {
                 pending.completion.take().map(|completion| {
                     pending.delivering = true;
@@ -319,6 +331,8 @@ impl RequestHub {
             };
             inner.refresh_slot_bits_indexed(self, local_idx);
             let deadline_changed = self.sync_shard_counts(shard, &inner);
+            drop(inner);
+            super::cancel_after_unlock(cancels);
             return Ok((item, deadline_changed));
         }
         if slot.last_retired == Some((owner, req_gen)) {
@@ -338,6 +352,7 @@ impl RequestHub {
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cancels = Vec::new();
         let slot = inner
             .slots
             .get_mut(local_idx)
@@ -351,9 +366,11 @@ impl RequestHub {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
                 return Ok(());
             }
-            pending.cancel(self.now());
+            cancels.extend(pending.cancel_outcome(self.now()));
             inner.refresh_slot_bits_indexed(self, local_idx);
             self.sync_shard_counts(shard, &inner);
+            drop(inner);
+            super::cancel_after_unlock(cancels);
             return Ok(());
         }
         if slot.last_retired == Some((owner, req_gen)) {
@@ -553,30 +570,10 @@ impl Shared {
 
     #[inline]
     pub(in crate::scheduler) fn flag_deferred_request(&self) {
+        self.run_queues.notify_maintain_work();
         self.run_queues
             .ready_mask
             .fetch_or(WAKE_GLOBAL_BIT, Ordering::SeqCst);
         WakeSignal::ALL.fire(&self.run_queues.changed);
-    }
-
-    #[inline]
-    pub(in crate::scheduler) fn earliest_deadline(&self) -> Option<Instant> {
-        match (self.timers.next_deadline(), self.requests.next_deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::scheduler) fn publish_next_deadline(&self) {
-        loop {
-            let epoch = self.run_queues.timer_epoch();
-            let deadline = self.earliest_deadline();
-            if self.run_queues.publish_next_timer_checked(epoch, deadline) {
-                break;
-            }
-        }
     }
 }

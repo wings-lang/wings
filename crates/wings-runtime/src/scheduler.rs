@@ -363,11 +363,12 @@ impl Scheduler {
             bytes: bytes as u64,
             ..Resources::default()
         })?;
+        let local_slots = config
+            .capacity
+            .min(MAX_SUSPENDED_PER_WORKER)
+            .next_power_of_two();
         let thread_bytes = config.workers
-            * (THREAD_STACK
-                + 65536
-                + config.capacity.min(MAX_SUSPENDED_PER_WORKER)
-                    * std::mem::size_of::<Option<run::Running>>());
+            * (THREAD_STACK + 65536 + local_slots * std::mem::size_of::<Option<run::Running>>());
         let network_pools = usize::from(config.drivers.network.is_some())
             + usize::from(config.drivers.inbound.is_some());
         let thread_bytes = thread_bytes + network_pools * (config.io_workers - 1) * THREAD_STACK;

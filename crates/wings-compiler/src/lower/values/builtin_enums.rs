@@ -327,7 +327,10 @@ impl Lowerer<'_> {
         value: Register,
         inner_ty: ValueType,
     ) -> Result<Register, String> {
-        let zero = self.push(ValueType::Int, Operation::Constant(0))?;
+        let zero = self.push(
+            ValueType::Int,
+            Operation::Constant(wings_abi::COMPLETION_STATUS_OK),
+        )?;
         let is_ok = self.push(
             ValueType::Bool,
             Operation::Compare(Comparison::Equal, status, zero),
@@ -337,7 +340,10 @@ impl Lowerer<'_> {
             &[],
             |this| this.lower_reply_construct("Ok", Some(value), None, inner_ty),
             |this| {
-                let one = this.push(ValueType::Int, Operation::Constant(1))?;
+                let one = this.push(
+                    ValueType::Int,
+                    Operation::Constant(wings_abi::COMPLETION_STATUS_TIMEOUT),
+                )?;
                 let is_timeout = this.push(
                     ValueType::Bool,
                     Operation::Compare(Comparison::Equal, status, one),
@@ -347,7 +353,10 @@ impl Lowerer<'_> {
                     &[],
                     |b| b.lower_reply_construct("Timeout", None, None, inner_ty),
                     |b| {
-                        let two = b.push(ValueType::Int, Operation::Constant(2))?;
+                        let two = b.push(
+                            ValueType::Int,
+                            Operation::Constant(wings_abi::COMPLETION_STATUS_CANCELLED),
+                        )?;
                         let is_cancelled = b.push(
                             ValueType::Bool,
                             Operation::Compare(Comparison::Equal, status, two),
@@ -357,7 +366,10 @@ impl Lowerer<'_> {
                             &[],
                             |c| c.lower_reply_construct("Cancelled", None, None, inner_ty),
                             |c| {
-                                let four = c.push(ValueType::Int, Operation::Constant(4))?;
+                                let four = c.push(
+                                    ValueType::Int,
+                                    Operation::Constant(wings_abi::COMPLETION_STATUS_DEAD),
+                                )?;
                                 let is_dead = c.push(
                                     ValueType::Bool,
                                     Operation::Compare(Comparison::Equal, status, four),

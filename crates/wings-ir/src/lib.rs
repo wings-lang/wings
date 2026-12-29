@@ -5,9 +5,8 @@ use wings_abi::{HandlerKind, MAX_SHADOW_ROOTS, ValueType};
 
 mod root_plan;
 
+pub use wings_abi::{MAX_HANDLERS, MAX_PARAMETERS};
 pub const MAX_OPERATIONS: usize = 4096;
-pub const MAX_HANDLERS: usize = 128;
-pub const MAX_PARAMETERS: usize = 64;
 pub(crate) const MAX_FUNCTIONS: usize = 64;
 pub(crate) const MAX_TOTAL_OPERATIONS: usize = 65536;
 pub(crate) const MAX_LITERAL_BYTES: usize = 1 << 20;
@@ -502,7 +501,9 @@ enum Region {
     Loop(usize, Vec<ValueType>, bool),
 }
 
+mod ops;
 mod validate;
+pub use ops::retain_called_procedures;
 pub use validate::operands;
 
 pub struct RootPlan {

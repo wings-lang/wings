@@ -132,6 +132,8 @@ pub(in crate::scheduler) struct WorkerWakeHub {
     wake_state: CachePadded<AtomicU32>,
     threads: [OnceLock<Thread>; 16],
     local: OnceLock<std::sync::Weak<ReplyTable>>,
+    #[cfg(test)]
+    unparks: std::sync::atomic::AtomicU64,
 }
 
 impl WorkerWakeHub {
@@ -140,7 +142,14 @@ impl WorkerWakeHub {
             wake_state: CachePadded(AtomicU32::new(0)),
             threads: std::array::from_fn(|_| OnceLock::new()),
             local: OnceLock::new(),
+            #[cfg(test)]
+            unparks: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    #[cfg(test)]
+    pub(in crate::scheduler) fn unpark_count(&self) -> u64 {
+        self.unparks.load(Ordering::Relaxed)
     }
 
     pub(in crate::scheduler) fn register(&self, worker: usize) {
@@ -154,6 +163,8 @@ impl WorkerWakeHub {
     }
 
     fn wake(&self, worker: usize) {
+        #[cfg(test)]
+        self.unparks.fetch_add(1, Ordering::Relaxed);
         if let Some(thread) = self.threads.get(worker).and_then(OnceLock::get) {
             thread.unpark();
         } else if let Some(replies) = self.local.get().and_then(std::sync::Weak::upgrade) {
@@ -320,6 +331,14 @@ impl WakeSignal {
 impl State {
     pub(in crate::scheduler) fn global_signal_needed(&self) -> bool {
         self.closed || self.requests.has_ready_completions() || self.monitors.has_pending()
+    }
+
+    pub(in crate::scheduler) fn maintain_retry_waiting(&self) -> bool {
+        self.run_queues.maintain_retry_waiting(self.clock.now())
+    }
+
+    pub(in crate::scheduler) fn global_signal_active(&self) -> bool {
+        self.closed || (self.global_signal_needed() && !self.maintain_retry_waiting())
     }
 
     pub(in crate::scheduler) fn wake_all_parked(&self) -> WakeSignal {

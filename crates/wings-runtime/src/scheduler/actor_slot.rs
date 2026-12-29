@@ -45,6 +45,37 @@ pub(super) fn clear_timers(timers: &mut Vec<TimerEntry>) {
     timers.clear();
 }
 
+impl Shared {
+    /// Performs the shared post-retire cleanup sequence for a retired actor:
+    /// mailbox retirement, timer/monitor teardown, deferred-reply failure, and
+    /// actor drop, returning any deferred supervisor cleanup.
+    pub(super) fn cleanup_retired_actor(
+        &self,
+        pid: SchedulerPid,
+        mut retired: RetiredActor,
+    ) -> sup_tree::SupervisorCleanup {
+        let had_timers = retired
+            .actor
+            .mailbox
+            .inner
+            .has_scheduled_timer
+            .load(Ordering::Acquire);
+        retired.actor.mailbox.retire_clear();
+        if had_timers {
+            self.timers.drain_for_target(pid, &mut retired.timers);
+            if !retired.timers.is_empty() {
+                self.publish_next_deadline();
+            }
+        }
+        clear_timers(&mut retired.timers);
+        clear_monitors(&mut retired.monitors);
+        self.fail_deferred_for_owner(pid, &retired.actor.mailbox);
+        let sup_cleanup = retired.sup_cleanup;
+        drop(retired.actor);
+        sup_cleanup
+    }
+}
+
 pub(super) struct Slot {
     pub(super) generation: u32,
     pub(super) creating: bool,

@@ -134,12 +134,59 @@ unsafe extern "C" fn scalar_completion(
     wings_abi::STATUS_OK
 }
 
+mod backpressure;
 mod cancel_exit;
 mod deadlines;
 mod delivery;
 mod envelopes;
 mod lifecycle;
 mod mailbox_accounting;
+mod p1_7_structures;
 mod queues;
+mod runtime_isolation;
 mod timers;
 mod workers;
+
+#[test]
+fn worker_local_queue_reservation_covers_vecdeque_growth_capacity() {
+    for capacity in [1usize, 10, 64, 65, 100, 1000, 16384] {
+        let slots = capacity.min(MAX_SUSPENDED_PER_WORKER).next_power_of_two();
+        let mut local = std::collections::VecDeque::<u64>::new();
+        local.try_reserve_exact(capacity.min(64)).unwrap();
+        assert_eq!(local.capacity(), capacity.min(64));
+        for _ in 0..capacity {
+            local.push_back(0);
+        }
+        assert!(
+            local.capacity() <= slots,
+            "capacity {capacity}: vecdeque capacity {} exceeds reserved {slots}",
+            local.capacity()
+        );
+        let grown = local.capacity();
+        local.clear();
+        assert_eq!(local.capacity(), grown);
+
+        let limits = Resources {
+            bytes: 64 << 20,
+            ..Resources::default()
+        };
+        let root = ResourceAccount::runtime(limits);
+        let tenant = root.tenant_accounted(limits).unwrap();
+        let scheduler = Scheduler::new(
+            &tenant,
+            SchedulerConfig {
+                workers: 1,
+                capacity,
+                requests: 1,
+                ..SchedulerConfig::default()
+            },
+        )
+        .unwrap();
+        let expected =
+            (THREAD_STACK + 65536 + slots * std::mem::size_of::<Option<run::Running>>()) as u64;
+        assert_eq!(scheduler._threads_charge.amount().bytes, expected);
+        drop(scheduler);
+        drop(tenant);
+        assert_eq!(root.used(), Resources::default());
+    }
+}

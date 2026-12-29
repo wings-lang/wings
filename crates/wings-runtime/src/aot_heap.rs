@@ -21,6 +21,7 @@ pub(crate) struct SharedAotLayouts {
     named: Arc<[NamedLayout]>,
     list_schemas: Arc<[wings_abi::ValueType]>,
     map_schemas: Arc<[wings_abi::MapSchema]>,
+    type_schemas: Arc<wings_abi::TypeSchemas>,
     init_template: std::sync::OnceLock<Option<crate::heap::InitHeapTemplate>>,
 }
 
@@ -98,11 +99,17 @@ impl SharedAotLayouts {
                 count: record.fields.len(),
             });
         }
+        let type_schemas = Arc::new(wings_abi::TypeSchemas {
+            records: schemas.records.to_vec(),
+            lists: schemas.lists.to_vec(),
+            maps: schemas.maps.to_vec(),
+        });
         Ok(Arc::new(Self {
             schemas: heap_schemas.into_boxed_slice(),
             named: Arc::from(named),
             list_schemas: Arc::from(schemas.lists),
             map_schemas: Arc::from(schemas.maps),
+            type_schemas,
             init_template: std::sync::OnceLock::new(),
         }))
     }
@@ -141,17 +148,23 @@ impl ByteUndo {
     };
 }
 
+struct ByteUndoBuf {
+    entries: Box<[ByteUndo; MAX_BYTE_UNDOS]>,
+    _charge: crate::Reservation,
+}
+
 /// Cold side storage for `AotHeap` fields rarely used by idle actors:
 /// multi-parameter incoming roots, in-place byte undo journal, map iteration
 /// cache, and fault message.
 struct AotHeapCold {
     incoming: Option<Box<[u64; 64]>>,
-    byte_undos: Option<Box<[ByteUndo; MAX_BYTE_UNDOS]>>,
+    byte_undos: Option<ByteUndoBuf>,
     byte_undo_len: u8,
     fault_message: Option<Box<str>>,
     map_iter: Option<Box<map_ops::MapWindow>>,
     lookup: Option<(u64, u64, u64)>,
     query: Option<json_query::QueryCache>,
+    _charge: crate::Reservation,
 }
 
 pub(crate) struct AotHeap {
@@ -341,6 +354,11 @@ impl AotHeap {
     }
 
     #[inline]
+    pub(crate) fn shared_type_schemas(&self) -> Arc<wings_abi::TypeSchemas> {
+        Arc::clone(&self.heap.shared_layouts().type_schemas)
+    }
+
+    #[inline]
     pub(super) fn committed_ref(&self) -> Option<HeapRef> {
         (self.committed != 0).then(|| self.heap.decode_reference(self.committed))
     }
@@ -371,13 +389,19 @@ impl AotHeap {
 
     #[inline]
     pub(super) fn set_fault_message(&mut self, message: Box<str>) {
-        self.ensure_cold().fault_message = Some(message);
+        if let Ok(cold) = self.try_ensure_cold() {
+            cold.fault_message = Some(message);
+        }
     }
 
-    #[inline]
-    fn ensure_cold(&mut self) -> &mut AotHeapCold {
-        self.cold.get_or_insert_with(|| {
-            Box::new(AotHeapCold {
+    fn try_ensure_cold(&mut self) -> Result<&mut AotHeapCold, u32> {
+        if self.cold.is_none() {
+            let charge = self
+                .heap
+                .account
+                .reserve_bytes(std::mem::size_of::<AotHeapCold>() as u64)
+                .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+            let boxed = crate::heap::try_box(AotHeapCold {
                 incoming: None,
                 byte_undos: None,
                 byte_undo_len: 0,
@@ -385,8 +409,12 @@ impl AotHeap {
                 map_iter: None,
                 lookup: None,
                 query: None,
+                _charge: charge,
             })
-        })
+            .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+            self.cold = Some(boxed);
+        }
+        Ok(self.cold.as_deref_mut().expect("cold initialized"))
     }
 
     #[inline]
@@ -470,15 +498,24 @@ impl AotHeap {
             .as_deref()
             .is_none_or(|cold| cold.incoming.is_none())
         {
-            let charge = self
+            let _ = self.try_ensure_cold()?;
+            let charge = match self
                 .heap
                 .account
                 .reserve_bytes(std::mem::size_of::<[u64; 64]>() as u64)
-                .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+            {
+                Ok(charge) => charge,
+                Err(_) => {
+                    self.prune_cold_if_empty();
+                    return Err(STATUS_HEAP_EXHAUSTED);
+                }
+            };
             let layout = Layout::new::<[u64; 64]>();
             // SAFETY: `Layout::new::<[u64; 64]>()` has non-zero size (512 B).
             let pointer = unsafe { alloc(layout) }.cast::<[u64; 64]>();
             if pointer.is_null() {
+                drop(charge);
+                self.prune_cold_if_empty();
                 return Err(STATUS_HEAP_EXHAUSTED);
             }
             let _ = charge.into_raw_bytes();
@@ -487,7 +524,7 @@ impl AotHeap {
                 pointer.write([0; 64]);
                 Box::from_raw(pointer)
             };
-            self.ensure_cold().incoming = Some(boxed);
+            self.cold.as_deref_mut().expect("cold initialized").incoming = Some(boxed);
         }
         Ok(self
             .cold

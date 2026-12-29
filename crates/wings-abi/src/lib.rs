@@ -11,6 +11,9 @@ pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
 pub const MAX_RECORD_FIELDS: usize = 16;
 pub const MAX_RECORD_SCHEMAS: usize = 64;
+pub const MAX_HANDLERS: usize = 128;
+pub const MAX_PARAMETERS: usize = 64;
+pub const MAX_CAPABILITY_NAME_BYTES: usize = 128;
 pub const HEAP_SLOT_BYTES: u32 = 32;
 pub const HEAP_SLOT_SHIFT: u32 = 5;
 pub const HEAP_SLOT_INLINE_OFFSET: i32 = 0;
@@ -143,6 +146,14 @@ pub const MAX_NAME_BYTES: usize = 256;
 
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= MAX_NAME_BYTES && !name.chars().any(char::is_control)
+}
+
+pub fn valid_capability_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_CAPABILITY_NAME_BYTES
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 pub const fn is_supported_context_type(ty: ValueType) -> bool {

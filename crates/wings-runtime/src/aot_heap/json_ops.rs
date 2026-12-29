@@ -250,11 +250,17 @@ fn lookup<'a>(
     let (account, mut cache) = {
         let heap = ctx.heap_mut();
         let account = heap.account().clone();
-        let cache = heap.ensure_cold().query.take().unwrap_or_default();
+        let cache = heap
+            .cold
+            .as_deref_mut()
+            .and_then(|c| c.query.take())
+            .unwrap_or_default();
         (account, cache)
     };
     let result = ctx.with_json_work(|work| cache.lookup(id, document, key, &account, work))?;
-    ctx.heap_mut().ensure_cold().query = Some(cache);
+    if let Ok(cold) = ctx.heap_mut().try_ensure_cold() {
+        cold.query = Some(cache);
+    }
     Ok(result)
 }
 
@@ -356,9 +362,11 @@ pub(super) fn json_call(
                     .map_or((0, 1), |cache| cache.cursor);
                 let result =
                     ctx.with_json_work(|work| array_from(&document, index, &mut cursor, work))?;
-                let cache = ctx.heap_mut().ensure_cold().query.get_or_insert_default();
-                cache.array = id;
-                cache.cursor = cursor;
+                if let Ok(cold) = ctx.heap_mut().try_ensure_cold() {
+                    let cache = cold.query.get_or_insert_default();
+                    cache.array = id;
+                    cache.cursor = cursor;
+                }
                 result
             } else {
                 ctx.with_json_work(|work| array_item(&document, index, work))?

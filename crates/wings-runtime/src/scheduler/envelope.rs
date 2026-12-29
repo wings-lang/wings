@@ -430,23 +430,21 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    pub(super) fn cancel_io(&self) {
-        if let Some(token) = self
-            .completion
-            .as_ref()
-            .and_then(|entry| entry.io_cancel.as_ref())
-        {
-            token.cancel();
-        }
+    pub(super) fn io_cancel_token(&self) -> Option<super::requests::RequestCancel> {
+        self.completion.as_ref()?.io_cancel.clone()
     }
 
-    pub(super) fn cancel(&mut self, now: Instant) {
-        self.cancel_io();
+    pub(super) fn cancel_outcome(
+        &mut self,
+        now: Instant,
+    ) -> Option<super::requests::RequestCancel> {
+        let token = self.io_cancel_token();
         self.outcome = Some(if now >= self.deadline {
             crate::RequestOutcome::TimedOut
         } else {
             crate::RequestOutcome::Cancelled
         });
+        token
     }
 }
 

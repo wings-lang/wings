@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use wings_project::{Project, ProjectView};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SelectionPlan {
     pub(crate) selected: BTreeMap<PathBuf, String>,
@@ -26,6 +28,17 @@ fn normalize_rel(base_dir: &Path, spec: &str) -> Option<PathBuf> {
         target.set_extension("wings");
     }
     Some(wings_sema::project::normalize_path(&target))
+}
+
+fn resolve_import(project: Option<&Project>, from: &Path, spec: &str) -> Result<PathBuf, String> {
+    if let Some(project) = project {
+        return project
+            .resolve(from, spec)
+            .map(|p| wings_sema::project::normalize_path(&p));
+    }
+    let base_dir = from.parent().unwrap_or(Path::new("."));
+    normalize_rel(base_dir, spec)
+        .ok_or_else(|| format!("cannot resolve import '{spec}' without project manifest"))
 }
 
 fn detect_changed_files(
@@ -97,15 +110,23 @@ fn detect_changed_files(
 pub(crate) fn select_affected(
     root: &Path,
     inputs: &[(PathBuf, String)],
+    frozen: bool,
     has_host_override: bool,
 ) -> SelectionPlan {
     let env_override = std::env::var("WINGS_AFFECTED_FILES").ok();
-    select_affected_with_override(root, inputs, has_host_override, env_override.as_deref())
+    select_affected_with_override(
+        root,
+        inputs,
+        frozen,
+        has_host_override,
+        env_override.as_deref(),
+    )
 }
 
 fn select_affected_with_override(
     root: &Path,
     inputs: &[(PathBuf, String)],
+    frozen: bool,
     has_host_override: bool,
     affected_override: Option<&str>,
 ) -> SelectionPlan {
@@ -139,32 +160,83 @@ fn select_affected_with_override(
         );
     }
 
-    // Build reverse import graph: dependency -> Vec<importer>
+    let project = Project::input(root, frozen).ok().map(|(_, p)| p);
+
+    // Build reverse import graph across local inputs and any transitively
+    // imported local dependency modules (`@pkg`, `@pkg/export`, relative).
     let known: BTreeSet<PathBuf> = all_paths.iter().cloned().collect();
-    let mut reverse: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    let mut parse_incomplete = false;
+    let mut sources: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut worklist: VecDeque<PathBuf> = VecDeque::new();
     for (path, text) in inputs {
         let norm_path = wings_sema::project::normalize_path(path);
-        let base_dir = norm_path.parent().unwrap_or(Path::new("."));
+        if sources.insert(norm_path.clone(), text.clone()).is_none() {
+            worklist.push_back(norm_path);
+        }
+    }
+
+    let mut reverse: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    let mut visited: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut incomplete_reason: Option<String> = None;
+    while let Some(norm_path) = worklist.pop_front() {
+        if !visited.insert(norm_path.clone()) {
+            continue;
+        }
+        let Some(text) = sources.get(&norm_path) else {
+            incomplete_reason = Some(format!(
+                "unreadable dependency module '{}'",
+                norm_path.display()
+            ));
+            break;
+        };
         let (parsed, _) = wings_syntax::parse_module(text);
         if !parsed.diagnostics.is_empty() {
-            parse_incomplete = true;
+            incomplete_reason = Some(format!("parse error in '{}'", norm_path.display()));
+            break;
         }
         for import in &parsed.program.imports {
-            if let Some(dep) = normalize_rel(base_dir, &import.path) {
-                if known.contains(&dep) {
-                    reverse.entry(dep).or_default().push(norm_path.clone());
-                } else {
-                    parse_incomplete = true;
+            let dep = match resolve_import(project.as_ref(), &norm_path, &import.path) {
+                Ok(dep) => dep,
+                Err(err) => {
+                    incomplete_reason = Some(format!("unresolved import '{}': {err}", import.path));
+                    break;
+                }
+            };
+            reverse
+                .entry(dep.clone())
+                .or_default()
+                .push(norm_path.clone());
+            if !sources.contains_key(&dep) {
+                let dep_source = match project.as_ref() {
+                    Some(proj) => proj.read_source(&dep),
+                    None => wings_project::read_source_bounded(&dep),
+                };
+                match dep_source {
+                    Ok(content) => {
+                        sources.insert(dep.clone(), content);
+                        worklist.push_back(dep);
+                    }
+                    Err(err) => {
+                        incomplete_reason = Some(format!(
+                            "cannot read imported module '{}': {err}",
+                            import.path
+                        ));
+                        break;
+                    }
                 }
             }
         }
+        if incomplete_reason.is_some() {
+            break;
+        }
     }
-    if parse_incomplete {
-        return select_all("conservative full run (incomplete local dependency graph)".into());
+    if let Some(reason) = incomplete_reason {
+        return select_all(format!(
+            "conservative full run (incomplete local dependency graph: {reason})"
+        ));
     }
 
     let mut selected: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
     let mut queue: VecDeque<PathBuf> = VecDeque::new();
     for ch in changed {
         if known.contains(&ch) {
@@ -172,12 +244,10 @@ fn select_affected_with_override(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| ch.display().to_string());
-            if selected
-                .insert(ch.clone(), format!("modified directly ({label})"))
-                .is_none()
-            {
-                queue.push_back(ch);
-            }
+            selected.insert(ch.clone(), format!("modified directly ({label})"));
+        }
+        if (known.contains(&ch) || reverse.contains_key(&ch)) && seen.insert(ch.clone()) {
+            queue.push_back(ch);
         }
     }
     while let Some(node) = queue.pop_front() {
@@ -187,11 +257,13 @@ fn select_affected_with_override(
             .unwrap_or_else(|| node.display().to_string());
         if let Some(importers) = reverse.get(&node) {
             for imp in importers {
-                if !selected.contains_key(imp) {
+                if known.contains(imp) && !selected.contains_key(imp) {
                     selected.insert(
                         imp.clone(),
                         format!("transitively depends on modified '{node_label}'"),
                     );
+                }
+                if seen.insert(imp.clone()) {
                     queue.push_back(imp.clone());
                 }
             }
@@ -235,7 +307,7 @@ mod tests {
             ),
         ];
         let leaf_arg = leaf.display().to_string();
-        let plan = select_affected_with_override(root, &inputs, false, Some(&leaf_arg));
+        let plan = select_affected_with_override(root, &inputs, false, false, Some(&leaf_arg));
 
         assert!(plan.fallback_reason.is_none());
         assert!(
@@ -264,14 +336,137 @@ mod tests {
         std::fs::write(&a, "test \"a\" { true }\n").unwrap();
         let inputs = vec![(a.clone(), std::fs::read_to_string(&a).unwrap())];
 
-        let override_plan = select_affected_with_override(root, &inputs, true, None);
+        let override_plan = select_affected_with_override(root, &inputs, false, true, None);
         assert!(override_plan.fallback_reason.is_some());
         assert_eq!(override_plan.selected.len(), 1);
 
         let missing = root.join("deleted.wings");
         let missing_arg = missing.display().to_string();
-        let del_plan = select_affected_with_override(root, &inputs, false, Some(&missing_arg));
+        let del_plan =
+            select_affected_with_override(root, &inputs, false, false, Some(&missing_arg));
         assert!(del_plan.fallback_reason.is_some());
         assert_eq!(del_plan.selected.len(), 1);
+    }
+
+    #[test]
+    fn resolves_package_and_export_imports_and_falls_back_on_unknown_import() {
+        let temp = tempfile::tempdir().unwrap();
+        let dep_dir = temp.path().join("dep_lib");
+        let dep_src = dep_dir.join("src");
+        let app_dir = temp.path().join("app");
+        let app_src = app_dir.join("src");
+        std::fs::create_dir_all(&dep_src).unwrap();
+        std::fs::create_dir_all(&app_src).unwrap();
+
+        std::fs::write(
+            dep_dir.join("wings.json"),
+            format!(
+                "{{\"name\":\"dep_lib\",\"kind\":\"lib\",\"wings\":\"{}\",\"entry\":\"src/lib.wings\",\"exports\":{{\"extra\":\"src/extra.wings\"}}}}",
+                env!("CARGO_PKG_VERSION")
+            ),
+        )
+        .unwrap();
+        let dep_leaf = dep_src.join("leaf.wings");
+        let dep_lib = dep_src.join("lib.wings");
+        let dep_extra = dep_src.join("extra.wings");
+        std::fs::write(&dep_leaf, "pub fn base() -> int => 1\n").unwrap();
+        std::fs::write(&dep_lib, "pub import \"./leaf\" { base }\n").unwrap();
+        std::fs::write(&dep_extra, "pub fn ext() -> int => 2\n").unwrap();
+
+        std::fs::write(
+            app_dir.join("wings.json"),
+            format!(
+                "{{\"name\":\"app\",\"kind\":\"lib\",\"wings\":\"{}\",\"entry\":\"src/main.wings\",\"dependencies\":{{\"dep\":{{\"path\":\"../dep_lib\"}}}}}}",
+                env!("CARGO_PKG_VERSION")
+            ),
+        )
+        .unwrap();
+        let app_main = app_src.join("main.wings");
+        let app_ext = app_src.join("use_ext.wings");
+        let app_other = app_src.join("other.wings");
+        std::fs::write(
+            &app_main,
+            "import \"@dep\" { base }\ntest \"a\" { base() == 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &app_ext,
+            "import \"@dep/extra\" { ext }\ntest \"b\" { ext() == 2 }\n",
+        )
+        .unwrap();
+        std::fs::write(&app_other, "test \"c\" { true }\n").unwrap();
+
+        let inputs = Project::local_inputs(&app_dir, false).unwrap();
+
+        // 1. Transitive change in dep's leaf selects @dep importer only.
+        let dep_leaf_arg = dep_leaf.display().to_string();
+        let plan_leaf =
+            select_affected_with_override(&app_dir, &inputs, false, false, Some(&dep_leaf_arg));
+        assert!(
+            plan_leaf.fallback_reason.is_none(),
+            "{:?}",
+            plan_leaf.fallback_reason
+        );
+        assert!(
+            plan_leaf
+                .selected
+                .contains_key(&wings_sema::project::normalize_path(&app_main))
+        );
+        assert!(
+            !plan_leaf
+                .selected
+                .contains_key(&wings_sema::project::normalize_path(&app_ext))
+        );
+        assert!(
+            !plan_leaf
+                .selected
+                .contains_key(&wings_sema::project::normalize_path(&app_other))
+        );
+
+        // 2. Change in @dep/extra export selects only use_ext.wings.
+        let dep_extra_arg = dep_extra.display().to_string();
+        let plan_ext =
+            select_affected_with_override(&app_dir, &inputs, false, false, Some(&dep_extra_arg));
+        assert!(
+            plan_ext.fallback_reason.is_none(),
+            "{:?}",
+            plan_ext.fallback_reason
+        );
+        assert!(
+            plan_ext
+                .selected
+                .contains_key(&wings_sema::project::normalize_path(&app_ext))
+        );
+        assert!(
+            !plan_ext
+                .selected
+                .contains_key(&wings_sema::project::normalize_path(&app_main))
+        );
+        assert!(
+            !plan_ext
+                .selected
+                .contains_key(&wings_sema::project::normalize_path(&app_other))
+        );
+
+        // 3. Unknown import falls back conservatively with explicit reason.
+        std::fs::write(
+            &app_other,
+            "import \"@unknown/mod\" { x }\ntest \"c\" { true }\n",
+        )
+        .unwrap();
+        let broken_inputs = Project::local_inputs(&app_dir, false).unwrap();
+        let plan_unknown = select_affected_with_override(
+            &app_dir,
+            &broken_inputs,
+            false,
+            false,
+            Some(&dep_extra_arg),
+        );
+        let reason = plan_unknown.fallback_reason.as_deref().unwrap_or("");
+        assert!(
+            reason.contains("unresolved import '@unknown/mod'"),
+            "got: {reason}"
+        );
+        assert_eq!(plan_unknown.selected.len(), broken_inputs.len());
     }
 }

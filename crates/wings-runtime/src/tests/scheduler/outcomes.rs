@@ -46,7 +46,7 @@ fn scheduler_language_request_deadlines_and_cancellation_keep_terminal_outcome()
             .execution
             .is_some_and(|execution| execution.max_steps == u64::MAX)
     });
-    for (timeout, mode, expected) in [(0, 0, 100), (60000, 1, 200), (60000, 0, 300)] {
+    for (timeout, mode, expected) in [(0, 0, 100), (60000, 1, 200), (60000, 0, 400)] {
         let begun = handle
             .request(
                 owner,
@@ -61,7 +61,7 @@ fn scheduler_language_request_deadlines_and_cancellation_keep_terminal_outcome()
             matches!(outcome, RequestOutcome::Reply(value) if value > 0 || (mode == 1 && value == 0)),
             "unexpected begin outcome: {outcome:?}"
         );
-        if expected == 300 {
+        if expected == 400 {
             handle.stop(target).unwrap();
         }
         wait_until(|| handle.snapshot(owner).unwrap().committed_state == Some(expected));

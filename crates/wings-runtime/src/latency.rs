@@ -172,11 +172,56 @@ pub struct SchedulerLatency {
     pub execution_slice: Histogram,
     /// An actor going from idle to runnable until a worker claims it.
     pub schedule_delay: Histogram,
+    /// Garbage-collection pauses executed by actors owned by this scheduler.
+    pub gc_pause: Histogram,
 }
 
-/// Duration of garbage collections, across every scheduler in the process
-/// (like the allocator counters, which are process-wide too).
+/// Process-wide fallback GC pause histogram for standalone `ScalarProcess`
+/// collections executed outside a `Scheduler`.
 pub static GC_PAUSE: std::sync::LazyLock<Histogram> = std::sync::LazyLock::new(Histogram::default);
+
+thread_local! {
+    static GC_PAUSE_SINK: std::cell::Cell<*const Histogram> =
+        const { std::cell::Cell::new(std::ptr::null()) };
+}
+
+pub(crate) struct GcPauseScope {
+    previous: *const Histogram,
+}
+
+impl GcPauseScope {
+    /// Routes `record_gc_pause` calls on the current thread to `sink` until
+    /// this guard drops.
+    ///
+    /// # Safety
+    /// `sink` must remain valid and immobile until this guard is dropped.
+    #[inline]
+    pub(crate) unsafe fn enter(sink: &Histogram) -> Self {
+        let previous = GC_PAUSE_SINK.replace(std::ptr::from_ref(sink));
+        Self { previous }
+    }
+}
+
+impl Drop for GcPauseScope {
+    #[inline]
+    fn drop(&mut self) {
+        GC_PAUSE_SINK.set(self.previous);
+    }
+}
+
+/// Records one GC pause into the active scheduler's latency histogram when
+/// executing inside a `GcPauseScope`, or into the process-wide `GC_PAUSE`
+/// fallback for standalone `ScalarProcess` executions.
+#[inline]
+pub(crate) fn record_gc_pause(duration: Duration) {
+    let sink = GC_PAUSE_SINK.get();
+    if !sink.is_null() {
+        // SAFETY: `GcPauseScope::enter` guarantees `sink` outlives this scope.
+        unsafe { (&*sink).record(duration) };
+    } else {
+        GC_PAUSE.record(duration);
+    }
+}
 
 #[cfg(test)]
 mod tests {

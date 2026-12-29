@@ -271,6 +271,7 @@ fn copy_request_protocol_checks_callback_before_publication_and_preserves_failed
                         timeout_ms: 60000,
                         lists: ListPayload::default(),
                         bytes: BytePayload::default(),
+                        record: None,
                     };
                     let result = handle.shared.effect(owner, effect, 128, &pool);
                     if callback != reply {

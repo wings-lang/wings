@@ -4,10 +4,15 @@ impl WriteQueue {
     fn append(&mut self, account: &ResourceAccount, data: &[u8]) -> Result<(), HostcallError> {
         let needed = self.pending_len() + data.len();
         if needed > self.buf.capacity() {
-            let extra = reserve(account, needed - self.buf.capacity())?;
+            let before_cap = self.buf.capacity();
+            let mut extra = reserve(account, needed - before_cap)?;
             self.buf
                 .try_reserve_exact(data.len())
                 .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
+            let overrun = self.buf.capacity().saturating_sub(needed);
+            if overrun > 0 {
+                extra.merge(reserve(account, overrun)?);
+            }
             match &mut self._charge {
                 Some(charge) => charge.merge(extra),
                 None => self._charge = Some(extra),
@@ -34,6 +39,25 @@ fn wrapped_writes_preserve_order_and_refund_capacity() {
     assert_eq!(account.used(), charged);
     queue.append(&account, b"op").unwrap();
     assert_eq!(queue.buf, b"ghijklmnop");
+    drop(queue);
+    assert_eq!(account.used(), before);
+}
+
+#[test]
+fn append_charge_tracks_actual_capacity_across_growth_and_release() {
+    let account = ResourceAccount::runtime(Resources {
+        bytes: 1 << 20,
+        ..Resources::default()
+    });
+    let before = account.used();
+    let mut queue = WriteQueue::default();
+    queue.append(&account, b"abcdefgh").unwrap();
+    assert_eq!(account.used().bytes, queue.buf.capacity() as u64);
+    queue.buf.drain(..6);
+    queue.append(&account, &[b'x'; 20]).unwrap();
+    assert_eq!(account.used().bytes, queue.buf.capacity() as u64);
+    queue.append(&account, b"y").unwrap();
+    assert_eq!(account.used().bytes, queue.buf.capacity() as u64);
     drop(queue);
     assert_eq!(account.used(), before);
 }

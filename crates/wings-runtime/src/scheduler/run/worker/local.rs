@@ -36,6 +36,9 @@ impl SchedulerSupervisor {
                 .spawn_scoped(scope, move || {
                     let scheduler = &supervisor.scheduler;
                     let shared = scheduler.handle.shared.clone();
+                    // SAFETY: `shared` outlives `_gc_scope` in this thread closure.
+                    let _gc_scope =
+                        unsafe { crate::latency::GcPauseScope::enter(&shared.latency.gc_pause) };
                     let _cpu = shared
                         .lock_observations
                         .first()
@@ -118,6 +121,9 @@ impl LocalWorker {
             .stack_size(THREAD_STACK)
             .spawn_scoped(scope, move || {
                 let _exit = WorkerExit(shared.clone());
+                // SAFETY: `shared` outlives `_gc_scope` in this peer thread closure.
+                let _gc_scope =
+                    unsafe { crate::latency::GcPauseScope::enter(&shared.latency.gc_pause) };
                 let _cpu = shared
                     .lock_observations
                     .get(index)

@@ -148,6 +148,9 @@ impl State {
         let sup_cleanup = self
             .sup_tree
             .on_actor_retire(pid, exit_reason, self.closed, now);
+        if self.run_queues.maintain_retry_armed() || self.monitors.has_pending() {
+            self.run_queues.notify_maintain_work();
+        }
         Some(RetiredActor {
             actor,
             _meta: meta,
@@ -172,10 +175,20 @@ impl State {
     pub(super) fn maintain(&mut self, identity: u64) -> WakeSignal {
         let now = self.clock.now();
         if !self.requests.has_maintain_work(now) && !self.monitors.has_pending() {
+            self.run_queues.clear_maintain_retry();
             return WakeSignal::NONE;
         }
-        let wake = self.deliver_pending_monitors(identity);
-        wake.combine(self.maintain_requests(identity, now))
+        let epoch = self.run_queues.maintain_epoch();
+        let outcome = self
+            .deliver_pending_monitors(identity)
+            .combine(self.maintain_requests(identity, now));
+        if !self.global_signal_needed() {
+            self.run_queues.clear_maintain_retry();
+        } else if outcome.blocked && !self.closed {
+            self.run_queues
+                .schedule_maintain_retry_if_unchanged(epoch, now, outcome.progressed);
+        }
+        outcome.wake
     }
 
     pub(super) fn target(

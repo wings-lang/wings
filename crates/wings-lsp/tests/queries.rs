@@ -399,7 +399,7 @@ fn completion_includes_keywords_types_builtins_methods_and_visible_symbols() {
     assert!(!items.iter().any(|item| item["label"] == "reply"));
     let builtin = items.iter().find(|i| i["label"] == "hostcall").unwrap();
     assert_eq!(builtin["kind"], 3);
-    assert_eq!(builtin["detail"], "(str, bytes, int) -> bytes");
+    assert_eq!(builtin["detail"], "(str, bytes, duration) -> bytes");
 }
 
 #[test]

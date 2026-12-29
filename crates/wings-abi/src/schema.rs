@@ -416,6 +416,80 @@ pub fn validate_reply_handler_signature(
     Ok(())
 }
 
+/// Layer-neutral view of a handler's signature metadata shared between
+/// `wings-ir` and `wings-artifact` validation.
+#[derive(Clone, Copy, Debug)]
+pub struct HandlerMetadataView<'a> {
+    pub kind: crate::HandlerKind,
+    pub reply: Option<ValueType>,
+    pub completion: Option<ValueType>,
+    pub has_source_parameters: bool,
+    pub parameters: &'a [(String, ValueType)],
+    pub context: &'a [ValueType],
+    pub has_supervisor: bool,
+}
+
+/// Validates handler-kind invariants (`Message`, `Request`, `Down`, `Reply`,
+/// `Supervisor`) shared by `wings-ir` and `wings-artifact`, while leaving
+/// layer-specific checks (visibility, IR instructions, target compatibility)
+/// to each caller.
+pub fn validate_handler_metadata(
+    handler: HandlerMetadataView<'_>,
+    schemas: SchemaSet<'_>,
+) -> Result<(), String> {
+    match handler.kind {
+        crate::HandlerKind::Message => {
+            if handler.reply.is_some()
+                || handler.completion.is_some()
+                || !handler.context.is_empty()
+            {
+                return Err("invalid Message handler metadata".into());
+            }
+        }
+        crate::HandlerKind::Request => {
+            if handler.reply.is_none()
+                || handler.completion.is_some()
+                || !handler.context.is_empty()
+            {
+                return Err("invalid Request handler metadata".into());
+            }
+        }
+        crate::HandlerKind::Down => {
+            if handler.reply.is_some()
+                || handler.completion.is_some()
+                || !handler.context.is_empty()
+                || handler.has_source_parameters
+                || handler.parameters.len() != 2
+                || handler.parameters[0].1 != ValueType::Pid
+                || handler.parameters[1].1 != ValueType::Int
+            {
+                return Err("invalid Down handler signature".into());
+            }
+        }
+        crate::HandlerKind::Reply => {
+            validate_reply_handler_signature(
+                handler.completion,
+                handler.reply,
+                handler.has_source_parameters,
+                handler.parameters,
+                handler.context,
+                schemas,
+            )?;
+        }
+        crate::HandlerKind::Supervisor => {
+            if !handler.has_supervisor
+                || handler.reply.is_some()
+                || handler.completion.is_some()
+                || !handler.context.is_empty()
+                || handler.has_source_parameters
+            {
+                return Err("invalid Supervisor handler metadata".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -660,6 +734,89 @@ mod tests {
                 schemas.as_ref(),
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn shared_capability_and_handler_metadata_rules_match_boundaries() {
+        use crate::{HandlerKind, MAX_CAPABILITY_NAME_BYTES, valid_capability_name};
+
+        assert!(valid_capability_name("io.tcp"));
+        assert!(valid_capability_name("port.my-worker_1"));
+        assert!(valid_capability_name(
+            &"a".repeat(MAX_CAPABILITY_NAME_BYTES)
+        ));
+        assert!(!valid_capability_name(""));
+        assert!(!valid_capability_name(
+            &"a".repeat(MAX_CAPABILITY_NAME_BYTES + 1)
+        ));
+        assert!(!valid_capability_name("io/tcp"));
+        assert!(!valid_capability_name("io tcp"));
+
+        let schemas = TypeSchemas::default();
+        let down_params = vec![
+            ("pid".into(), ValueType::Pid),
+            ("reason".into(), ValueType::Int),
+        ];
+        assert!(
+            validate_handler_metadata(
+                HandlerMetadataView {
+                    kind: HandlerKind::Down,
+                    reply: None,
+                    completion: None,
+                    has_source_parameters: false,
+                    parameters: &down_params,
+                    context: &[],
+                    has_supervisor: false,
+                },
+                schemas.as_ref(),
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_handler_metadata(
+                HandlerMetadataView {
+                    kind: HandlerKind::Down,
+                    reply: None,
+                    completion: None,
+                    has_source_parameters: true,
+                    parameters: &down_params,
+                    context: &[],
+                    has_supervisor: false,
+                },
+                schemas.as_ref(),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_handler_metadata(
+                HandlerMetadataView {
+                    kind: HandlerKind::Supervisor,
+                    reply: None,
+                    completion: None,
+                    has_source_parameters: false,
+                    parameters: &[],
+                    context: &[],
+                    has_supervisor: false,
+                },
+                schemas.as_ref(),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_handler_metadata(
+                HandlerMetadataView {
+                    kind: HandlerKind::Supervisor,
+                    reply: None,
+                    completion: None,
+                    has_source_parameters: false,
+                    parameters: &[],
+                    context: &[],
+                    has_supervisor: true,
+                },
+                schemas.as_ref(),
+            )
+            .is_ok()
         );
     }
 }

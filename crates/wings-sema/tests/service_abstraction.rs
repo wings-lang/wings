@@ -449,3 +449,145 @@ actor UserService(store: pid<UserStore>) {
         load.effects
     );
 }
+
+#[test]
+fn service_impl_checks_visibility_mode_signature_and_missing_messages() {
+    let conforming = r#"
+service UserStore {
+  pub on put(k: str, v: str) -> bool
+  pub on get(k: str) -> str?
+  pub on notify(msg: str)
+}
+actor MemoryStore impl UserStore {
+  state data: map<str, str> = #{}
+  pub on put(k: str, v: str) -> bool { data[k] = v; true }
+  pub on get(k: str) -> str? { data.get(k) }
+  pub on notify(msg: str) {}
+}
+"#;
+    let analysis = analyze(conforming);
+    assert!(
+        analysis.diagnostics.iter().all(|d| !d.is_error()),
+        "{:?}",
+        analysis.diagnostics
+    );
+
+    let broken = r#"
+service UserStore {
+  pub on put(k: str, v: str) -> bool
+  pub on get(k: str) -> str?
+  pub on notify(msg: str)
+}
+actor BrokenStore impl UserStore {
+  on put(k: str, v: str) -> bool { true }
+  pub on get(k: int) -> str? { null }
+  pub on notify(msg: str) -> bool { true }
+}
+"#;
+    assert_error_contains(
+        broken,
+        "T023",
+        "handler 'put' in actor 'BrokenStore' must be 'pub on'",
+    );
+    assert_error_contains(
+        broken,
+        "T023",
+        "handler 'get' in actor 'BrokenStore' has mismatched parameters",
+    );
+    assert_error_contains(
+        broken,
+        "T023",
+        "handler 'notify' in actor 'BrokenStore' has mismatched mode",
+    );
+
+    let missing = r#"
+service UserStore {
+  pub on put(k: str, v: str) -> bool
+  pub on get(k: str) -> str?
+}
+actor IncompleteStore impl UserStore {
+  pub on put(k: str, v: str) -> bool { true }
+}
+"#;
+    assert_error_contains(missing, "T023", "does not implement message 'get'");
+}
+
+#[test]
+fn service_contract_rejects_nested_non_transferable_types_consistently() {
+    // Direct handle in service parameter.
+    assert_error_contains(
+        "service Bad { pub on leak(r: req) }",
+        "T011",
+        "not transferable in service message parameters",
+    );
+
+    // Non-transferable field nested inside a struct (param and reply).
+    let nested_struct = r#"
+struct Wrap {
+  handle: req,
+}
+service Bad {
+  pub on send_wrap(w: Wrap)
+  pub on get_wrap -> Wrap
+}
+actor Impl impl Bad {
+  pub on send_wrap(w: Wrap) {}
+  pub on get_wrap -> Wrap { fail("x") }
+}
+"#;
+    assert_error_contains(
+        nested_struct,
+        "T011",
+        "Wrap is not transferable in service message parameters",
+    );
+    assert_error_contains(
+        nested_struct,
+        "T011",
+        "Wrap is not transferable as a service message reply",
+    );
+    assert_error_contains(
+        nested_struct,
+        "T023",
+        "uses non-transferable parameter type 'Wrap'",
+    );
+    assert_error_contains(
+        nested_struct,
+        "T023",
+        "uses non-transferable reply type 'Wrap'",
+    );
+
+    // Non-transferable field nested inside an enum variant and inside containers.
+    let nested_enum_and_container = r#"
+enum Payload {
+  Empty,
+  Hold(timer),
+}
+struct Boxed {
+  items: [Payload],
+}
+service Bad {
+  pub on take_enum(p: Payload)
+  pub on take_list(xs: [Payload])
+  pub on take_opt(b: Boxed?)
+  pub on take_map(m: map<str, Payload>)
+}
+actor Impl impl Bad {
+  pub on take_enum(p: Payload) {}
+  pub on take_list(xs: [Payload]) {}
+  pub on take_opt(b: Boxed?) {}
+  pub on take_map(m: map<str, Payload>) {}
+}
+"#;
+    for ty in ["Payload", "[Payload]", "Boxed?", "map<str, Payload>"] {
+        assert_error_contains(
+            nested_enum_and_container,
+            "T011",
+            &format!("{ty} is not transferable in service message parameters"),
+        );
+        assert_error_contains(
+            nested_enum_and_container,
+            "T023",
+            &format!("uses non-transferable parameter type '{ty}'"),
+        );
+    }
+}

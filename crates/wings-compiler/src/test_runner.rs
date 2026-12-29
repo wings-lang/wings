@@ -121,6 +121,7 @@ pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, 
         let plan = test_affected::select_affected(
             path,
             &inputs,
+            frozen,
             mock_host.is_some() || reject_host.is_some(),
         );
         if let Some(reason) = &plan.fallback_reason {

@@ -752,3 +752,109 @@ fn heap_call_rejects_unknown_opcodes_illegal_flags_and_dispatches_stdlib_without
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn hibernate_compacts_high_slot_string_ref_map_and_restores_across_gc() {
+    use wings_abi::ValueType;
+
+    let (runtime, mut heap) = fixture(512);
+    let account = heap.account().clone();
+
+    let leaf = heap.named_layout(0).unwrap();
+    for i in 0..400i64 {
+        heap.heap.allocate(leaf, &[RecordValue::Int(i)]).unwrap();
+    }
+    assert_eq!(heap.stats().capacity, 512);
+
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut ctx = context(&mut heap, &flag);
+    ctx.slice_remaining = 4096;
+    let mut empty_map = 0u64;
+    let map_flags =
+        u64::from(crate::heap::map::MAP_FLAG_KEY_STR | crate::heap::map::MAP_FLAG_VAL_REF);
+    rebind_heap(&mut ctx, &mut heap);
+    assert_eq!(
+        // SAFETY: `ctx` is freshly bound to `heap` with writable `empty_map`.
+        unsafe { heap_call(&mut ctx, HEAP_MAP_EMPTY, map_flags, &mut empty_map) },
+        STATUS_OK
+    );
+
+    let key_ref = {
+        let mut raw = heap.heap.prepare_bytes(5).unwrap();
+        raw.as_mut_vec().extend_from_slice(b"alpha");
+        let mut buf = Some(raw);
+        let mut cur = 0;
+        loop {
+            if let Some(r) = heap
+                .heap
+                .allocate_string_chunk(&mut buf, 5, &mut cur)
+                .unwrap()
+            {
+                break r;
+            }
+        }
+    };
+    let val_ref = heap.heap.allocate(leaf, &[RecordValue::Int(9876)]).unwrap();
+    rebind_heap(&mut ctx, &mut heap);
+    // SAFETY: `ctx` is freshly bound to `heap` with valid encoded map/key/value arguments.
+    let (status, populated_map) = unsafe {
+        bytes(
+            &mut ctx,
+            HEAP_MAP_SET,
+            [
+                empty_map as i64,
+                key_ref.encoded() as i64,
+                val_ref.encoded() as i64,
+            ],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    heap.commit_typed(ValueType::MapRef(0), populated_map as i64)
+        .unwrap();
+
+    // Hibernating should compact the high-slot str->ref map + key + value and shrink 512 -> 8.
+    let before_bytes = account.used().bytes;
+    heap.hibernate_if_expanded();
+    assert!(heap.stats().capacity <= 8, "cap={}", heap.stats().capacity);
+    assert!(before_bytes - account.used().bytes >= 15_000);
+    let compacted_map = heap.committed_ref().unwrap().encoded();
+
+    // Resume, run an explicit Major GC, and verify content lookup still resolves 9876.
+    let mut out = 0u64;
+    rebind_heap(&mut ctx, &mut heap);
+    assert_eq!(
+        // SAFETY: `ctx` is freshly bound to `heap` with committed state rooted.
+        unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
+        STATUS_OK
+    );
+    let probe_key = {
+        let mut raw = heap.heap.prepare_bytes(5).unwrap();
+        raw.as_mut_vec().extend_from_slice(b"alpha");
+        let mut buf = Some(raw);
+        let mut cur = 0;
+        loop {
+            if let Some(r) = heap
+                .heap
+                .allocate_string_chunk(&mut buf, 5, &mut cur)
+                .unwrap()
+            {
+                break r;
+            }
+        }
+    };
+    rebind_heap(&mut ctx, &mut heap);
+    // SAFETY: `ctx` is freshly bound to `heap` with valid encoded map and key arguments.
+    let (status, found_val) = unsafe {
+        bytes(
+            &mut ctx,
+            HEAP_MAP_GET,
+            [compacted_map as i64, probe_key.encoded() as i64, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
+    let found_ref = heap.heap.import_reference(found_val).unwrap();
+    assert_eq!(heap.heap.get(found_ref, 0).unwrap(), RecordValue::Int(9876));
+
+    drop((heap, account));
+    assert_eq!(runtime.used(), Resources::default());
+}

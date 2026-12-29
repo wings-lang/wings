@@ -324,6 +324,27 @@ pub const EFFECT_DEMONITOR: u32 = EffectOp::Demonitor.as_u32();
 pub const EFFECT_DEFER_REPLY: u32 = EffectOp::DeferReply.as_u32();
 pub const EFFECT_COMPLETE_REPLY: u32 = EffectOp::CompleteReply.as_u32();
 
+/// Flag bit on `EffectRequest::handler` for `EFFECT_COMPLETE_REPLY` indicating
+/// that `arguments[0]` is a managed `RecordRef(schema)` handle whose schema
+/// index is stored in the low 16 bits.
+pub const COMPLETE_REPLY_RECORD_FLAG: u32 = 1 << 16;
+
+#[inline]
+pub const fn encode_complete_reply_record(schema: u16) -> u32 {
+    COMPLETE_REPLY_RECORD_FLAG | (schema as u32)
+}
+
+#[inline]
+pub const fn decode_complete_reply_record(handler: u32) -> Result<Option<u16>, u32> {
+    if handler == 0 {
+        Ok(None)
+    } else if (handler & !0xFFFF) == COMPLETE_REPLY_RECORD_FLAG {
+        Ok(Some((handler & 0xFFFF) as u16))
+    } else {
+        Err(STATUS_INVALID_CONTROL)
+    }
+}
+
 /// Flag bit on `EffectRequest::operation` requesting non-faulting admission
 /// rejection: on admission failure the runtime returns `STATUS_OK` and writes
 /// one of the negative `SUBMIT_REJECT_*` codes into `*output`.
@@ -332,3 +353,12 @@ pub const SUBMIT_REJECT_TARGET_FULL: i64 = -1;
 pub const SUBMIT_REJECT_TARGET_DEAD: i64 = -2;
 pub const SUBMIT_REJECT_LOCAL_QUOTA: i64 = -3;
 pub const SUBMIT_REJECT_OTHER: i64 = -4;
+
+/// Language request completion status codes delivered as the `status` word of
+/// `on reply` callbacks. Distinct from managed execution `StatusCode` and
+/// language-level `Reply<T>` enum discriminants.
+pub const COMPLETION_STATUS_OK: i64 = 0;
+pub const COMPLETION_STATUS_TIMEOUT: i64 = 1;
+pub const COMPLETION_STATUS_CANCELLED: i64 = 2;
+pub const COMPLETION_STATUS_FAILED: i64 = 3;
+pub const COMPLETION_STATUS_DEAD: i64 = 4;

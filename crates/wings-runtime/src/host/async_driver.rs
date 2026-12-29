@@ -9,6 +9,12 @@ use crate::{
     MAX_HOSTCALL_PAYLOAD_BYTES, Reservation, ResourceAccount, Resources,
 };
 
+mod lane;
+#[cfg(test)]
+mod tests;
+
+use lane::{WorkerLane, complete_job, complete_without_running, driver_worker_loop};
+
 pub const DEFAULT_ASYNC_DRIVER_WORKERS: usize = 2;
 pub const DEFAULT_ASYNC_DRIVER_MAX_INFLIGHT: usize = 1024;
 pub const DEFAULT_INBOUND_MAX_SOCKETS: usize = 1024;
@@ -135,14 +141,23 @@ struct DriverInner {
     ports: RwLock<BTreeMap<String, crate::host::port::PortConfig>>,
     config: AsyncDriverConfig,
     capabilities: RwLock<BTreeMap<String, Arc<dyn AsyncHostCapability>>>,
-    queue: Mutex<QueueState>,
-    wake: Condvar,
-    threads: Mutex<Vec<JoinHandle<()>>>,
+    local_lane: WorkerLane,
+    port_lane: WorkerLane,
     inflight: AtomicUsize,
     next_id: AtomicU64,
     closed: AtomicBool,
     #[cfg(test)]
     fail_spawns: std::sync::atomic::AtomicUsize,
+}
+
+impl DriverInner {
+    fn lane(&self, is_port: bool) -> &WorkerLane {
+        if is_port {
+            &self.port_lane
+        } else {
+            &self.local_lane
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -176,12 +191,8 @@ impl AsyncDriver {
                     inbound_max_sockets,
                 },
                 capabilities: RwLock::new(BTreeMap::new()),
-                queue: crate::native::sync::mutex(QueueState {
-                    jobs: VecDeque::new(),
-                    closed: false,
-                }),
-                wake: Condvar::new(),
-                threads: crate::native::sync::mutex(Vec::new()),
+                local_lane: WorkerLane::new("wings-io-driver"),
+                port_lane: WorkerLane::new("wings-port-driver"),
                 inflight: AtomicUsize::new(0),
                 next_id: AtomicU64::new(1),
                 closed: AtomicBool::new(false),
@@ -340,16 +351,19 @@ impl AsyncDriver {
         if !grant.allows(capability) {
             return Err(HostcallError::Unauthorized(capability.to_string()));
         }
-        let handler: Arc<dyn AsyncHostCapability> = match grant.ports.get(capability) {
-            Some(port) => port.handler.clone(),
-            None => self
-                .inner
-                .capabilities
-                .read()
-                .ok()
-                .and_then(|guard| guard.get(capability).cloned())
-                .ok_or_else(|| HostcallError::UnknownCapability(capability.to_string()))?,
-        };
+        let (handler, is_port): (Arc<dyn AsyncHostCapability>, bool) =
+            match grant.ports.get(capability) {
+                Some(port) => (port.handler.clone(), true),
+                None => (
+                    self.inner
+                        .capabilities
+                        .read()
+                        .ok()
+                        .and_then(|guard| guard.get(capability).cloned())
+                        .ok_or_else(|| HostcallError::UnknownCapability(capability.to_string()))?,
+                    false,
+                ),
+            };
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or(HostcallError::Timeout)?;
@@ -368,9 +382,9 @@ impl AsyncDriver {
 
         self.admit_inflight()?;
         let request_id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let lane = self.inner.lane(is_port);
         {
-            let mut state = self
-                .inner
+            let mut state = lane
                 .queue
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -389,17 +403,17 @@ impl AsyncDriver {
                 _payload_charge: payload_charge,
                 on_complete,
             });
-            self.inner.wake.notify_one();
+            lane.wake.notify_one();
         }
-        if self.spawn_workers() == 0 {
-            self.fail_pending_jobs(wings_abi::STATUS_HOSTCALL_REJECTED);
+        if self.spawn_workers(is_port) == 0 {
+            self.fail_pending_jobs(is_port, wings_abi::STATUS_HOSTCALL_REJECTED);
         }
         Ok(request_id)
     }
 
-    fn spawn_workers(&self) -> usize {
-        let mut threads = self
-            .inner
+    fn spawn_workers(&self, is_port: bool) -> usize {
+        let lane = self.inner.lane(is_port);
+        let mut threads = lane
             .threads
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -423,8 +437,8 @@ impl AsyncDriver {
             }
             let inner = Arc::clone(&self.inner);
             if let Ok(handle) = std::thread::Builder::new()
-                .name(format!("wings-io-driver-{idx}"))
-                .spawn(move || driver_worker_loop(inner))
+                .name(format!("{}-{idx}", lane.name_prefix))
+                .spawn(move || driver_worker_loop(inner, is_port))
             {
                 threads.push(handle);
             }
@@ -432,10 +446,10 @@ impl AsyncDriver {
         threads.len()
     }
 
-    fn fail_pending_jobs(&self, status: u32) {
+    fn fail_pending_jobs(&self, is_port: bool, status: u32) {
+        let lane = self.inner.lane(is_port);
         let jobs = {
-            let mut state = self
-                .inner
+            let mut state = lane
                 .queue
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -450,18 +464,8 @@ impl AsyncDriver {
         if self.inner.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let dropped_jobs = {
-            let mut state = self
-                .inner
-                .queue
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            state.closed = true;
-            let jobs: Vec<_> = state.jobs.drain(..).collect();
-            self.inner.inflight.fetch_sub(jobs.len(), Ordering::AcqRel);
-            self.inner.wake.notify_all();
-            jobs
-        };
+        let mut dropped_jobs = self.inner.local_lane.drain_on_close(&self.inner.inflight);
+        dropped_jobs.extend(self.inner.port_lane.drain_on_close(&self.inner.inflight));
         // Queued jobs never started: complete them as cancelled so every
         // accepted submission still observes exactly one completion.
         complete_without_running(dropped_jobs, wings_abi::STATUS_CANCELLED);
@@ -471,17 +475,8 @@ impl AsyncDriver {
         if let Some(inbound) = &self.inner.inbound {
             inbound.shutdown();
         }
-        let handles: Vec<_> = {
-            let mut threads = self
-                .inner
-                .threads
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            threads.drain(..).collect()
-        };
-        for handle in handles {
-            let _ = handle.join();
-        }
+        self.inner.local_lane.join_all();
+        self.inner.port_lane.join_all();
     }
 }
 
@@ -501,377 +496,5 @@ impl NetworkCompletion {
 impl Drop for NetworkCompletion {
     fn drop(&mut self) {
         self.finish(Err(HostcallError::Cancelled));
-    }
-}
-
-fn complete_without_running(jobs: Vec<PendingJob>, status: u32) {
-    for job in jobs {
-        let PendingJob {
-            request_id,
-            payload,
-            _payload_charge,
-            on_complete,
-            ..
-        } = job;
-        drop(_payload_charge);
-        drop(payload);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            on_complete(request_id, status, None);
-        }));
-    }
-}
-
-fn driver_worker_loop(inner: Arc<DriverInner>) {
-    loop {
-        let job = {
-            let mut state = inner
-                .queue
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            loop {
-                if let Some(job) = state.jobs.pop_front() {
-                    break Some(job);
-                }
-                if state.closed {
-                    break None;
-                }
-                state = inner
-                    .wake
-                    .wait(state)
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-            }
-        };
-        let Some(job) = job else {
-            return;
-        };
-        let inflight = JobInflightGuard(Arc::clone(&inner));
-        let PendingJob {
-            request_id,
-            handler,
-            account,
-            cancellation,
-            deadline,
-            max_response_bytes,
-            payload,
-            _payload_charge,
-            on_complete,
-        } = job;
-
-        let ctx = HostcallContext {
-            account: &account,
-            cancellation: &cancellation,
-            deadline,
-            max_response_bytes,
-        };
-        let outcome =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ctx.check_control() {
-                Ok(()) => handler.execute(&ctx, &payload),
-                Err(err) => Err(err),
-            }))
-            .unwrap_or_else(|_| {
-                Err(HostcallError::ExecutionFailed(
-                    "async host capability panicked".into(),
-                ))
-            });
-        drop(_payload_charge);
-        drop(payload);
-
-        let outcome = outcome.and_then(|response| {
-            (response.as_slice().len() <= max_response_bytes)
-                .then_some(response)
-                .ok_or(HostcallError::PayloadTooLarge)
-        });
-        complete_job(request_id, on_complete, outcome);
-        drop(inflight);
-    }
-}
-
-fn complete_job(
-    request_id: u64,
-    on_complete: AsyncCompletion,
-    outcome: Result<HostcallResponse, HostcallError>,
-) {
-    let (status, response) = match outcome {
-        Ok(resp) => (wings_abi::STATUS_OK, Some(resp)),
-        Err(HostcallError::Cancelled) => (wings_abi::STATUS_CANCELLED, None),
-        Err(HostcallError::Timeout) => (wings_abi::STATUS_TIMEOUT, None),
-        Err(HostcallError::ResourceExhausted(_)) => (wings_abi::STATUS_HEAP_EXHAUSTED, None),
-        Err(_) => (wings_abi::STATUS_HOSTCALL_REJECTED, None),
-    };
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        on_complete(request_id, status, response);
-    }));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-
-    struct SlowReverseCapability {
-        delay: Duration,
-    }
-
-    impl AsyncHostCapability for SlowReverseCapability {
-        fn name(&self) -> &str {
-            "io.reverse"
-        }
-
-        fn execute(
-            &self,
-            context: &HostcallContext<'_>,
-            payload: &[u8],
-        ) -> Result<HostcallResponse, HostcallError> {
-            std::thread::sleep(self.delay);
-            context.check_control()?;
-            let mut out = payload.to_vec();
-            out.reverse();
-            context.respond_owned(out)
-        }
-    }
-
-    struct PanicCapability;
-
-    impl AsyncHostCapability for PanicCapability {
-        fn name(&self) -> &str {
-            "io.panic"
-        }
-
-        fn execute(
-            &self,
-            _context: &HostcallContext<'_>,
-            _payload: &[u8],
-        ) -> Result<HostcallResponse, HostcallError> {
-            panic!("injected async capability panic");
-        }
-    }
-
-    fn submit_for_test(
-        driver: &AsyncDriver,
-        account: &ResourceAccount,
-        capability: &str,
-        tx: &mpsc::Sender<(u64, u32, Vec<u8>)>,
-    ) -> u64 {
-        let grant = CapabilityGrant::new(["io.reverse", "io.panic"]);
-        let cancel = CancellationToken::default();
-        driver
-            .submit(
-                AsyncJobRequest {
-                    grant: &grant,
-                    account,
-                    cancellation: &cancel,
-                    timeout: Duration::from_secs(2),
-                    capability,
-                    payload: b"abc",
-                },
-                Box::new({
-                    let tx = tx.clone();
-                    move |id, status, response| {
-                        let body = response.map(|r| r.as_slice().to_vec()).unwrap_or_default();
-                        let _ = tx.send((id, status, body));
-                    }
-                }),
-            )
-            .unwrap()
-    }
-
-    #[test]
-    fn async_driver_recovers_from_spawn_failure_and_capability_panic() {
-        let limits = Resources {
-            bytes: 2 << 20,
-            processes: 4,
-            ..Resources::default()
-        };
-        let runtime = ResourceAccount::runtime(limits);
-        let tenant = runtime.tenant_accounted(limits).unwrap();
-        let process = tenant.process_accounted(limits).unwrap();
-        let baseline = runtime.used();
-        let driver = AsyncDriver::new(AsyncDriverConfig {
-            workers: 1,
-            max_inflight: 4,
-            ..AsyncDriverConfig::default()
-        });
-        driver.register(Arc::new(SlowReverseCapability {
-            delay: Duration::ZERO,
-        }));
-        driver.register(Arc::new(PanicCapability));
-        driver.inner.fail_spawns.store(1, Ordering::Release);
-
-        let (tx, rx) = mpsc::channel();
-        let spawn_failed = submit_for_test(&driver, &process, "io.reverse", &tx);
-        let (id, status, body) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(id, spawn_failed);
-        assert_eq!(status, wings_abi::STATUS_HOSTCALL_REJECTED);
-        assert!(body.is_empty());
-        assert_eq!(driver.inflight(), 0, "failed spawn must refund inflight");
-
-        let panicked = submit_for_test(&driver, &process, "io.panic", &tx);
-        let (id, status, body) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(id, panicked);
-        assert_eq!(status, wings_abi::STATUS_HOSTCALL_REJECTED);
-        assert!(body.is_empty());
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while driver.inflight() != 0 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert_eq!(driver.inflight(), 0, "panic must refund inflight");
-
-        let completed = submit_for_test(&driver, &process, "io.reverse", &tx);
-        let (id, status, body) = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(id, completed);
-        assert_eq!(status, wings_abi::STATUS_OK);
-        assert_eq!(body, b"cba");
-
-        driver.shutdown();
-        assert_eq!(runtime.used(), baseline);
-    }
-
-    #[test]
-    fn async_driver_shutdown_completes_queued_jobs_as_cancelled() {
-        let limits = Resources {
-            bytes: 2 << 20,
-            processes: 4,
-            ..Resources::default()
-        };
-        let runtime = ResourceAccount::runtime(limits);
-        let tenant = runtime.tenant_accounted(limits).unwrap();
-        let process = tenant.process_accounted(limits).unwrap();
-        let baseline = runtime.used();
-        let driver = AsyncDriver::new(AsyncDriverConfig {
-            workers: 1,
-            max_inflight: 4,
-            ..AsyncDriverConfig::default()
-        });
-        driver.register(Arc::new(SlowReverseCapability {
-            delay: Duration::from_millis(100),
-        }));
-
-        let (tx, rx) = mpsc::channel();
-        let running = submit_for_test(&driver, &process, "io.reverse", &tx);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !driver.inner.queue.lock().unwrap().jobs.is_empty() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let queued = submit_for_test(&driver, &process, "io.reverse", &tx);
-        driver.shutdown();
-
-        let mut results: Vec<_> = rx.try_iter().collect();
-        results.sort_by_key(|(id, _, _)| *id);
-        assert_eq!(results.len(), 2, "every accepted job must complete once");
-        assert_eq!(results[0].0, running);
-        assert_eq!(results[0].1, wings_abi::STATUS_OK);
-        assert_eq!(results[1].0, queued);
-        assert_eq!(results[1].1, wings_abi::STATUS_CANCELLED);
-        assert!(results[1].2.is_empty());
-        assert_eq!(driver.inflight(), 0);
-        assert_eq!(runtime.used(), baseline);
-    }
-
-    #[test]
-    fn async_driver_executes_off_worker_and_refunds_account_on_completion() {
-        let limits = Resources {
-            bytes: 2 << 20,
-            processes: 4,
-            ..Resources::default()
-        };
-        let runtime = ResourceAccount::runtime(limits);
-        let tenant = runtime.tenant_accounted(limits).unwrap();
-        let process = tenant.process_accounted(limits).unwrap();
-        let baseline = runtime.used();
-
-        let driver = AsyncDriver::new(AsyncDriverConfig {
-            workers: 1,
-            max_inflight: 4,
-            ..AsyncDriverConfig::default()
-        });
-        driver.register(Arc::new(SlowReverseCapability {
-            delay: Duration::from_millis(15),
-        }));
-
-        let grant = CapabilityGrant::new(["io.reverse"]);
-        let cancel = CancellationToken::default();
-        let (tx, rx) = mpsc::channel();
-        let caller_thread = std::thread::current().id();
-        let req_id = driver
-            .submit(
-                AsyncJobRequest {
-                    grant: &grant,
-                    account: &process,
-                    cancellation: &cancel,
-                    timeout: Duration::from_secs(2),
-                    capability: "io.reverse",
-                    payload: b"wings-io",
-                },
-                Box::new(move |id, status, resp| {
-                    let worker_thread = std::thread::current().id();
-                    let body = resp.map(|r| r.as_slice().to_vec()).unwrap_or_default();
-                    let _ = tx.send((id, status, body, worker_thread));
-                }),
-            )
-            .unwrap();
-        let (done_id, status, body, worker_thread) =
-            rx.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert_eq!(done_id, req_id);
-        assert_eq!(status, wings_abi::STATUS_OK);
-        assert_eq!(body, b"oi-sgniw");
-        assert_ne!(worker_thread, caller_thread);
-
-        driver.shutdown();
-        assert_eq!(runtime.used(), baseline);
-    }
-
-    #[test]
-    fn async_driver_enforces_capability_grant_and_cancellation() {
-        let limits = Resources {
-            bytes: 1 << 20,
-            processes: 4,
-            ..Resources::default()
-        };
-        let runtime = ResourceAccount::runtime(limits);
-        let tenant = runtime.tenant_accounted(limits).unwrap();
-        let process = tenant.process_accounted(limits).unwrap();
-        let baseline = runtime.used();
-
-        let driver = AsyncDriver::new(AsyncDriverConfig::default());
-        driver.register(Arc::new(SlowReverseCapability {
-            delay: Duration::ZERO,
-        }));
-
-        let empty_grant = CapabilityGrant::default();
-        let cancel = CancellationToken::default();
-        let err = driver
-            .submit(
-                AsyncJobRequest {
-                    grant: &empty_grant,
-                    account: &process,
-                    cancellation: &cancel,
-                    timeout: Duration::from_secs(1),
-                    capability: "io.reverse",
-                    payload: b"x",
-                },
-                Box::new(|_, _, _| {}),
-            )
-            .unwrap_err();
-        assert!(matches!(err, HostcallError::Unauthorized(_)));
-
-        cancel.cancel();
-        let grant = CapabilityGrant::new(["io.reverse"]);
-        let err = driver
-            .submit(
-                AsyncJobRequest {
-                    grant: &grant,
-                    account: &process,
-                    cancellation: &cancel,
-                    timeout: Duration::from_secs(1),
-                    capability: "io.reverse",
-                    payload: b"x",
-                },
-                Box::new(|_, _, _| {}),
-            )
-            .unwrap_err();
-        assert_eq!(err, HostcallError::Cancelled);
-
-        driver.shutdown();
-        assert_eq!(runtime.used(), baseline);
     }
 }

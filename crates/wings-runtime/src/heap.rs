@@ -362,6 +362,7 @@ pub struct ShadowRoots {
 
 const _: () = assert!(std::mem::size_of::<ShadowRoots>() == 32);
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RootReplaceError {
     Capacity,
@@ -413,11 +414,20 @@ impl RecordHeap {
         self.validate(reference)?;
         Ok(reference)
     }
+    fn external_bitmap_bytes(capacity: usize) -> usize {
+        if capacity <= 64 {
+            0
+        } else {
+            // Both `free_bits` and `nursery.old_bits` spill to heap allocations
+            // of `ceil(capacity / 64)` u64 words once capacity exceeds 64.
+            2 * capacity.div_ceil(64) * std::mem::size_of::<u64>()
+        }
+    }
+
     fn table_bytes(capacity: usize, layout_capacity: usize) -> usize {
-        let bitmap_words = capacity.div_ceil(64);
         std::mem::size_of::<Self>()
             + capacity * (std::mem::size_of::<Slot>() + std::mem::size_of::<u16>())
-            + bitmap_words * std::mem::size_of::<u64>()
+            + Self::external_bitmap_bytes(capacity)
             + layout_capacity * std::mem::size_of::<Schema>()
     }
 

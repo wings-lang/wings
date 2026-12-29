@@ -169,6 +169,97 @@ fn table_breakdown_reconciles_budget_and_materialized_storage() {
 }
 
 #[test]
+fn table_budget_covers_both_bitmaps_across_63_64_65_slots_and_grow_shrink_cycles() {
+    let limits = Resources {
+        bytes: 4 << 20,
+        processes: 4,
+        messages: 4,
+        requests: 4,
+    };
+    let (runtime, account) = process_account(limits);
+
+    // Direct check across the inline-to-external bitmap boundary (63, 64, 65 slots),
+    // asserting against independent allocation math rather than reusing table_bytes.
+    for cap in [63usize, 64, 65] {
+        let mut heap = RecordHeap::new(&account, cap, 2).unwrap();
+        let layout = heap.register_layout(&[FieldType::Int]).unwrap();
+        let r = heap
+            .allocate(layout, &[RecordValue::Int(cap as i64)])
+            .unwrap();
+        let expected_bitmap_bytes = if cap <= 64 {
+            0u64
+        } else {
+            (2 * cap.div_ceil(64) * 8) as u64
+        };
+        let expected_slot_bytes = (cap * std::mem::size_of::<Slot>()) as u64;
+        let expected_schema_bytes = (2 * std::mem::size_of::<Schema>()) as u64;
+        let expected_worklist_bytes = (cap * std::mem::size_of::<u16>()) as u64;
+
+        let before = heap.table_breakdown();
+        assert_eq!(before.bitmap_materialized_bytes, expected_bitmap_bytes);
+        assert!(before.bitmap_budget_bytes >= expected_bitmap_bytes);
+        assert!(
+            heap.charge_breakdown().table_charged_bytes
+                >= before.struct_bytes
+                    + expected_slot_bytes
+                    + expected_bitmap_bytes
+                    + expected_schema_bytes
+        );
+
+        // Trigger GC with a live root to materialize the lazy worklist when cap > 64.
+        let mut roots = ShadowRoots::new(&heap, 2).unwrap();
+        roots.replace(&[Some(r)]);
+        heap.collect(&roots).unwrap();
+        let after = heap.table_breakdown();
+        let expected_actual_worklist = if cap > 64 { expected_worklist_bytes } else { 0 };
+        assert_eq!(after.worklist_materialized_bytes, expected_actual_worklist);
+        assert!(
+            heap.charge_breakdown().table_charged_bytes
+                >= after.struct_bytes
+                    + expected_slot_bytes
+                    + expected_bitmap_bytes
+                    + expected_actual_worklist
+                    + expected_schema_bytes
+        );
+        drop((roots, heap));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    // Repeated grow/shrink cycles crossing the 64-slot threshold.
+    let mut elastic = RecordHeap::new_elastic(&account, 8, 256, 2).unwrap();
+    let layout = elastic.register_layout(&[FieldType::Int]).unwrap();
+    let mut roots = ShadowRoots::new(&elastic, 2).unwrap();
+    for _ in 0..3 {
+        let mut last = None;
+        for i in 0..70i64 {
+            last = Some(elastic.allocate(layout, &[RecordValue::Int(i)]).unwrap());
+        }
+        assert!(elastic.stats().capacity > 64);
+        roots.replace(&[last]);
+        elastic.collect(&roots).unwrap();
+        let grown = elastic.table_breakdown();
+        assert!(grown.bitmap_budget_bytes >= grown.bitmap_materialized_bytes);
+        assert!(
+            elastic.charge_breakdown().table_charged_bytes
+                >= grown.struct_bytes + grown.total_materialized_heap_bytes()
+        );
+        assert_breakdown_matches(&elastic);
+
+        roots.replace(&[]);
+        elastic.collect(&roots).unwrap();
+        elastic.shrink_idle().unwrap();
+        let shrunk = elastic.table_breakdown();
+        assert!(shrunk.slot_capacity <= 64);
+        assert_eq!(shrunk.bitmap_materialized_bytes, 0);
+        assert_eq!(shrunk.bitmap_budget_bytes, 0);
+        assert_breakdown_matches(&elastic);
+    }
+
+    drop((roots, elastic));
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
 fn charge_breakdown_tracks_overflow_pool_and_refunds() {
     let limits = Resources {
         bytes: 1 << 20,

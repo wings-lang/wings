@@ -441,3 +441,181 @@ async fn controlled_resolver_dials_only_validated_ipv4_ipv6_and_reuses_allowed()
     }
     assert_eq!(runtime.used(), baseline);
 }
+
+#[tokio::test]
+async fn read_buffer_charge_tracks_limit_across_wait_and_refunds_on_success_and_cancel() {
+    for limit in [64usize, 65536] {
+        let (runtime, actor) = accounts();
+        let baseline = runtime.used().bytes;
+        let sessions = sessions();
+        let permits = Arc::new(Semaphore::new(1));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let message = packet(&listener, 4);
+        let release = Arc::new(Notify::new());
+        let release_server = release.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), 4);
+            stream.write_all(&[42]).await.unwrap();
+            release_server.notified().await;
+            stream.write_all(&[7]).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let request = sessions.request(&actor, &message).unwrap();
+        let mut exchange = request
+            .clone()
+            .start(
+                &actor,
+                &message,
+                Instant::now() + Duration::from_secs(3),
+                limit,
+                permits.clone(),
+            )
+            .unwrap();
+        let response = exchange.run().await.unwrap();
+        assert_eq!(response.as_slice(), &[42]);
+        assert_eq!(response.charged_bytes(), limit.min(READ_CHUNK) as u64);
+        drop(response);
+        drop(exchange);
+        drop(request);
+        let steady = runtime.used().bytes;
+        assert_eq!(steady, baseline + 4096);
+
+        let read = [4u8, READ];
+        let read_request = sessions.request(&actor, &read).unwrap();
+        let mut read_exchange = read_request
+            .clone()
+            .start(
+                &actor,
+                &read,
+                Instant::now() + Duration::from_secs(3),
+                limit,
+                permits.clone(),
+            )
+            .unwrap();
+        let before_wait = runtime.used().bytes;
+        let expected = before_wait + limit.min(READ_CHUNK) as u64;
+        let task = tokio::spawn(async move { read_exchange.run().await });
+        let wait_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while runtime.used().bytes < expected {
+            assert!(tokio::time::Instant::now() < wait_deadline);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        assert_eq!(runtime.used().bytes, expected);
+
+        release.notify_one();
+        let response = task.await.unwrap().unwrap();
+        assert_eq!(response.as_slice(), &[7]);
+        assert_eq!(response.charged_bytes(), limit.min(READ_CHUNK) as u64);
+        assert_eq!(
+            runtime.used().bytes,
+            steady + 256 + limit.min(READ_CHUNK) as u64
+        );
+        drop(response);
+        drop(read_request);
+        assert_eq!(runtime.used().bytes, steady);
+
+        let cancel_request = sessions.request(&actor, &read).unwrap();
+        let mut cancel_exchange = cancel_request
+            .clone()
+            .start(
+                &actor,
+                &read,
+                Instant::now() + Duration::from_secs(3),
+                limit,
+                permits.clone(),
+            )
+            .unwrap();
+        let before_cancel = runtime.used().bytes;
+        let cancel_task = tokio::spawn(async move { cancel_exchange.run().await });
+        let cancel_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while runtime.used().bytes < before_cancel + limit.min(READ_CHUNK) as u64 {
+            assert!(tokio::time::Instant::now() < cancel_deadline);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        cancel_request.cancel();
+        assert!(matches!(
+            cancel_task.await.unwrap(),
+            Err(HostcallError::Cancelled)
+        ));
+        assert_eq!(runtime.used().bytes, baseline + 256);
+        drop(cancel_request);
+        assert_eq!(runtime.used().bytes, baseline);
+
+        drop(sessions);
+        server.abort();
+        assert_eq!(permits.available_permits(), 1);
+    }
+}
+
+#[test]
+fn slow_dns_blocking_tasks_do_not_stall_outbound_ip_tcp() {
+    let (runtime, actor) = accounts();
+    let baseline = runtime.used();
+    let net = Arc::new(Network {
+        tls: OnceLock::new(),
+        handle: OnceLock::new(),
+        closed: AtomicBool::new(false),
+        runtime: Mutex::new(None),
+        sockets: Arc::new(Semaphore::new(16)),
+        policy: OnceLock::new(),
+        policy_denied: AtomicU64::new(0),
+    });
+    net.set_outbound_policy(OutboundTcpPolicy::allow_all())
+        .unwrap();
+    let rt = net.runtime_handle(1).unwrap();
+    let release = Arc::new(std::sync::Barrier::new(5));
+
+    // Saturate all 4 blocking threads (`max_blocking_threads(4)`) on `wings-net`,
+    // matching 4 stuck OS `getaddrinfo` DNS lookups.
+    let mut blocking_handles = Vec::new();
+    for _ in 0..4 {
+        let barrier = release.clone();
+        blocking_handles.push(rt.spawn_blocking(move || {
+            barrier.wait();
+        }));
+    }
+
+    // While all 4 blocking threads are occupied, IP-literal outbound TCP on
+    // `wings-net` must still connect and complete promptly on the async I/O worker.
+    let sessions = Arc::new(Sessions {
+        slots: Mutex::default(),
+        network: net.clone(),
+        policy: OutboundTcpPolicy::allow_all(),
+        sweeper: Mutex::default(),
+    });
+    let elapsed = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let message = packet(&listener, 9);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), 9);
+            stream.write_all(&[0x5A]).await.unwrap();
+        });
+        let started = Instant::now();
+        let request = sessions.request(&actor, &message).unwrap();
+        let mut ex = job(request, &actor, &message, &net.sockets).unwrap();
+        let resp = tokio::time::timeout(Duration::from_millis(200), ex.run())
+            .await
+            .expect("IP-literal outbound TCP stalled behind blocking DNS pool")
+            .unwrap();
+        assert_eq!(resp.as_slice(), &[0x5A]);
+        let elapsed = started.elapsed();
+        drop((resp, ex));
+        server.await.unwrap();
+        elapsed
+    });
+    assert!(
+        elapsed < Duration::from_millis(150),
+        "IP-literal TCP took too long under blocking pool saturation: {elapsed:?}"
+    );
+
+    release.wait();
+    for handle in blocking_handles {
+        rt.block_on(handle).unwrap();
+    }
+    drop(sessions);
+    net.shutdown();
+    assert_eq!(runtime.used(), baseline);
+}

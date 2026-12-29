@@ -275,13 +275,22 @@ fn idle_compaction_releases_caches_and_lazy_worklist_without_gc() {
     let _ = heap.ensure_incoming().unwrap();
     assert_eq!(
         runtime.used().bytes,
-        before_transient + std::mem::size_of::<[u64; 64]>() as u64
+        before_transient
+            + std::mem::size_of::<AotHeapCold>() as u64
+            + std::mem::size_of::<[u64; 64]>() as u64
     );
     let live_ref = heap
         .heap
         .allocate(heap.heap.layout_for_index(0), &[RecordValue::Unit])
         .unwrap();
     heap.record_byte_undo(live_ref, 0, 1, [1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        runtime.used().bytes,
+        before_transient
+            + std::mem::size_of::<AotHeapCold>() as u64
+            + std::mem::size_of::<[u64; 64]>() as u64
+            + std::mem::size_of::<[ByteUndo; MAX_BYTE_UNDOS]>() as u64
+    );
     heap.commit_byte_undos();
     let expanded_roots = [live_ref.encoded(); 12];
     heap.roots.try_replace_encoded(&expanded_roots).unwrap();
@@ -807,6 +816,146 @@ fn chunked_minor_gc_observes_cancellation_and_preserves_explicit_major_collect()
     assert_eq!(heap.heap.minor_collections(), minor_before);
     assert_eq!(heap.stats().allocated, 0);
 
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn major_gc_with_multiple_roots_does_not_expand_root_table_under_tight_byte_quota() {
+    use wings_abi::HEAP_FILL_BYTES;
+
+    // Keep `heap.roots` unexpanded (inline capacity = 1), root multiple live
+    // objects, promote an unreachable old-gen buffer, and tighten the byte
+    // quota so expanding `ShadowRoots` (which would need >= 16 bytes for cap 2
+    // or 32 bytes for cap 4) would fail. Major GC must still reclaim the dead
+    // old-gen buffer, succeed in allocating, preserve all rooted values, and
+    // still report exhaustion once everything is live.
+    let limits = Resources {
+        bytes: 32 * 1024,
+        processes: 4,
+        messages: 32,
+        requests: 8,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let process = tenant.process(limits).unwrap();
+    let records = [wings_abi::RecordSchema {
+        name: "Box".into(),
+        fields: vec![("value".into(), wings_abi::ValueType::Int)],
+    }];
+    let mut heap = AotHeap::new_with_records(&process, 16, &records).unwrap();
+    let layout = heap.named_layout(0).unwrap();
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut out = 0u64;
+
+    // Create 3 live records that will stay rooted across Major GC.
+    let r1 = heap.heap.allocate(layout, &[RecordValue::Int(11)]).unwrap();
+    let r2 = heap.heap.allocate(layout, &[RecordValue::Int(22)]).unwrap();
+    let r3 = heap.heap.allocate(layout, &[RecordValue::Int(33)]).unwrap();
+
+    // Allocate a 4 KiB buffer, promote all 4 objects to old generation, then
+    // unroot the 4 KiB buffer so only old-gen garbage remains.
+    let mut ctx = context(&mut heap, &flag);
+    ctx.slow_path = Some(resume_one_step);
+    ctx.slice_remaining = 4096;
+    let old_buf_len = 4096u64;
+    let fill_args = [old_buf_len, b'x' as u64, 0];
+    assert_eq!(
+        // SAFETY: `ctx` is bound to `heap`; `fill_args` holds 3 words and `out` is writable.
+        unsafe {
+            heap_call(
+                &mut ctx,
+                HEAP_FILL_BYTES,
+                fill_args.as_ptr() as usize as u64,
+                &mut out,
+            )
+        },
+        STATUS_OK
+    );
+    let old_dead_buf = out;
+    let promote_roots = [r1.encoded(), r2.encoded(), r3.encoded(), old_dead_buf];
+    let promote_frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: promote_roots.as_ptr(),
+        count: promote_roots.len(),
+    };
+    ctx.roots = &promote_frame;
+    rebind_heap(&mut ctx, &mut heap);
+    assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with live `promote_frame` and writable `out`.
+        unsafe { heap_call(&mut ctx, HEAP_COLLECT, 0, &mut out) },
+        STATUS_OK
+    );
+    assert!(!heap.heap.has_young());
+    assert!(!heap.roots.is_expanded());
+
+    // Consume almost all remaining byte headroom with an external reservation
+    // so fewer than 16 bytes remain (insufficient to expand `ShadowRoots` from
+    // inline capacity 1 to capacity 4 = 32 bytes).
+    let headroom = limits.bytes - runtime.used().bytes;
+    assert!(headroom >= 32);
+    let pin = process.reserve_bytes(headroom - 8).unwrap();
+    assert_eq!(limits.bytes - runtime.used().bytes, 8);
+
+    // Keep the 3 records rooted while requesting a 2 KiB buffer: Minor GC is
+    // skipped (no young objects), Major GC must run without growing
+    // `heap.roots`, reclaim the 4 KiB dead old-gen buffer, and satisfy the
+    // 2 KiB allocation.
+    let live_roots = [r1.encoded(), r2.encoded(), r3.encoded()];
+    let live_frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: live_roots.as_ptr(),
+        count: live_roots.len(),
+    };
+    ctx.roots = &live_frame;
+    let alloc_args = [2048u64, b'y' as u64, 0];
+    rebind_heap(&mut ctx, &mut heap);
+    assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with live `live_frame`; `alloc_args` holds 3 words.
+        unsafe {
+            heap_call(
+                &mut ctx,
+                HEAP_FILL_BYTES,
+                alloc_args.as_ptr() as usize as u64,
+                &mut out,
+            )
+        },
+        STATUS_OK
+    );
+    assert!(!heap.roots.is_expanded());
+    assert_eq!(heap.heap.get(r1, 0).unwrap(), RecordValue::Int(11));
+    assert_eq!(heap.heap.get(r2, 0).unwrap(), RecordValue::Int(22));
+    assert_eq!(heap.heap.get(r3, 0).unwrap(), RecordValue::Int(33));
+
+    // Genuine exhaustion: keep the newly allocated 2 KiB buffer rooted too and
+    // request 4 KiB (more than the ~2 KiB headroom left) -> STATUS_HEAP_EXHAUSTED.
+    let all_live = [r1.encoded(), r2.encoded(), r3.encoded(), out];
+    let all_live_frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: all_live.as_ptr(),
+        count: all_live.len(),
+    };
+    ctx.roots = &all_live_frame;
+    let oom_args = [4096u64, b'z' as u64, 0];
+    rebind_heap(&mut ctx, &mut heap);
+    assert_eq!(
+        // SAFETY: `ctx` is bound to `heap` with live `all_live_frame`; `oom_args` holds 3 words.
+        unsafe {
+            heap_call(
+                &mut ctx,
+                HEAP_FILL_BYTES,
+                oom_args.as_ptr() as usize as u64,
+                &mut out,
+            )
+        },
+        STATUS_HEAP_EXHAUSTED
+    );
+    assert!(!heap.roots.is_expanded());
+    assert_eq!(heap.heap.get(r1, 0).unwrap(), RecordValue::Int(11));
+    assert_eq!(heap.heap.get(r2, 0).unwrap(), RecordValue::Int(22));
+    assert_eq!(heap.heap.get(r3, 0).unwrap(), RecordValue::Int(33));
+
+    drop(pin);
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());
 }

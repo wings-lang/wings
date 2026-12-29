@@ -137,6 +137,8 @@ pub(super) fn worker(
         .map(|observer| observer.cpu.begin());
     crate::profiler::init_from_env();
     let _exit = WorkerExit(shared.clone());
+    // SAFETY: `shared` is owned by this function frame and outlives `_gc_scope`.
+    let _gc_scope = unsafe { crate::latency::GcPauseScope::enter(&shared.latency.gc_pause) };
     shared.run_queues.changed.register(index);
     let mut worker = match Worker::new(shared.clone(), index, preemption, timer, stack_check) {
         Ok(worker) => {
@@ -446,6 +448,7 @@ pub(super) fn dispatch_suspended_effect(
                         arguments: effect.arguments.as_slice(),
                         lists: effect.lists,
                         bytes: effect.bytes,
+                        record: effect.record,
                     },
                 );
                 task.acknowledge_effect(status, ok);

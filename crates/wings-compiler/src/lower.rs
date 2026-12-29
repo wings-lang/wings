@@ -27,7 +27,7 @@ mod values;
 
 pub use actors::reachability::lower_app;
 pub(crate) use actors::reachability::{retained, retention};
-use actors::{closures, dispatch, external, reachability, services};
+use actors::{closures, dispatch, external, services};
 use control::assigned;
 use values::builtin_enums;
 
@@ -485,7 +485,7 @@ fn lower_actor(
         handlers,
         supervisor: None,
     };
-    reachability::retain_called_procedures(&mut program)?;
+    program.retain_called_procedures()?;
     program.validate()?;
     Ok(program)
 }

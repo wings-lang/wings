@@ -255,6 +255,8 @@ impl Shared {
             generation,
         };
         let result = (|| {
+            // SAFETY: `&self` outlives `_gc_scope` for the duration of `spawn_actor_with_options`.
+            let _gc_scope = unsafe { crate::latency::GcPauseScope::enter(&self.latency.gc_pause) };
             let account = self.tenant.process_accounted(limits)?;
             // The owner stages at most this many envelopes in its private stash;
             // a process that may hold one message at a time never stages any.

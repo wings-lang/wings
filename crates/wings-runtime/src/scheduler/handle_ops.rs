@@ -30,28 +30,8 @@ impl SchedulerHandle {
         if let Some(detached) = detached {
             detached.reclaim(self.shared.fast_slot_contention());
         }
-        if let Some(mut retired) = retired {
-            let had_timers = retired
-                .actor
-                .mailbox
-                .inner
-                .has_scheduled_timer
-                .load(Ordering::Acquire);
-            retired.actor.mailbox.retire_clear();
-            if had_timers {
-                self.shared
-                    .timers
-                    .drain_for_target(pid, &mut retired.timers);
-                if !retired.timers.is_empty() {
-                    self.shared.publish_next_deadline();
-                }
-            }
-            clear_timers(&mut retired.timers);
-            clear_monitors(&mut retired.monitors);
-            self.shared
-                .fail_deferred_for_owner(pid, &retired.actor.mailbox);
-            let sup_cleanup = retired.sup_cleanup;
-            drop(retired.actor);
+        if let Some(retired) = retired {
+            let sup_cleanup = self.shared.cleanup_retired_actor(pid, retired);
             self.shared.process_supervisor_cleanup(sup_cleanup);
         }
         wake.fire(&self.shared.run_queues.changed);
@@ -104,6 +84,15 @@ impl SchedulerHandle {
             ))
     }
 
+    fn has_heap_payload(values: &[MessageValue<'_>]) -> bool {
+        values.iter().any(|value| {
+            matches!(
+                value,
+                MessageValue::IntList(_) | MessageValue::Bytes(_) | MessageValue::String(_)
+            )
+        })
+    }
+
     fn try_send_values_fast(
         &self,
         pid: SchedulerPid,
@@ -119,9 +108,10 @@ impl SchedulerHandle {
         self.shared
             .fast_slots
             .get(pid.slot as usize)?
-            .with_mailbox(
+            .with_mailbox_or_owned(
                 pid.generation,
                 self.shared.fast_slot_contention(),
+                Self::has_heap_payload(values),
                 |mailbox| {
                     let schema = handler.schema();
                     if !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner)
@@ -198,9 +188,10 @@ impl SchedulerHandle {
         self.shared
             .fast_slots
             .get(pid.slot as usize)?
-            .with_mailbox(
+            .with_mailbox_or_owned(
                 pid.generation,
                 self.shared.fast_slot_contention(),
+                Self::has_heap_payload(values),
                 |mailbox| {
                     let schema = handler.schema();
                     if !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner)
@@ -443,7 +434,7 @@ impl SchedulerHandle {
             ask_timeout_lag,
             execution_slice: self.shared.latency.execution_slice.snapshot(),
             schedule_delay: self.shared.latency.schedule_delay.snapshot(),
-            gc_pause: crate::latency::GC_PAUSE.snapshot(),
+            gc_pause: self.shared.latency.gc_pause.snapshot(),
         }
     }
 

@@ -91,7 +91,7 @@ impl Shared {
     }
 
     pub(super) fn publish_signal(&self, state: &mut State) {
-        let global = state.global_signal_needed();
+        let global = state.global_signal_active();
         let mask_has_global =
             (self.run_queues.ready_mask.load(Ordering::Acquire) & ready::WAKE_GLOBAL_BIT) != 0;
         if global {
@@ -107,7 +107,7 @@ impl Shared {
                 self.run_queues
                     .ready_mask
                     .fetch_and(!ready::WAKE_GLOBAL_BIT, Ordering::SeqCst);
-                if state.global_signal_needed() {
+                if state.global_signal_active() {
                     state.published_signals |= ready::WAKE_GLOBAL_BIT;
                     self.run_queues
                         .ready_mask
@@ -133,6 +133,11 @@ impl Shared {
     /// Harvests due timers and timed-out requests from sharded hubs and delivers
     /// them through lock-free `FastSlot` mailboxes without global `Mutex<State>`.
     pub(super) fn drain_due_timers(&self, now: Instant) {
+        if self.run_queues.take_due_maintain_retry(now) {
+            self.run_queues
+                .ready_mask
+                .fetch_or(ready::WAKE_GLOBAL_BIT, Ordering::SeqCst);
+        }
         self.drain_due_requests(now);
         if self.timers.is_empty() {
             self.publish_next_deadline();
@@ -513,11 +518,17 @@ impl EffectSendTarget {
                     else {
                         return Some(reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD));
                     };
-                    let Some(outcome) = self.shared.fast_slots.get(slot).and_then(|entry| {
-                        entry.with_mailbox(generation, self.shared.fast_slot_contention(), |mb| {
-                            deliver(mb, output)
-                        })
-                    }) else {
+                    let Some(entry) = self.shared.fast_slots.get(slot) else {
+                        return Some(reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD));
+                    };
+                    let detach =
+                        (request.list_mask | request.bytes_mask | request.string_mask) != 0;
+                    let Some(outcome) = entry.with_mailbox_or_owned(
+                        generation,
+                        self.shared.fast_slot_contention(),
+                        detach,
+                        |mb| deliver(mb, output),
+                    ) else {
                         return Some(reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD));
                     };
                     outcome

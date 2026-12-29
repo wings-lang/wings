@@ -113,9 +113,11 @@ impl PreparedActor {
             .iter()
             .map(|handler| prepare_handler(&handler.function))
             .collect();
-        retain_called(&mut procedures, &mut initializer, &mut handlers);
+        wings_ir::retain_called_procedures(&mut procedures, &mut initializer, &mut handlers)
+            .expect("validated program calls");
         value_flow::optimize(&mut procedures, &mut initializer, &mut handlers);
-        retain_called(&mut procedures, &mut initializer, &mut handlers);
+        wings_ir::retain_called_procedures(&mut procedures, &mut initializer, &mut handlers)
+            .expect("validated program calls");
         let value_flow::CallPlan {
             callee_order,
             borrowed,
@@ -164,54 +166,6 @@ impl PreparedActor {
     }
 }
 
-fn retain_called(
-    procedures: &mut Vec<wings_ir::Procedure>,
-    initializer: &mut Function,
-    handlers: &mut [Function],
-) {
-    fn calls(body: &Function) -> impl Iterator<Item = usize> + '_ {
-        body.instructions
-            .iter()
-            .filter_map(|instruction| match instruction.operation {
-                Operation::Call { function, .. } => Some(function),
-                _ => None,
-            })
-    }
-
-    let mut live = vec![false; procedures.len()];
-    let mut pending: Vec<_> = calls(initializer)
-        .chain(handlers.iter().flat_map(calls))
-        .collect();
-    while let Some(index) = pending.pop() {
-        if !live[index] {
-            live[index] = true;
-            pending.extend(calls(&procedures[index].function));
-        }
-    }
-    if live.iter().all(|used| *used) {
-        return;
-    }
-    let mut indices = Vec::with_capacity(live.len());
-    let mut next = 0;
-    procedures.retain(|_| {
-        let used = live[indices.len()];
-        indices.push(next);
-        next += usize::from(used);
-        used
-    });
-    for body in std::iter::once(initializer).chain(handlers).chain(
-        procedures
-            .iter_mut()
-            .map(|procedure| &mut procedure.function),
-    ) {
-        for instruction in &mut body.instructions {
-            if let Operation::Call { function, .. } = &mut instruction.operation {
-                *function = indices[*function];
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,7 +199,8 @@ mod tests {
             .collect();
         let mut initializer = call(1);
         let mut handlers = [call(4)];
-        retain_called(&mut procedures, &mut initializer, &mut handlers);
+        wings_ir::retain_called_procedures(&mut procedures, &mut initializer, &mut handlers)
+            .unwrap();
         let target = |body: &Function| match body.instructions[0].operation {
             Operation::Call { function, .. } => function,
             _ => unreachable!(),

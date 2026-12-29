@@ -395,6 +395,22 @@ impl ResourceAccount {
         }
     }
 
+    /// Approximate usage for observation only: reads the shared counters
+    /// without the gate lock or credit drain, so it can overcount by the
+    /// per-thread credit cache (at most two batches per shard: 2 MiB bytes,
+    /// 8,192 messages, 1,024 requests). Never use for admission, refund
+    /// assertions, or drain decisions; those call [`Self::used`].
+    pub fn used_approx(&self) -> Resources {
+        let packed_word = self.node.used[0].load(Ordering::Relaxed);
+        let counted = self.node.used[1].load(Ordering::Relaxed);
+        Resources {
+            bytes: packed_bytes(packed_word),
+            processes: counted_processes(counted),
+            messages: packed_messages(packed_word),
+            requests: counted_requests(counted),
+        }
+    }
+
     pub(crate) fn limit_dim(&self, dimension: ResourceDimension) -> u64 {
         match dimension {
             ResourceDimension::Bytes => packed_bytes(self.node.limit_packed),

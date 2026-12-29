@@ -173,6 +173,7 @@ impl ShadowRoots {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn try_replace_encoded(&mut self, values: &[u64]) -> Result<(), RootReplaceError> {
         if values.len() > usize::from(self.max_capacity) {
             return Err(RootReplaceError::Capacity);

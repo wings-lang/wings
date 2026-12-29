@@ -105,62 +105,69 @@ impl EffectSendTarget {
         else {
             return reject(output, SUBMIT_REJECT_TARGET_DEAD);
         };
+        let Some(entry) = self.shared.fast_slots.get(slot) else {
+            return reject(output, SUBMIT_REJECT_TARGET_DEAD);
+        };
         let mut to_enqueue = None;
-        let outcome = self.shared.fast_slots.get(slot).and_then(|entry| {
-            entry.with_mailbox(generation, self.shared.fast_slot_contention(), |target| {
-                // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
-                let payload_res = unsafe {
-                    crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-                    let res = crate::execution::copy_effect_payload(context, decoded, request);
-                    crate::aot_heap::AotHeap::sync_to_context_ptr(context);
-                    res
-                };
-                let (arguments, lists, bytes, _) = match payload_res {
-                    Ok(p) => p,
-                    Err(status) => return status,
-                };
-                let Ok(handler) = reg_mod.handler_by_index(h_idx) else {
-                    return reject(output, SUBMIT_REJECT_OTHER);
-                };
-                let schema = handler.schema();
-                if target.is_stopping() || target.is_retired() {
-                    return reject(output, SUBMIT_REJECT_TARGET_DEAD);
+        let mut deliver = |target: &SharedMailbox, output: &mut MaybeUninit<i64>| -> u32 {
+            // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
+            let payload_res = unsafe {
+                crate::aot_heap::AotHeap::sync_from_context_ptr(context);
+                let res = crate::execution::copy_effect_payload(context, decoded, request);
+                crate::aot_heap::AotHeap::sync_to_context_ptr(context);
+                res
+            };
+            let (arguments, lists, bytes, _) = match payload_res {
+                Ok(p) => p,
+                Err(status) => return status,
+            };
+            let Ok(handler) = reg_mod.handler_by_index(h_idx) else {
+                return reject(output, SUBMIT_REJECT_OTHER);
+            };
+            let schema = handler.schema();
+            if target.is_stopping() || target.is_retired() {
+                return reject(output, SUBMIT_REJECT_TARGET_DEAD);
+            }
+            if handler.fast_meta().is_system()
+                || schema.reply.is_some()
+                || !payload_valid(
+                    &reg_mod,
+                    &schema.parameters,
+                    arguments.as_slice(),
+                    &lists,
+                    &bytes,
+                )
+                || !Arc::ptr_eq(&target.inner.module.inner, &reg_mod.inner)
+            {
+                return reject(output, SUBMIT_REJECT_OTHER);
+            }
+            match self.shared.admit_and_push_fast(
+                target,
+                &handler,
+                FastMessage {
+                    arguments: arguments.as_slice(),
+                    lists,
+                    bytes,
+                    budget,
+                    reply: Reply::NONE,
+                },
+            ) {
+                Ok(enqueue) => {
+                    to_enqueue = enqueue;
+                    output.write(0);
+                    STATUS_OK
                 }
-                if handler.fast_meta().is_system()
-                    || schema.reply.is_some()
-                    || !payload_valid(
-                        &reg_mod,
-                        &schema.parameters,
-                        arguments.as_slice(),
-                        &lists,
-                        &bytes,
-                    )
-                    || !Arc::ptr_eq(&target.inner.module.inner, &reg_mod.inner)
-                {
-                    return reject(output, SUBMIT_REJECT_OTHER);
-                }
-                match self.shared.admit_and_push_fast(
-                    target,
-                    &handler,
-                    FastMessage {
-                        arguments: arguments.as_slice(),
-                        lists,
-                        bytes,
-                        budget,
-                        reply: Reply::NONE,
-                    },
-                ) {
-                    Ok(enqueue) => {
-                        to_enqueue = enqueue;
-                        output.write(0);
-                        STATUS_OK
-                    }
-                    Err(None) => STATUS_CANCELLED,
-                    Err(Some(code)) => reject(output, code),
-                }
-            })
-        });
-        let Some(status) = outcome else {
+                Err(None) => STATUS_CANCELLED,
+                Err(Some(code)) => reject(output, code),
+            }
+        };
+        let detach = (request.list_mask | request.bytes_mask | request.string_mask) != 0;
+        let Some(status) = entry.with_mailbox_or_owned(
+            generation,
+            self.shared.fast_slot_contention(),
+            detach,
+            |target| deliver(target, output),
+        ) else {
             return reject(output, SUBMIT_REJECT_TARGET_DEAD);
         };
         if let Some(target) = to_enqueue {
