@@ -548,3 +548,74 @@ async fn read_buffer_charge_tracks_limit_across_wait_and_refunds_on_success_and_
         assert_eq!(permits.available_permits(), 1);
     }
 }
+
+#[test]
+fn slow_dns_blocking_tasks_do_not_stall_outbound_ip_tcp() {
+    let (runtime, actor) = accounts();
+    let baseline = runtime.used();
+    let net = Arc::new(Network {
+        tls: OnceLock::new(),
+        handle: OnceLock::new(),
+        closed: AtomicBool::new(false),
+        runtime: Mutex::new(None),
+        sockets: Arc::new(Semaphore::new(16)),
+        policy: OnceLock::new(),
+        policy_denied: AtomicU64::new(0),
+    });
+    net.set_outbound_policy(OutboundTcpPolicy::allow_all())
+        .unwrap();
+    let rt = net.runtime_handle(1).unwrap();
+    let release = Arc::new(std::sync::Barrier::new(5));
+
+    // Saturate all 4 blocking threads (`max_blocking_threads(4)`) on `wings-net`,
+    // matching 4 stuck OS `getaddrinfo` DNS lookups.
+    let mut blocking_handles = Vec::new();
+    for _ in 0..4 {
+        let barrier = release.clone();
+        blocking_handles.push(rt.spawn_blocking(move || {
+            barrier.wait();
+        }));
+    }
+
+    // While all 4 blocking threads are occupied, IP-literal outbound TCP on
+    // `wings-net` must still connect and complete promptly on the async I/O worker.
+    let sessions = Arc::new(Sessions {
+        slots: Mutex::default(),
+        network: net.clone(),
+        policy: OutboundTcpPolicy::allow_all(),
+        sweeper: Mutex::default(),
+    });
+    let elapsed = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let message = packet(&listener, 9);
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), 9);
+            stream.write_all(&[0x5A]).await.unwrap();
+        });
+        let started = Instant::now();
+        let request = sessions.request(&actor, &message).unwrap();
+        let mut ex = job(request, &actor, &message, &net.sockets).unwrap();
+        let resp = tokio::time::timeout(Duration::from_millis(200), ex.run())
+            .await
+            .expect("IP-literal outbound TCP stalled behind blocking DNS pool")
+            .unwrap();
+        assert_eq!(resp.as_slice(), &[0x5A]);
+        let elapsed = started.elapsed();
+        drop((resp, ex));
+        server.await.unwrap();
+        elapsed
+    });
+    assert!(
+        elapsed < Duration::from_millis(150),
+        "IP-literal TCP took too long under blocking pool saturation: {elapsed:?}"
+    );
+
+    release.wait();
+    for handle in blocking_handles {
+        rt.block_on(handle).unwrap();
+    }
+    drop(sessions);
+    net.shutdown();
+    assert_eq!(runtime.used(), baseline);
+}
