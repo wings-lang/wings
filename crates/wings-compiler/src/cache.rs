@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use wings_sema::Analysis;
 use wings_sema::module::ModuleAnalysis;
 
-const CACHE_FORMAT: &[u8] = b"wings-build-cache-v1";
+const CACHE_FORMAT: &[u8] = b"wings-build-cache-v2";
 
 struct Staging(PathBuf);
 
@@ -165,6 +165,39 @@ fn cache_root() -> Option<PathBuf> {
     Some(base.join("wings/builds"))
 }
 
+fn resolve_cc_path() -> Option<PathBuf> {
+    let cc = PathBuf::from(env::var_os("CC").unwrap_or_else(|| "cc".into()));
+    if cc.components().count() > 1 {
+        let abs = if cc.is_relative() {
+            std::path::absolute(&cc).ok()?
+        } else {
+            cc
+        };
+        return abs.is_file().then_some(abs);
+    }
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(&cc);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn hash_file_contents(hasher: &mut Sha256, path: &Path) -> Option<()> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Some(())
+}
+
 fn cache_key(
     result: &ModuleAnalysis,
     analysis: &Analysis,
@@ -172,6 +205,16 @@ fn cache_key(
     listener: Option<wings_compiler::Listener>,
     runtime: Option<&Path>,
 ) -> Option<String> {
+    // Native C port builds depend on external system headers and link libraries
+    // (`#include <...>` / `-l...`) whose transitive inputs cannot be tracked
+    // reliably without a full preprocessor depfile; bypass only those builds.
+    if analysis
+        .actor_tables
+        .iter()
+        .any(|table| !table.native.is_empty())
+    {
+        return None;
+    }
     let mut hasher = Sha256::new();
     field(&mut hasher, CACHE_FORMAT);
     field(&mut hasher, env!("CARGO_PKG_VERSION").as_bytes());
@@ -197,8 +240,17 @@ fn cache_key(
             Some(wings_compiler::Listener::Tcp) => b"tcp",
         },
     );
-    if let Some(cc) = env::var_os("CC") {
-        field(&mut hasher, cc.as_encoded_bytes());
+    if action == "build-exe" {
+        let cc_path = resolve_cc_path()?;
+        let cc_canon = fs::canonicalize(&cc_path).unwrap_or(cc_path);
+        field(&mut hasher, cc_canon.as_os_str().as_encoded_bytes());
+        hash_file_contents(&mut hasher, &cc_canon)?;
+        for var in ["SDKROOT", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH"] {
+            if let Some(val) = env::var_os(var) {
+                field(&mut hasher, var.as_bytes());
+                field(&mut hasher, val.as_encoded_bytes());
+            }
+        }
     }
     field(
         &mut hasher,
@@ -234,15 +286,7 @@ fn cache_key(
     }
     field(&mut hasher, result.entry.as_os_str().as_encoded_bytes());
     if let Some(runtime) = runtime {
-        let mut file = fs::File::open(runtime).ok()?;
-        let mut buffer = [0u8; 64 * 1024];
-        loop {
-            let read = file.read(&mut buffer).ok()?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&buffer[..read]);
-        }
+        hash_file_contents(&mut hasher, runtime)?;
     }
     Some(format!("{:x}", hasher.finalize()))
 }
@@ -250,4 +294,72 @@ fn cache_key(
 fn field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn build_exe_cache_key_tracks_resolved_cc_contents_and_runtime_archive() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let src_path = temp.path().join("main.wings");
+        fs::write(&src_path, "actor Main { pub on ping -> int => 1 }\n").unwrap();
+        let result = wings_project::analyze_input(&src_path, false);
+        let analysis = result.analysis.as_ref().unwrap();
+
+        let fake_cc = temp.path().join("my-cc");
+        let runtime_a = temp.path().join("libwings_runtime.a");
+        fs::write(&fake_cc, b"#!/bin/sh\n# v1\n").unwrap();
+        fs::write(&runtime_a, b"archive-v1").unwrap();
+
+        let prev_cc = env::var_os("CC");
+        // SAFETY: Serialized by `ENV_LOCK` across tests in this module.
+        unsafe { env::set_var("CC", &fake_cc) };
+        let key1 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a)).unwrap();
+        let key1_repeat =
+            cache_key(&result, analysis, "build-exe", None, Some(&runtime_a)).unwrap();
+        assert_eq!(key1, key1_repeat);
+
+        // Same `CC` string, modified toolchain binary contents -> different key.
+        fs::write(&fake_cc, b"#!/bin/sh\n# v2\n").unwrap();
+        let key2 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a)).unwrap();
+        assert_ne!(key1, key2);
+
+        // Modified runtime archive contents -> different key.
+        fs::write(&runtime_a, b"archive-v2").unwrap();
+        let key3 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a)).unwrap();
+        assert_ne!(key2, key3);
+
+        match prev_cc {
+            Some(val) => unsafe { env::set_var("CC", val) },
+            None => unsafe { env::remove_var("CC") },
+        }
+    }
+
+    #[test]
+    fn cache_key_bypasses_only_native_port_builds() {
+        let temp = tempfile::tempdir().unwrap();
+        let plain_path = temp.path().join("plain.wings");
+        fs::write(&plain_path, "actor Plain { pub on ping -> int => 1 }\n").unwrap();
+        let plain_res = wings_project::analyze_input(&plain_path, false);
+        let plain_analysis = plain_res.analysis.as_ref().unwrap();
+        assert!(cache_key(&plain_res, plain_analysis, "build-app", None, None).is_some());
+
+        let mut native_analysis = plain_analysis.clone();
+        native_analysis.actor_tables[0]
+            .native
+            .push(wings_analysis::native::Library {
+                name: "m".into(),
+                header: "math".into(),
+                link: "m".into(),
+                resources: Vec::new(),
+                functions: Vec::new(),
+            });
+        assert!(cache_key(&plain_res, &native_analysis, "build-app", None, None).is_none());
+    }
 }
