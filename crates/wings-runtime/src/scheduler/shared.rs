@@ -176,13 +176,13 @@ impl Shared {
         budget: u64,
         wake: &mut WakeSignal,
     ) -> Result<i64, crate::RuntimeError> {
-        if !effect.arguments.is_empty()
-            || effect.target <= 0
-            || state.monitors.count() >= self.config.max_monitors
-        {
+        if !effect.arguments.is_empty() || effect.target <= 0 {
             return Err(crate::RuntimeError::InvalidArguments(
-                "invalid monitor target or capacity",
+                "invalid monitor target or arguments",
             ));
+        }
+        if state.monitors.count() >= self.config.max_monitors {
+            return Err(crate::RuntimeError::MonitorCapacityExhausted);
         }
         let handler = module.handler_by_index(effect.handler)?;
         let schema = handler.schema();
@@ -247,6 +247,11 @@ impl Shared {
             base_op,
             EffectOp::SendAfterSelf | EffectOp::SendAfter | EffectOp::SendAfterActor
         );
+        if is_after && !(0..=86_400_000).contains(&effect.timeout_ms) {
+            return Err(crate::RuntimeError::InvalidArguments(
+                "invalid send_after timeout",
+            ));
+        }
         let is_cross_actor = matches!(base_op, EffectOp::SendActor | EffectOp::SendAfterActor);
         let target = if matches!(base_op, EffectOp::SendSelf | EffectOp::SendAfterSelf) {
             pid
@@ -277,13 +282,11 @@ impl Shared {
             &effect.bytes,
         )?;
         if is_after {
-            if schema.reply.is_some()
-                || !(0..=86_400_000).contains(&effect.timeout_ms)
-                || !self.timers.try_reserve_slot(self.config.max_timers)
-            {
-                return Err(crate::RuntimeError::InvalidArguments(
-                    "invalid send_after parameters or timer capacity",
-                ));
+            if schema.reply.is_some() {
+                return Err(crate::RuntimeError::OneWayHandlerRequired);
+            }
+            if !self.timers.try_reserve_slot(self.config.max_timers) {
+                return Err(crate::RuntimeError::TimerCapacityExhausted);
             }
             let Some(deadline) = self
                 .clock
@@ -489,21 +492,14 @@ fn map_effect_error(base_op: EffectOp, is_try: bool, err: crate::RuntimeError) -
             crate::RuntimeError::StalePid | crate::RuntimeError::InvalidCapability => {
                 wings_abi::SUBMIT_REJECT_TARGET_DEAD
             }
+            crate::RuntimeError::TimerCapacityExhausted
+            | crate::RuntimeError::MonitorCapacityExhausted => wings_abi::SUBMIT_REJECT_LOCAL_QUOTA,
             crate::RuntimeError::ResourceExhausted(_) => {
-                if matches!(
-                    base_op,
-                    EffectOp::SendAfterSelf
-                        | EffectOp::SendAfter
-                        | EffectOp::SendAfterActor
-                        | EffectOp::Monitor
-                ) {
+                if matches!(base_op, EffectOp::Monitor) {
                     wings_abi::SUBMIT_REJECT_LOCAL_QUOTA
                 } else {
                     wings_abi::SUBMIT_REJECT_TARGET_FULL
                 }
-            }
-            crate::RuntimeError::InvalidArguments(msg) if msg.contains("capacity") => {
-                wings_abi::SUBMIT_REJECT_LOCAL_QUOTA
             }
             _ => wings_abi::SUBMIT_REJECT_OTHER,
         };

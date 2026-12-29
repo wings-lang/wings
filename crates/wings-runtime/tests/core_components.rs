@@ -144,6 +144,17 @@ fn runtime_error_codes_hints_and_backpressure_classification() {
     assert_eq!(RuntimeError::RequestTableFull.code(), "request_table_full");
     assert!(RuntimeError::RequestTableFull.hint().is_some());
 
+    assert!(RuntimeError::TimerCapacityExhausted.is_backpressure());
+    assert_eq!(
+        RuntimeError::TimerCapacityExhausted.code(),
+        "timer_capacity_exhausted"
+    );
+    assert!(RuntimeError::MonitorCapacityExhausted.is_backpressure());
+    assert_eq!(
+        RuntimeError::MonitorCapacityExhausted.code(),
+        "monitor_capacity_exhausted"
+    );
+
     assert!(!RuntimeError::SchedulerDraining.is_backpressure());
     assert_eq!(RuntimeError::SchedulerDraining.code(), "scheduler_draining");
     assert!(RuntimeError::SchedulerDraining.hint().is_some());

@@ -307,3 +307,210 @@ fn indexed_timer_wheel_drains_single_target_across_bucket_overflow_and_ready_pre
     drop((wheel, replies, proc_account, tenant));
     assert_eq!(root.used(), Resources::default());
 }
+
+#[test]
+fn try_send_after_rejection_codes_and_refunds_match_across_self_same_and_cross_actor() {
+    let limits = Resources {
+        bytes: 32 << 20,
+        processes: 8,
+        messages: 32,
+        requests: 8,
+    };
+    let root = ResourceAccount::runtime(limits);
+    let tenant = root.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 8,
+            requests: 8,
+            max_timers: 1,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let same_mod = crate::tests::module();
+    let other_mod = crate::tests::module();
+    handle
+        .register_modules(&[same_mod.clone(), other_mod.clone()])
+        .unwrap();
+    let add_same = same_mod.handler("Add").unwrap();
+    let add_other = other_mod.handler("Add").unwrap();
+
+    let proc_limits = Resources {
+        bytes: 1 << 20,
+        processes: 1,
+        messages: 32,
+        requests: 8,
+    };
+    let sender = handle.spawn(&same_mod, proc_limits).unwrap();
+    let same_target = handle.spawn(&same_mod, proc_limits).unwrap();
+    let cross_target = handle.spawn(&other_mod, proc_limits).unwrap();
+    let dead_target = handle.spawn(&other_mod, proc_limits).unwrap();
+    let cap_of = |pid: SchedulerPid| {
+        handle
+            .shared
+            .lock()
+            .actor(handle.shared.identity, pid)
+            .unwrap()
+            .capability()
+    };
+    let dead_cap = cap_of(dead_target);
+    handle.stop(dead_target).unwrap();
+    while handle.snapshot(dead_target).is_ok() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let same_cap = cap_of(same_target);
+    let cross_cap = cap_of(cross_target);
+    let cross_handler = wings_abi::encode_actor_handler(1, add_other.index).unwrap() as usize;
+    let pool = StackPool::new(1, 1).unwrap();
+
+    let make_effect = |op: wings_abi::EffectOp, target: i64, handler: usize, timeout_ms: i64| {
+        crate::execution::ProcessEffect {
+            operation: wings_abi::DecodedEffectOp { op, is_try: true },
+            target,
+            handler,
+            callback: 0,
+            timeout_ms,
+            arguments: MessageArguments::from_inline(&[1]),
+            context: None,
+            lists: ListPayload::default(),
+            bytes: BytePayload::default(),
+            record: None,
+        }
+    };
+
+    let cases = [
+        (
+            wings_abi::EffectOp::SendAfterSelf,
+            0i64,
+            add_same.index,
+            sender,
+        ),
+        (
+            wings_abi::EffectOp::SendAfter,
+            same_cap,
+            add_same.index,
+            same_target,
+        ),
+        (
+            wings_abi::EffectOp::SendAfterActor,
+            cross_cap,
+            cross_handler,
+            cross_target,
+        ),
+    ];
+
+    // 1. Invalid timeout -> SUBMIT_REJECT_OTHER, no timer slot or quota consumed.
+    for &(op, target_cap, handler_idx, _) in &cases {
+        let (status, code) = handle.shared.effect(
+            sender,
+            make_effect(op, target_cap, handler_idx, -1),
+            64,
+            &pool,
+        );
+        assert_eq!(status, wings_abi::STATUS_OK);
+        assert_eq!(code, wings_abi::SUBMIT_REJECT_OTHER);
+        assert_eq!(handle.shared.timers.pending_count(), 0);
+    }
+
+    // 2. Dead target -> SUBMIT_REJECT_TARGET_DEAD for both SendAfter and SendAfterActor.
+    for &(op, handler_idx) in &[
+        (wings_abi::EffectOp::SendAfter, add_same.index),
+        (wings_abi::EffectOp::SendAfterActor, cross_handler),
+    ] {
+        let (status, code) = handle.shared.effect(
+            sender,
+            make_effect(op, dead_cap, handler_idx, 1_000),
+            64,
+            &pool,
+        );
+        assert_eq!(status, wings_abi::STATUS_OK);
+        assert_eq!(code, wings_abi::SUBMIT_REJECT_TARGET_DEAD);
+        assert_eq!(handle.shared.timers.pending_count(), 0);
+    }
+
+    // 3. Target resource exhaustion -> SUBMIT_REJECT_TARGET_FULL across self/same/cross,
+    //    and timer slot is refunded immediately.
+    for &(op, target_cap, handler_idx, target_pid) in &cases {
+        let target_account = {
+            let state = handle.shared.lock();
+            state
+                .actor(handle.shared.identity, target_pid)
+                .unwrap()
+                .account()
+                .clone()
+        };
+        let avail = target_account.limit().bytes - target_account.used().bytes;
+        let guard = target_account
+            .reserve(Resources {
+                bytes: avail,
+                ..Resources::default()
+            })
+            .unwrap();
+        let (status, code) = handle.shared.effect(
+            sender,
+            make_effect(op, target_cap, handler_idx, 1_000),
+            64,
+            &pool,
+        );
+        assert_eq!(status, wings_abi::STATUS_OK);
+        assert_eq!(code, wings_abi::SUBMIT_REJECT_TARGET_FULL, "op={op:?}");
+        assert_eq!(handle.shared.timers.pending_count(), 0);
+        drop(guard);
+    }
+
+    // 4. Timer slot table exhausted (max_timers = 1) -> SUBMIT_REJECT_LOCAL_QUOTA across all three.
+    let (status, timer_handle) = handle.shared.effect(
+        sender,
+        make_effect(
+            wings_abi::EffectOp::SendAfterSelf,
+            0,
+            add_same.index,
+            60_000,
+        ),
+        64,
+        &pool,
+    );
+    assert_eq!(status, wings_abi::STATUS_OK);
+    assert!(timer_handle > 0);
+    assert_eq!(handle.shared.timers.pending_count(), 1);
+
+    for &(op, target_cap, handler_idx, _) in &cases {
+        let (status, code) = handle.shared.effect(
+            sender,
+            make_effect(op, target_cap, handler_idx, 1_000),
+            64,
+            &pool,
+        );
+        assert_eq!(status, wings_abi::STATUS_OK);
+        assert_eq!(code, wings_abi::SUBMIT_REJECT_LOCAL_QUOTA, "op={op:?}");
+        assert_eq!(handle.shared.timers.pending_count(), 1);
+    }
+
+    let (cancel_status, cancelled) = handle.shared.effect(
+        sender,
+        crate::execution::ProcessEffect {
+            operation: wings_abi::DecodedEffectOp::plain(wings_abi::EffectOp::CancelTimer),
+            target: timer_handle,
+            handler: 0,
+            callback: 0,
+            timeout_ms: 0,
+            arguments: MessageArguments::default(),
+            context: None,
+            lists: ListPayload::default(),
+            bytes: BytePayload::default(),
+            record: None,
+        },
+        64,
+        &pool,
+    );
+    assert_eq!(cancel_status, wings_abi::STATUS_OK);
+    assert_eq!(cancelled, 1);
+    assert_eq!(handle.shared.timers.pending_count(), 0);
+
+    drop((pool, handle, scheduler, same_mod, other_mod, tenant));
+    assert_eq!(root.used(), Resources::default());
+}
