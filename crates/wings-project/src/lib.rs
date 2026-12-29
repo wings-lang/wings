@@ -244,6 +244,14 @@ impl Project {
         })
     }
 
+    pub fn local_manifests(&self) -> Vec<PathBuf> {
+        self.packages
+            .iter()
+            .filter(|(_, package)| package.archive.is_none())
+            .map(|(root, _)| root.join(MANIFEST))
+            .collect()
+    }
+
     fn owner(&self, path: &Path) -> Option<(&PathBuf, &Package)> {
         path.ancestors()
             .find_map(|root| self.packages.get_key_value(root))
