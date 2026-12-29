@@ -1,6 +1,12 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use wings_abi::{
+    COMPLETION_STATUS_CANCELLED as ST_CANCELLED, COMPLETION_STATUS_DEAD as ST_DEAD,
+    COMPLETION_STATUS_FAILED as ST_FAILED, COMPLETION_STATUS_OK as ST_OK,
+    COMPLETION_STATUS_TIMEOUT as ST_TIMEOUT,
+};
+
 use super::super::ready::{WAKE_GLOBAL_BIT, WakeSignal};
 use super::super::*;
 use super::{ReadyDelivery, RequestHub};
@@ -65,14 +71,17 @@ pub(in crate::scheduler) fn build_completion_envelope(
         completion.handler.schema().completion_reply()
     {
         let (reply, status) = match &outcome {
-            RequestOutcome::ReplyRecord(reply) => (Some(reply), 0),
-            RequestOutcome::TimedOut => (None, 1),
-            RequestOutcome::Cancelled => (None, 2),
-            _ => (None, 3),
+            RequestOutcome::ReplyRecord(reply) => (Some(reply), ST_OK),
+            RequestOutcome::TimedOut => (None, ST_TIMEOUT),
+            RequestOutcome::Cancelled => (None, ST_CANCELLED),
+            RequestOutcome::Dead => (None, ST_DEAD),
+            _ => (None, ST_FAILED),
         };
         let schemas = completion.handler.module.manifest().schema_set();
         let response = crate::RecordReply::completion(reply, schema, schemas, capability, status)
-            .or_else(|_| crate::RecordReply::completion(None, schema, schemas, capability, 3))
+            .or_else(|_| {
+                crate::RecordReply::completion(None, schema, schemas, capability, ST_FAILED)
+            })
             .expect("validated named record completion");
         arguments = response.arguments;
         count = response.count;
@@ -80,34 +89,34 @@ pub(in crate::scheduler) fn build_completion_envelope(
         bytes = response.bytes;
     } else {
         let (status, value) = match outcome {
-            RequestOutcome::Reply(value) => (0, value),
+            RequestOutcome::Reply(value) => (ST_OK, value),
             RequestOutcome::ReplyList(value) => {
                 let length = value.as_slice().len();
                 if lists.values.try_extend(value.as_slice()).is_err() {
                     lists = ListPayload::default();
-                    (3, ListPayload::encode(0, 0))
+                    (ST_FAILED, ListPayload::encode(0, 0))
                 } else {
-                    (0, ListPayload::encode(0, length))
+                    (ST_OK, ListPayload::encode(0, length))
                 }
             }
             RequestOutcome::ReplyTypedList(value) => {
                 lists.typed = Some(Box::new(value.into_payload(2)));
-                (0, ListPayload::encode(0, 0))
+                (ST_OK, ListPayload::encode(0, 0))
             }
             RequestOutcome::ReplyBytes(value) => {
                 let length = value.as_slice().len();
                 bytes = BytePayload::completion(Some(value));
-                (0, ListPayload::encode(0, length))
+                (ST_OK, ListPayload::encode(0, length))
             }
             RequestOutcome::ReplyString(value) => {
                 let length = value.as_str().len();
                 bytes = BytePayload::string_completion(Some(value));
-                (0, ListPayload::encode(0, length))
+                (ST_OK, ListPayload::encode(0, length))
             }
-            RequestOutcome::ReplyRecord(_) => (3, 0),
-            RequestOutcome::TimedOut => (1, 0),
-            RequestOutcome::Cancelled => (2, 0),
-            RequestOutcome::Failed => (3, 0),
+            RequestOutcome::ReplyRecord(_) | RequestOutcome::Failed => (ST_FAILED, 0),
+            RequestOutcome::TimedOut => (ST_TIMEOUT, 0),
+            RequestOutcome::Cancelled => (ST_CANCELLED, 0),
+            RequestOutcome::Dead => (ST_DEAD, 0),
         };
         arguments[..3].copy_from_slice(&[capability, status, value]);
     }

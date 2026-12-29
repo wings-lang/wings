@@ -24,6 +24,13 @@ worker.ask(step(cmd), timeout: 500ms, then: on_step_done);
 
 Use `then { ... }` to match `Reply<T>` without naming the request ID. The compiler infers `T` from the target and checks exhaustiveness. The block runs in a separate handler and sees the actor state at delivery, not the caller's locals. Bind the `ask` result to retain a cancellation handle. Use `then:` instead when you need the request ID or explicit context.
 
+Outcome boundaries:
+- Target already dead at submission: `try_ask` returns a rejection and ordinary `ask` fails the handler at the call site; no completion callback runs.
+- Admitted request whose target exits before starting the handler: delivers `Reply::Dead`.
+- Target handler fails during execution: delivers `Reply::Failed`.
+- Holder exits or fails after taking a `defer_reply()` handle: delivers `Reply::Failed`.
+- Once `Reply::Ok`, `Reply::Timeout`, or `Reply::Cancelled` wins, that terminal outcome is preserved with no second callback.
+
 ```wings
 let pending = worker.ask(step(cmd), timeout: 500ms) then {
   Reply::Ok(text) => { last_reply = text }

@@ -235,6 +235,7 @@ fn handle_connection(
                 (4, 2)
             }
             RequestOutcome::Failed
+            | RequestOutcome::Dead
             | RequestOutcome::ReplyList(_)
             | RequestOutcome::ReplyTypedList(_)
             | RequestOutcome::ReplyBytes(_)

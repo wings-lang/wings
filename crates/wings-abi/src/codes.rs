@@ -353,3 +353,12 @@ pub const SUBMIT_REJECT_TARGET_FULL: i64 = -1;
 pub const SUBMIT_REJECT_TARGET_DEAD: i64 = -2;
 pub const SUBMIT_REJECT_LOCAL_QUOTA: i64 = -3;
 pub const SUBMIT_REJECT_OTHER: i64 = -4;
+
+/// Language request completion status codes delivered as the `status` word of
+/// `on reply` callbacks. Distinct from managed execution `StatusCode` and
+/// language-level `Reply<T>` enum discriminants.
+pub const COMPLETION_STATUS_OK: i64 = 0;
+pub const COMPLETION_STATUS_TIMEOUT: i64 = 1;
+pub const COMPLETION_STATUS_CANCELLED: i64 = 2;
+pub const COMPLETION_STATUS_FAILED: i64 = 3;
+pub const COMPLETION_STATUS_DEAD: i64 = 4;

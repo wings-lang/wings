@@ -48,6 +48,7 @@ pub enum RequestOutcome {
     TimedOut,
     Cancelled,
     Failed,
+    Dead,
 }
 
 impl RequestOutcome {

@@ -102,10 +102,19 @@ impl RequestHub {
                         if pending.target == pid {
                             pending.publisher = false;
                             if pending.outcome.is_none() {
+                                let is_deferred = matches!(
+                                    pending
+                                        .completion
+                                        .as_ref()
+                                        .and_then(|c| c.io_cancel.as_ref()),
+                                    Some(RequestCancel::Deferred(_))
+                                );
                                 pending.outcome = Some(if now >= pending.deadline {
                                     RequestOutcome::TimedOut
-                                } else {
+                                } else if is_deferred {
                                     RequestOutcome::Failed
+                                } else {
+                                    RequestOutcome::Dead
                                 });
                             }
                         }
@@ -175,6 +184,7 @@ mod tests {
     fn retire_actor_bloom_skips_unrelated_shards_and_retires_owner_and_target() {
         let account = ResourceAccount::runtime(Resources {
             bytes: 4 << 20,
+            requests: 8,
             ..Resources::default()
         });
         let hub = RequestHub::new(&account, 128, 4).unwrap();
@@ -217,9 +227,35 @@ mod tests {
         hub.retire_actor(target, now);
         hub.test_with_slot(index, |slot| {
             let p = slot.pending.as_ref().expect("pending survives for owner");
-            assert_eq!(p.outcome, Some(RequestOutcome::Failed));
+            assert_eq!(p.outcome, Some(RequestOutcome::Dead));
             assert!(!p.publisher);
             assert_eq!(slot.generation, generation);
+        });
+
+        // A deferred request whose holder retires resolves to Failed, not Dead.
+        let deferred_table = crate::scheduler::deferred_replies::DeferredReplyTable::new(4);
+        let (def_idx, def_gen) = hub.claim_slot(0).unwrap();
+        let def_key = RequestKey {
+            slot: def_idx as u32,
+            generation: def_gen,
+        };
+        let def_req = test_pending(&account, owner, target);
+        hub.stage_claim(def_idx, def_req);
+        let (_, def_cancel) = deferred_table
+            .insert(
+                target,
+                &account,
+                crate::scheduler::envelope::Reply::language(def_key),
+                wings_abi::ValueType::Int,
+            )
+            .unwrap();
+        assert!(hub.attach_deferred(def_key, def_cancel));
+        assert!(hub.finish_stage(def_idx).0.is_none());
+        hub.retire_actor(target, now);
+        hub.test_with_slot(def_idx, |slot| {
+            let p = slot.pending.as_ref().expect("deferred pending survives");
+            assert_eq!(p.outcome, Some(RequestOutcome::Failed));
+            assert!(!p.publisher);
         });
 
         hub.retire_actor(owner, now);

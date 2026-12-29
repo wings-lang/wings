@@ -884,10 +884,11 @@ mod tests {
             RequestOutcome::TimedOut,
             RequestOutcome::Cancelled,
             RequestOutcome::Failed,
+            RequestOutcome::Dead,
         ] {
             hub.record_delivered(super::RequestHub::outcome_kind(&outcome), 0);
         }
-        assert_eq!(hub.delivered_totals(), [2, 1, 1, 1]);
+        assert_eq!(hub.delivered_totals(), [2, 1, 1, 2]);
         // A known creation time also feeds the ask latency histogram.
         let started = crate::latency::monotonic_ns();
         hub.record_delivered(0, started);

@@ -24,6 +24,13 @@ worker.ask(step(cmd), timeout: 500ms, then: on_step_done);
 
 用 `then { ... }` 直接匹配 `Reply<T>`，无需声明请求 ID。编译器从目标消息推导 `T` 并检查穷尽性。该块作为独立处理器运行，读取回复送达时的 Actor 状态，不捕获调用方局部变量。需要取消时可绑定 `ask` 的返回值。回调需要请求 ID 或显式上下文时使用 `then:`。
 
+结果边界：
+- 提交时目标已失效：`try_ask` 返回拒绝，普通 `ask` 在调用点受管失败，不触发完成回调。
+- 请求已受理，目标在开始处理前退出：产生 `Reply::Dead`。
+- 目标处理器执行失败：产生 `Reply::Failed`。
+- 已取得 `defer_reply()` 句柄后持有者退出或处理失败：产生 `Reply::Failed`。
+- 已成为 `Reply::Ok`、`Reply::Timeout` 或 `Reply::Cancelled` 终态的请求保留原结果，不重复回调。
+
 ```wings
 let pending = worker.ask(step(cmd), timeout: 500ms) then {
   Reply::Ok(text) => { last_reply = text }

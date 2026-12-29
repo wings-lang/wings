@@ -17,14 +17,19 @@ impl RequestHub {
     }
 
     /// Which `delivered` counter an outcome belongs to: replied, timed out,
-    /// cancelled, failed.
+    /// cancelled, failed (including target-dead before handling).
     #[inline]
     pub(in crate::scheduler) fn outcome_kind(outcome: &RequestOutcome) -> usize {
         match outcome {
+            RequestOutcome::Reply(_)
+            | RequestOutcome::ReplyList(_)
+            | RequestOutcome::ReplyTypedList(_)
+            | RequestOutcome::ReplyBytes(_)
+            | RequestOutcome::ReplyString(_)
+            | RequestOutcome::ReplyRecord(_) => 0,
             RequestOutcome::TimedOut => 1,
             RequestOutcome::Cancelled => 2,
-            RequestOutcome::Failed => 3,
-            _ => 0,
+            RequestOutcome::Failed | RequestOutcome::Dead => 3,
         }
     }
 
