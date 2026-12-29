@@ -43,4 +43,6 @@ For one-way traffic to a single PID and handler, `handle.send_batch(pid, &handle
 
 Use `send_values` for one-way calls, `request_values` for replies and `stop(pid)` to retire an instance. The host can supervise children with `SchedulerSupervisor`.
 
+`ResourceAccount::used()` returns exact usage after draining per-thread credit caches and holds the shared gate; use it for admission and assertions. `ResourceAccount::used_approx()` is observation-only: it reads the counters without the gate or drain and may overcount by the per-thread credit cache (at most 2 MiB bytes, 8,192 messages, 1,024 requests).
+
 [Host capabilities](hostcall.md)

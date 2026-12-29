@@ -43,4 +43,6 @@ let runtime = ResourceAccount::runtime_accounted(limits).unwrap();
 
 单向调用用 `send_values`，需要回复时用 `request_values`，通过 `stop(pid)` 结束实例。宿主可用 `SchedulerSupervisor` 监督子节点。
 
+`ResourceAccount::used()` 在清算每线程信用缓存后返回精确用量，并持有共享 gate；准入和断言应使用它。`ResourceAccount::used_approx()` 只供观测：不取 gate、不清算信用缓存，可能因每线程信用缓存高估用量（至多 2 MiB 字节、8,192 条消息、1,024 个请求）。
+
 [宿主能力](hostcall.md)

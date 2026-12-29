@@ -755,3 +755,43 @@ fn request_credits_stay_exact_when_threads_reserve_and_release_concurrently() {
     drop(held);
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn used_approx_is_an_observation_only_upper_bound_with_bounded_error() {
+    let limits = Resources {
+        bytes: 1 << 20,
+        processes: 4,
+        messages: 1000,
+        requests: 1000,
+    };
+    let runtime = ResourceAccount::runtime_accounted(limits).unwrap();
+    let tenant = runtime.tenant_accounted(limits).unwrap();
+    let process = tenant.process_accounted(limits).unwrap();
+    let baseline = [&runtime, &tenant, &process].map(ResourceAccount::used);
+    let held = process
+        .reserve(Resources {
+            bytes: 64,
+            messages: 1,
+            ..Resources::default()
+        })
+        .unwrap();
+    let exact = [&runtime, &tenant, &process].map(ResourceAccount::used);
+    assert_eq!(exact[0].bytes, baseline[0].bytes + 64);
+    assert_eq!(exact[0].messages, baseline[0].messages + 1);
+    assert_eq!(runtime.used_approx(), exact[0]);
+    drop(held);
+    let approx = runtime.used_approx();
+    let over = approx.subtract(baseline[0]);
+    assert!(
+        over.bytes > 0,
+        "the credit cache makes the approximate read an upper bound"
+    );
+    assert!(over.bytes <= CREDIT_SHARDS as u64 * 2 * CREDIT_BATCH_BYTES);
+    assert!(over.messages <= CREDIT_SHARDS as u64 * 2 * CREDIT_BATCH_MESSAGES);
+    assert!(over.requests <= CREDIT_SHARDS as u64 * 2 * CREDIT_BATCH_REQUESTS);
+    assert_eq!(
+        [&runtime, &tenant, &process].map(ResourceAccount::used),
+        baseline
+    );
+    assert_eq!(runtime.used_approx(), baseline[0]);
+}
