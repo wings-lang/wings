@@ -209,8 +209,15 @@ fn fmt_check_capabilities_explain_and_cached_build_cli_paths() {
         String::from_utf8_lossy(&cap_out.stderr)
     );
 
+    let explain_dir = root.join("explain-out");
     let explain_out = wings()
-        .args(["build-app", app_dir.to_str().unwrap(), "--explain"])
+        .args([
+            "build-app",
+            app_dir.to_str().unwrap(),
+            "--explain",
+            "-o",
+            explain_dir.to_str().unwrap(),
+        ])
         .output()
         .unwrap();
     assert!(
