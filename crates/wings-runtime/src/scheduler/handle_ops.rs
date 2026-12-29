@@ -30,28 +30,8 @@ impl SchedulerHandle {
         if let Some(detached) = detached {
             detached.reclaim(self.shared.fast_slot_contention());
         }
-        if let Some(mut retired) = retired {
-            let had_timers = retired
-                .actor
-                .mailbox
-                .inner
-                .has_scheduled_timer
-                .load(Ordering::Acquire);
-            retired.actor.mailbox.retire_clear();
-            if had_timers {
-                self.shared
-                    .timers
-                    .drain_for_target(pid, &mut retired.timers);
-                if !retired.timers.is_empty() {
-                    self.shared.publish_next_deadline();
-                }
-            }
-            clear_timers(&mut retired.timers);
-            clear_monitors(&mut retired.monitors);
-            self.shared
-                .fail_deferred_for_owner(pid, &retired.actor.mailbox);
-            let sup_cleanup = retired.sup_cleanup;
-            drop(retired.actor);
+        if let Some(retired) = retired {
+            let sup_cleanup = self.shared.cleanup_retired_actor(pid, retired);
             self.shared.process_supervisor_cleanup(sup_cleanup);
         }
         wake.fire(&self.shared.run_queues.changed);

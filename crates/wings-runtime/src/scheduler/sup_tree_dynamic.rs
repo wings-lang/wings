@@ -139,28 +139,7 @@ impl Shared {
         if let Some(detached) = detached {
             detached.reclaim(self.fast_slot_contention());
         }
-        let sup_cleanup = if let Some(mut retired) = retired {
-            let had_timers = retired
-                .actor
-                .mailbox
-                .inner
-                .has_scheduled_timer
-                .load(Ordering::Acquire);
-            retired.actor.mailbox.retire_clear();
-            if had_timers {
-                self.timers.drain_for_target(pid, &mut retired.timers);
-                if !retired.timers.is_empty() {
-                    self.publish_next_deadline();
-                }
-            }
-            clear_timers(&mut retired.timers);
-            clear_monitors(&mut retired.monitors);
-            self.fail_deferred_for_owner(pid, &retired.actor.mailbox);
-            drop(retired.actor);
-            Some(retired.sup_cleanup)
-        } else {
-            None
-        };
+        let sup_cleanup = retired.map(|retired| self.cleanup_retired_actor(pid, retired));
         wake.fire(&self.run_queues.changed);
         sup_cleanup
     }
