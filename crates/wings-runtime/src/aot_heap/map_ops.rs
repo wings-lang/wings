@@ -104,7 +104,9 @@ impl AotHeap {
             window.count = stored.read_window(index, &mut window.pairs);
         }
         let pair = window.pairs[index - window.start];
-        self.ensure_cold().map_iter = Some(window);
+        if let Ok(cold) = self.try_ensure_cold() {
+            cold.map_iter = Some(window);
+        }
         Ok(pair)
     }
 
@@ -116,8 +118,10 @@ impl AotHeap {
         found: Option<u64>,
     ) -> Result<u64, u32> {
         if operation == HeapOp::MapContains {
-            if let Some(value) = found {
-                self.ensure_cold().lookup = Some((map, key, value));
+            if let Some(value) = found
+                && let Ok(cold) = self.try_ensure_cold()
+            {
+                cold.lookup = Some((map, key, value));
             }
             Ok(u64::from(found.is_some()))
         } else {

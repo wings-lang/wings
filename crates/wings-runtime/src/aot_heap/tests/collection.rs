@@ -275,13 +275,22 @@ fn idle_compaction_releases_caches_and_lazy_worklist_without_gc() {
     let _ = heap.ensure_incoming().unwrap();
     assert_eq!(
         runtime.used().bytes,
-        before_transient + std::mem::size_of::<[u64; 64]>() as u64
+        before_transient
+            + std::mem::size_of::<AotHeapCold>() as u64
+            + std::mem::size_of::<[u64; 64]>() as u64
     );
     let live_ref = heap
         .heap
         .allocate(heap.heap.layout_for_index(0), &[RecordValue::Unit])
         .unwrap();
     heap.record_byte_undo(live_ref, 0, 1, [1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        runtime.used().bytes,
+        before_transient
+            + std::mem::size_of::<AotHeapCold>() as u64
+            + std::mem::size_of::<[u64; 64]>() as u64
+            + std::mem::size_of::<[ByteUndo; MAX_BYTE_UNDOS]>() as u64
+    );
     heap.commit_byte_undos();
     let expanded_roots = [live_ref.encoded(); 12];
     heap.roots.try_replace_encoded(&expanded_roots).unwrap();

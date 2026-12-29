@@ -99,6 +99,7 @@ fn byte_call(
             && heap.incoming_mask == 0
             && heap.heap.stats().allocated == 1
             && heap.byte_undo_len() < super::MAX_BYTE_UNDOS
+            && heap.try_prepare_byte_undo()
             && let Some(saved) = heap
                 .heap
                 .try_replace_bytes_in_place(reference, index, width, value)

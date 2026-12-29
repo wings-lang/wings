@@ -32,6 +32,36 @@ impl AotHeap {
         Ok(())
     }
 
+    pub(crate) fn try_prepare_byte_undo(&mut self) -> bool {
+        if self.cold.as_deref().is_some_and(|c| c.byte_undos.is_some()) {
+            return true;
+        }
+        if self.try_ensure_cold().is_err() {
+            return false;
+        }
+        let Ok(charge) = self
+            .heap
+            .account
+            .reserve_bytes(std::mem::size_of::<[ByteUndo; MAX_BYTE_UNDOS]>() as u64)
+        else {
+            self.prune_cold_if_empty();
+            return false;
+        };
+        let Ok(entries) = crate::heap::try_box([ByteUndo::EMPTY; MAX_BYTE_UNDOS]) else {
+            drop(charge);
+            self.prune_cold_if_empty();
+            return false;
+        };
+        self.cold
+            .as_deref_mut()
+            .expect("cold initialized")
+            .byte_undos = Some(ByteUndoBuf {
+            entries,
+            _charge: charge,
+        });
+        true
+    }
+
     #[inline]
     pub(crate) fn record_byte_undo(
         &mut self,
@@ -40,12 +70,13 @@ impl AotHeap {
         width: u8,
         saved: [u8; 8],
     ) {
-        let cold = self.ensure_cold();
-        let undos = cold
-            .byte_undos
-            .get_or_insert_with(|| Box::new([ByteUndo::EMPTY; MAX_BYTE_UNDOS]));
+        if !self.try_prepare_byte_undo() {
+            return;
+        }
+        let cold = self.cold.as_deref_mut().expect("cold prepared");
+        let undos = cold.byte_undos.as_mut().expect("byte_undos prepared");
         let idx = usize::from(cold.byte_undo_len);
-        undos[idx] = ByteUndo {
+        undos.entries[idx] = ByteUndo {
             encoded: reference.encoded(),
             offset: offset as u32,
             width,
@@ -75,7 +106,7 @@ impl AotHeap {
         let mut remaining = len;
         while remaining > 0 {
             remaining -= 1;
-            let undo = undos[remaining];
+            let undo = undos.entries[remaining];
             if let Ok(reference) = self.heap.import_reference(undo.encoded) {
                 self.heap.restore_bytes_in_place(
                     reference,
@@ -120,13 +151,13 @@ impl AotHeap {
         };
         let mut kept = 0u8;
         for idx in 0..len {
-            let undo = undos[idx];
+            let undo = undos.entries[idx];
             let live = self
                 .heap
                 .import_reference(undo.encoded)
                 .is_ok_and(|reference| self.heap.is_bytes(reference));
             if live {
-                undos[usize::from(kept)] = undo;
+                undos.entries[usize::from(kept)] = undo;
                 kept += 1;
             }
         }
@@ -145,8 +176,8 @@ impl AotHeap {
             return false;
         }
         let target = reference.encoded();
-        cold.byte_undos.as_deref().is_some_and(|undos| {
-            undos[..usize::from(cold.byte_undo_len)]
+        cold.byte_undos.as_ref().is_some_and(|undos| {
+            undos.entries[..usize::from(cold.byte_undo_len)]
                 .iter()
                 .any(|undo| undo.encoded == target)
         })
@@ -610,6 +641,64 @@ mod tests {
         assert_eq!(resumed.heap.string_bytes(title_ref).unwrap(), b"");
 
         drop(resumed);
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn cold_storage_and_byte_undo_buffers_reserve_rollback_and_refund_on_hibernate_and_drop() {
+        let limits = Resources {
+            bytes: 32 * 1024,
+            processes: 4,
+            messages: 16,
+            requests: 8,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let mut heap = AotHeap::new(&process, 16).unwrap();
+        let base_bytes = runtime.used().bytes;
+        assert!(heap.cold.is_none());
+
+        // 1. Exhaust byte quota so `AotHeapCold` cannot be allocated.
+        let headroom = limits.bytes - runtime.used().bytes;
+        let pin = process.reserve_bytes(headroom).unwrap();
+        assert_eq!(heap.ensure_incoming(), Err(STATUS_HEAP_EXHAUSTED));
+        assert!(heap.cold.is_none());
+        assert!(!heap.try_prepare_byte_undo());
+        assert!(heap.cold.is_none());
+        assert_eq!(runtime.used().bytes, limits.bytes);
+        drop(pin);
+        assert_eq!(runtime.used().bytes, base_bytes);
+
+        // 2. Allow `AotHeapCold` but leave insufficient room for `[u64; 64]` incoming table:
+        //    `ensure_incoming` must roll back `AotHeapCold` and restore exact baseline.
+        let cold_size = std::mem::size_of::<AotHeapCold>() as u64;
+        let incoming_size = std::mem::size_of::<[u64; 64]>() as u64;
+        let undo_size = std::mem::size_of::<[ByteUndo; MAX_BYTE_UNDOS]>() as u64;
+        let pin = process.reserve_bytes(headroom - cold_size - 8).unwrap();
+        assert_eq!(heap.ensure_incoming(), Err(STATUS_HEAP_EXHAUSTED));
+        assert!(heap.cold.is_none());
+        drop(pin);
+        assert_eq!(runtime.used().bytes, base_bytes);
+
+        // 3. Normal activation charges `AotHeapCold`, `[u64; 64]`, and `byte_undos` once each.
+        let _ = heap.ensure_incoming().unwrap();
+        assert_eq!(runtime.used().bytes, base_bytes + cold_size + incoming_size);
+        assert!(heap.try_prepare_byte_undo());
+        assert_eq!(
+            runtime.used().bytes,
+            base_bytes + cold_size + incoming_size + undo_size
+        );
+
+        // 4. Idle hibernation releases caches and refunds all cold charges back to baseline.
+        assert!(heap.release_idle_caches());
+        assert!(heap.cold.is_none());
+        assert_eq!(runtime.used().bytes, base_bytes);
+
+        // 5. Dropping a heap with active cold storage refunds every level to zero.
+        let _ = heap.ensure_incoming().unwrap();
+        assert!(heap.try_prepare_byte_undo());
+        drop(heap);
         assert_eq!(runtime.used(), Resources::default());
     }
 }
