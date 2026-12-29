@@ -24,6 +24,13 @@ impl RecordHeap {
         self.begin_collection_slice(active_roots, true)
     }
 
+    pub(crate) fn begin_major_collection_slice(
+        &self,
+        active_roots: &[u64],
+    ) -> Result<Collection, String> {
+        self.begin_collection_slice(active_roots, false)
+    }
+
     fn begin_collection_slice(
         &self,
         active_roots: &[u64],
@@ -54,17 +61,7 @@ impl RecordHeap {
         roots: &ShadowRoots,
         collection: &mut Collection,
     ) -> Option<CollectionStats> {
-        self.collect_chunk_recycling(roots, collection, 0, &mut None)
-    }
-
-    pub(crate) fn collect_chunk_recycling(
-        &mut self,
-        roots: &ShadowRoots,
-        collection: &mut Collection,
-        recycle_len: usize,
-        recycled: &mut Option<ByteBuffer>,
-    ) -> Option<CollectionStats> {
-        self.collect_chunk_recycling_slice(roots.active_slice(), collection, recycle_len, recycled)
+        self.collect_chunk_recycling_slice(roots.active_slice(), collection, 0, &mut None)
     }
 
     pub(crate) fn collect_chunk_recycling_slice(

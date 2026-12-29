@@ -362,6 +362,7 @@ pub struct ShadowRoots {
 
 const _: () = assert!(std::mem::size_of::<ShadowRoots>() == 32);
 
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RootReplaceError {
     Capacity,

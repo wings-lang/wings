@@ -120,26 +120,23 @@ unsafe fn collect_escalated_inner(
         }
     }
 
-    let mut collection = {
-        // SAFETY: No other borrow of `pointer` is live.
-        let heap = unsafe { &mut *pointer };
-        heap.roots
-            .try_replace_encoded(active_roots)
-            .map_err(|err| match err {
-                crate::heap::RootReplaceError::Capacity => wings_abi::STATUS_STACK_EXHAUSTED,
-                crate::heap::RootReplaceError::Quota => STATUS_HEAP_EXHAUSTED,
-            })?;
-        heap.heap
-            .begin_collection(&heap.roots)
-            .map_err(|_| STATUS_INVALID_ROOT)?
-    };
+    // SAFETY: No other borrow of `pointer` is live.
+    let mut collection = unsafe { &*pointer }
+        .heap
+        .begin_major_collection_slice(active_roots)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
     loop {
         crate::execution::runtime_checkpoint(context, true)?;
         let finished = {
             // SAFETY: Borrow is re-established after `runtime_checkpoint` returns.
             let heap = unsafe { &mut *pointer };
             heap.heap
-                .collect_chunk_recycling(&heap.roots, &mut collection, recycle_len, &mut recycled)
+                .collect_chunk_recycling_slice(
+                    active_roots,
+                    &mut collection,
+                    recycle_len,
+                    &mut recycled,
+                )
                 .is_some()
         };
         if finished {
