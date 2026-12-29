@@ -4,54 +4,6 @@ use super::supervisor;
 use crate::lower::*;
 use wings_sema::project::Target;
 
-pub(crate) fn retain_called_procedures(program: &mut Program) -> Result<(), String> {
-    let mut called = vec![false; program.functions.len()];
-    let mut pending = vec![&program.initializer];
-    pending.extend(program.handlers.iter().map(|handler| &handler.function));
-    while let Some(body) = pending.pop() {
-        for instruction in &body.instructions {
-            if let Operation::Call { function, .. } = instruction.operation {
-                let seen = called
-                    .get_mut(function)
-                    .ok_or("unknown managed function call")?;
-                if !*seen {
-                    *seen = true;
-                    pending.push(&program.functions[function].function);
-                }
-            }
-        }
-    }
-    if called.iter().all(|live| *live) {
-        return Ok(());
-    }
-    let mut remap = vec![0; called.len()];
-    for (index, procedure) in std::mem::take(&mut program.functions)
-        .into_iter()
-        .enumerate()
-    {
-        if called[index] {
-            remap[index] = program.functions.len();
-            program.functions.push(procedure);
-        }
-    }
-    let handlers = program
-        .handlers
-        .iter_mut()
-        .map(|handler| &mut handler.function);
-    let functions = program.functions.iter_mut().map(|item| &mut item.function);
-    for body in std::iter::once(&mut program.initializer)
-        .chain(handlers)
-        .chain(functions)
-    {
-        for instruction in &mut body.instructions {
-            if let Operation::Call { function, .. } = &mut instruction.operation {
-                *function = remap[*function];
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn lower_app(analysis: &Analysis) -> Result<Vec<Program>, String> {
     if analysis.diagnostics.iter().any(|d| d.is_error()) {
         return Err("lowering requires a diagnostic-free analysis".into());

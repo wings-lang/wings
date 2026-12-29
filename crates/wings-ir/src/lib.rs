@@ -501,7 +501,9 @@ enum Region {
     Loop(usize, Vec<ValueType>, bool),
 }
 
+mod ops;
 mod validate;
+pub use ops::retain_called_procedures;
 pub use validate::operands;
 
 pub struct RootPlan {

@@ -116,7 +116,24 @@ pub fn operands(operation: &Operation) -> impl Iterator<Item = Register> + '_ {
         | Operation::IntToRequestId(value) => ([Some(value), None], &[], &[]),
         Operation::CompleteReply { handle, value } => ([Some(handle), Some(value)], &[], &[]),
         Operation::Fail(message) => ([message, None], &[], &[]),
-        _ => ([None, None], &[], &[]),
+        Operation::Constant(_)
+        | Operation::StringLiteral(_)
+        | Operation::BytesLiteral(_)
+        | Operation::State
+        | Operation::Argument(_)
+        | Operation::Collect
+        | Operation::EmptyInts
+        | Operation::MapEmpty(_)
+        | Operation::JsonNull
+        | Operation::JsonObject
+        | Operation::NullPid
+        | Operation::NullRequestId
+        | Operation::SelfPid
+        | Operation::StopSelf
+        | Operation::DeferReply
+        | Operation::SuperviseChildPid { .. }
+        | Operation::SuperviseDynamicCount
+        | Operation::PhiValue(_) => ([None, None], &[], &[]),
     };
     fixed
         .into_iter()
