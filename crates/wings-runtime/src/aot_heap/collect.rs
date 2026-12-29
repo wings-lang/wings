@@ -39,7 +39,7 @@ pub(super) unsafe fn collect_for_retry_recycling(
     let started = std::time::Instant::now();
     // SAFETY: `pointer` is valid and exclusively owned across this callback.
     let result = unsafe { collect_escalated_inner(context, state, recycle_len, pointer) };
-    crate::latency::GC_PAUSE.record(started.elapsed());
+    crate::latency::record_gc_pause(started.elapsed());
     // The imported root snapshot is only valid input for this one collection;
     // leaving it populated would permanently disqualify hibernation and
     // sole-leaf recycling (both guard on `roots.is_empty()`) after the first GC.

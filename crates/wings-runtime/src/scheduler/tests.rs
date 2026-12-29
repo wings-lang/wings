@@ -143,6 +143,7 @@ mod lifecycle;
 mod mailbox_accounting;
 mod p1_7_structures;
 mod queues;
+mod runtime_isolation;
 mod timers;
 mod workers;
 

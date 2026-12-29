@@ -434,7 +434,7 @@ impl SchedulerHandle {
             ask_timeout_lag,
             execution_slice: self.shared.latency.execution_slice.snapshot(),
             schedule_delay: self.shared.latency.schedule_delay.snapshot(),
-            gc_pause: crate::latency::GC_PAUSE.snapshot(),
+            gc_pause: self.shared.latency.gc_pause.snapshot(),
         }
     }
 

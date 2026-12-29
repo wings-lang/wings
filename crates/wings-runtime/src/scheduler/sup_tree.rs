@@ -434,6 +434,8 @@ impl Shared {
                 "supervisor nesting exceeds maximum depth {MAX_SUPERVISOR_DEPTH}"
             ));
         }
+        // SAFETY: `&self` outlives `_gc_scope` for the duration of `boot_supervisor`.
+        let _gc_scope = unsafe { crate::latency::GcPauseScope::enter(&self.latency.gc_pause) };
         let image = {
             let mut exec = sup_mailbox.exec_lock();
             exec.take_claimed_image(
