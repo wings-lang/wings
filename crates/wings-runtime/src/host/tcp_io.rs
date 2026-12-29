@@ -20,6 +20,7 @@ const CLOSE: u8 = 3;
 const TLS_CONNECT: u8 = 4;
 const TLS_REUSE: u8 = 5;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_CHUNK: usize = 16_384;
 
 mod policy;
 pub use policy::OutboundTcpPolicy;
@@ -469,15 +470,24 @@ impl Job {
             }
         };
         {
-            let mut buffer = [0u8; 16384];
-            let limit = self.limit.min(buffer.len());
+            let limit = self.limit.min(READ_CHUNK);
+            let mut buffer_charge = reserve(&self.account, limit)?;
+            let mut buffer = Vec::new();
+            buffer
+                .try_reserve_exact(limit)
+                .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
+            let capacity = buffer.capacity();
+            if capacity > limit {
+                buffer_charge.merge(reserve(&self.account, capacity - limit)?);
+            }
+            buffer.resize(limit, 0);
             let length = connection
                 .stream
                 .read(&mut buffer[..limit])
                 .await
                 .map_err(failed)?;
-            let response =
-                HostcallResponse::from_bytes(&self.account, self.limit, &buffer[..length])?;
+            buffer.truncate(length);
+            let response = HostcallResponse::from_reserved_vec(self.limit, buffer, buffer_charge)?;
             if length != 0 {
                 connection.last_read = Instant::now();
                 {

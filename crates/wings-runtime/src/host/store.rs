@@ -17,6 +17,7 @@ use crate::{AsyncHostCapability, HostcallContext, HostcallError, HostcallRespons
 
 pub const STORE_CAPABILITY: &str = "io.store";
 const MAX_BYTES: usize = MAX_HOSTCALL_PAYLOAD_BYTES;
+const SCRATCH_BYTES: usize = 2 * MAX_BYTES + 16 * 1024;
 #[cfg(test)]
 const TEMP_FILE: &str = ".wings-store.tmp";
 const KEY_LOCK_SHARDS: usize = 64;
@@ -188,7 +189,10 @@ impl StoreCapability {
         }
         let mut digest = [0; 8];
         let data_len = metadata.len() as usize - 8;
-        let mut data = vec![0; data_len];
+        let mut data = Vec::new();
+        data.try_reserve_exact(data_len)
+            .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
+        data.resize(data_len, 0);
         file.read_exact(&mut digest).map_err(failure)?;
         file.read_exact(&mut data).map_err(failure)?;
         if digest != checksum(key, &data) {
@@ -253,7 +257,7 @@ impl AsyncHostCapability for StoreCapability {
         let _scratch = context
             .account
             .reserve(Resources {
-                bytes: (2 * MAX_BYTES + 16 * 1024) as u64,
+                bytes: SCRATCH_BYTES as u64,
                 ..Resources::default()
             })
             .map_err(|e| HostcallError::ResourceExhausted(e.to_string()))?;
@@ -294,7 +298,10 @@ impl AsyncHostCapability for StoreCapability {
                 current.revision = expected
                     .checked_add(1)
                     .ok_or_else(|| failure("revision exhausted"))?;
-                let mut output = Vec::with_capacity((value.get().len() + 32).min(MAX_BYTES));
+                let mut output = Vec::new();
+                output
+                    .try_reserve_exact((value.get().len() + 32).min(MAX_BYTES))
+                    .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
                 let mut writer = BoundedVecWriter {
                     buf: &mut output,
                     limit: MAX_BYTES,
@@ -549,5 +556,85 @@ mod tests {
         assert!(run(r#"{"key":1,"expected":0,"value":42}"#).is_err());
         assert_eq!(fs::read(&path).unwrap(), original);
         assert_eq!(account.used(), Resources::default());
+    }
+
+    #[test]
+    fn scratch_reservation_boundary_covers_read_allocation_and_refunds() {
+        let (dir, account) = fixture("scratch-boundary");
+        let store = StoreCapability::open(&dir.0).unwrap();
+        let value = "x".repeat(512);
+        assert_eq!(
+            call(
+                &store,
+                &account,
+                &format!(r#"{{"key":1,"expected":0,"value":"{value}"}}"#)
+            )
+            .unwrap(),
+            "ok"
+        );
+        let out = call(&store, &account, r#"{"key":1}"#).unwrap();
+        let data_len = out.len() as u64;
+        assert_eq!(account.used(), Resources::default());
+
+        let tight_limits = Resources {
+            bytes: SCRATCH_BYTES as u64 + data_len,
+            ..Resources::default()
+        };
+        let tight = ResourceAccount::runtime(tight_limits)
+            .tenant(tight_limits)
+            .unwrap()
+            .process(tight_limits)
+            .unwrap();
+        assert_eq!(call(&store, &tight, r#"{"key":1}"#).unwrap(), out);
+        assert_eq!(tight.used(), Resources::default());
+
+        let below_limits = Resources {
+            bytes: SCRATCH_BYTES as u64 + data_len - 1,
+            ..Resources::default()
+        };
+        let below = ResourceAccount::runtime(below_limits)
+            .tenant(below_limits)
+            .unwrap()
+            .process(below_limits)
+            .unwrap();
+        assert!(matches!(
+            call(&store, &below, r#"{"key":1}"#),
+            Err(HostcallError::ResourceExhausted(_))
+        ));
+        assert_eq!(below.used(), Resources::default());
+
+        let write_limits = Resources {
+            bytes: SCRATCH_BYTES as u64 + 2,
+            ..Resources::default()
+        };
+        let write_account = ResourceAccount::runtime(write_limits)
+            .tenant(write_limits)
+            .unwrap()
+            .process(write_limits)
+            .unwrap();
+        assert_eq!(
+            call(
+                &store,
+                &write_account,
+                r#"{"key":2,"expected":0,"value":1}"#
+            )
+            .unwrap(),
+            "ok"
+        );
+        assert_eq!(write_account.used(), Resources::default());
+
+        let token = CancellationToken::default();
+        token.cancel();
+        let context = HostcallContext {
+            account: &tight,
+            cancellation: &token,
+            max_response_bytes: MAX_BYTES,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        assert_eq!(
+            store.execute(&context, br#"{"key":1}"#).err(),
+            Some(HostcallError::Cancelled)
+        );
+        assert_eq!(tight.used(), Resources::default());
     }
 }
