@@ -295,12 +295,7 @@ impl Manifest {
     pub fn validate(&self) -> Result<(), String> {
         let mut capabilities = HashSet::new();
         for requirement in &self.capabilities {
-            let name = &requirement.0;
-            if name.is_empty()
-                || name.len() > 128
-                || !name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+            if !wings_abi::valid_capability_name(&requirement.0)
                 || !capabilities.insert(requirement)
             {
                 return Err("invalid or duplicate actor capability".into());
@@ -334,7 +329,7 @@ impl Manifest {
                 "invalid named record state or external record signature".into(),
             );
         }
-        if self.init_parameters.len() > 64 {
+        if self.init_parameters.len() > wings_abi::MAX_PARAMETERS {
             return Err("invalid initializer parameter count".into());
         }
         {
@@ -394,7 +389,7 @@ impl Manifest {
         if self.target != host_target()? {
             return Err("artifact target does not match this runtime host".into());
         }
-        if !valid_name(&self.process) || self.handlers.len() > 128 {
+        if !valid_name(&self.process) || self.handlers.len() > wings_abi::MAX_HANDLERS {
             return Err("invalid process name or handler count".into());
         }
         if self.handlers.iter().any(|handler| {
@@ -414,7 +409,7 @@ impl Manifest {
         for handler in &self.handlers {
             if !valid_name(&handler.name)
                 || !names.insert(&handler.name)
-                || handler.parameters.len() > 64
+                || handler.parameters.len() > wings_abi::MAX_PARAMETERS
             {
                 return Err("invalid or duplicate handler name, or too many parameters".into());
             }
@@ -427,56 +422,18 @@ impl Manifest {
             if handler.is_system() && handler.public {
                 return Err("system handlers cannot be public".into());
             }
-            match handler.kind {
-                HandlerKind::Message => {
-                    if handler.reply.is_some()
-                        || handler.completion.is_some()
-                        || !handler.context.is_empty()
-                    {
-                        return Err("invalid Message handler metadata".into());
-                    }
-                }
-                HandlerKind::Request => {
-                    if handler.reply.is_none()
-                        || handler.completion.is_some()
-                        || !handler.context.is_empty()
-                    {
-                        return Err("invalid Request handler metadata".into());
-                    }
-                }
-                HandlerKind::Down => {
-                    if handler.reply.is_some()
-                        || handler.completion.is_some()
-                        || !handler.context.is_empty()
-                        || handler.source_parameters.is_some()
-                        || handler.parameters.len() != 2
-                        || handler.parameters[0].1 != ValueType::Pid
-                        || handler.parameters[1].1 != ValueType::Int
-                    {
-                        return Err("invalid Down handler signature".into());
-                    }
-                }
-                HandlerKind::Reply => {
-                    wings_abi::validate_reply_handler_signature(
-                        handler.completion,
-                        handler.reply,
-                        handler.source_parameters.is_some(),
-                        &handler.parameters,
-                        &handler.context,
-                        schemas,
-                    )?;
-                }
-                HandlerKind::Supervisor => {
-                    if self.supervisor.is_none()
-                        || handler.reply.is_some()
-                        || handler.completion.is_some()
-                        || !handler.context.is_empty()
-                        || handler.source_parameters.is_some()
-                    {
-                        return Err("invalid Supervisor handler metadata".into());
-                    }
-                }
-            }
+            wings_abi::validate_handler_metadata(
+                wings_abi::HandlerMetadataView {
+                    kind: handler.kind,
+                    reply: handler.reply,
+                    completion: handler.completion,
+                    has_source_parameters: handler.source_parameters.is_some(),
+                    parameters: &handler.parameters,
+                    context: &handler.context,
+                    has_supervisor: self.supervisor.is_some(),
+                },
+                schemas,
+            )?;
             if let Some(ValueType::RecordRef(schema)) = handler.reply {
                 wings_abi::expand_record_schema(schemas.records, schema)?;
             }
