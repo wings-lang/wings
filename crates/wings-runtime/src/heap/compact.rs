@@ -26,8 +26,11 @@ impl RecordHeap {
         {
             return false;
         }
-        // Skip relocation if any live map holds heap references inside shared
-        // `Arc<HamtNode>` trees.
+        // Count live maps holding heap references inside `HamtNodeRef` trees.
+        // Single ref-map compaction needs no auxiliary set; multiple persistent
+        // snapshots share HAMT subtrees and pre-reserve a visited set up front
+        // so OOM aborts compaction before mutating any slot.
+        let mut ref_maps = 0usize;
         for slot in self.slots.iter() {
             if slot.occupied
                 && slot.layout == MAP_LAYOUT
@@ -36,11 +39,11 @@ impl RecordHeap {
                 && stored.len() > 0
                 && (stored.key_is_str() || stored.val_is_ref())
             {
-                return false;
+                ref_maps += 1;
             }
         }
 
-        self.compact_for_shrink_relocate(old_cap, target_cap, root)
+        self.compact_for_shrink_relocate(old_cap, target_cap, ref_maps, root)
     }
 
     /// Out-of-line relocation body so `AotHeap::hibernate` and the early-exit
@@ -54,8 +57,20 @@ impl RecordHeap {
         &mut self,
         old_cap: usize,
         target_cap: usize,
+        ref_maps: usize,
         root: &mut Option<HeapRef>,
     ) -> bool {
+        let mut visited_map_nodes = if ref_maps >= 2 {
+            let max_nodes =
+                (self.map_bytes as usize / super::map_node::HAMT_NODE_HEADER_BYTES).max(1);
+            let mut set = std::collections::HashSet::new();
+            if set.try_reserve(max_nodes).is_err() {
+                return false;
+            }
+            Some(set)
+        } else {
+            None
+        };
         let mut remap = [0u16; MAX_RECORDS];
         let mut dst_cursor = 0usize;
         let mut moved = false;
@@ -131,10 +146,28 @@ impl RecordHeap {
             Some((u64::from(slots[dst_idx].generation) << 32) | (dst_idx as u64))
         }
 
-        // Rewrite internal record references pointing to relocated high slots.
+        // Rewrite internal record references and shared HAMT map references
+        // pointing to relocated high slots.
         for idx in 0..target_cap {
             let slot = self.slots[idx];
-            if !slot.occupied || matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT | MAP_LAYOUT) {
+            if !slot.occupied || matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT) {
+                continue;
+            }
+            if slot.layout == MAP_LAYOUT {
+                if ref_maps > 0
+                    && let Some(map_idx) = slot.extra.map_index()
+                    && let Some(stored) = self.maps.get(map_idx)
+                {
+                    let slots = &self.slots;
+                    // SAFETY: `&mut self` grants exclusive ownership of every `StoredMap`
+                    // and `HamtNodeRef` in this heap; `visited_map_nodes` prevents
+                    // remapping any shared HAMT node more than once across snapshots.
+                    unsafe {
+                        stored.remap_refs_exclusive(&mut visited_map_nodes, &mut |encoded| {
+                            remap_encoded(&remap, slots, target_cap, encoded)
+                        });
+                    }
+                }
                 continue;
             }
             if slot.layout == INT_SLICE_LAYOUT {
@@ -161,6 +194,27 @@ impl RecordHeap {
                             .overflow_index()
                             .expect("wide record overflow handle");
                         self.overflow.get_mut(ov_idx)[field - INLINE_RECORD_FIELDS] = new_encoded;
+                    }
+                }
+            }
+        }
+
+        // If any unmoved map slot stayed at `>= target_cap` (e.g. exhausted low
+        // generations), remap its references to moved high slots too.
+        if ref_maps > 0 {
+            for idx in target_cap..old_cap {
+                let slot = self.slots[idx];
+                if slot.occupied
+                    && slot.layout == MAP_LAYOUT
+                    && let Some(map_idx) = slot.extra.map_index()
+                    && let Some(stored) = self.maps.get(map_idx)
+                {
+                    let slots = &self.slots;
+                    // SAFETY: Same exclusive `&mut self` ownership invariant.
+                    unsafe {
+                        stored.remap_refs_exclusive(&mut visited_map_nodes, &mut |encoded| {
+                            remap_encoded(&remap, slots, target_cap, encoded)
+                        });
                     }
                 }
             }
@@ -326,6 +380,226 @@ mod tests {
         assert_eq!(heap.get(r3, 0).unwrap(), RecordValue::Int(333));
 
         drop((roots, heap, process, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn compact_for_shrink_remaps_shared_hamt_string_and_ref_maps_across_versions_and_gc() {
+        use super::map::{
+            FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, fnv1a_finish, fnv1a_update,
+        };
+
+        let limits = Resources {
+            bytes: 8 << 20,
+            processes: 4,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let process = tenant.process_accounted(limits).unwrap();
+
+        let alloc_str = |heap: &mut RecordHeap, text: &str| -> HeapRef {
+            let mut raw = heap.prepare_bytes(text.len()).unwrap();
+            raw.as_mut_vec().extend_from_slice(text.as_bytes());
+            let mut buf = Some(raw);
+            let mut cursor = 0usize;
+            loop {
+                if let Some(r) = heap
+                    .allocate_string_chunk(&mut buf, text.chars().count(), &mut cursor)
+                    .unwrap()
+                {
+                    return r;
+                }
+            }
+        };
+        let hash_str = |text: &str| fnv1a_finish(fnv1a_update(FNV_OFFSET, text.as_bytes()));
+        let insert_str_ref = |heap: &mut RecordHeap,
+                              current: Option<HeapRef>,
+                              key_text: &str,
+                              val_ref: HeapRef|
+         -> HeapRef {
+            let k_ref = alloc_str(heap, key_text);
+            let flags = MAP_FLAG_KEY_STR | MAP_FLAG_VAL_REF;
+            let next = {
+                let empty = StoredMap::empty(flags);
+                let base = current.map(|r| heap.map(r).unwrap()).unwrap_or(&empty);
+                let mut eq = |left: u64, right: u64| {
+                    let lr = heap.import_reference(left).map_err(|_| 1u32)?;
+                    let rr = heap.import_reference(right).map_err(|_| 1u32)?;
+                    Ok(heap.string_bytes(lr).map_err(|_| 1u32)?
+                        == heap.string_bytes(rr).map_err(|_| 1u32)?)
+                };
+                PreparedMap::from_insert(
+                    base,
+                    MapEntry {
+                        hash: hash_str(key_text),
+                        key: k_ref.encoded(),
+                        value: val_ref.encoded(),
+                    },
+                    &process,
+                    &mut eq,
+                )
+                .unwrap()
+            };
+            let mut pending = Some(next);
+            let mut cursor = 0usize;
+            loop {
+                if let Some(r) = heap.allocate_map_chunk(&mut pending, &mut cursor).unwrap() {
+                    return r;
+                }
+            }
+        };
+
+        // Part 1: Single small str->ref map at high slot shrinks 512 -> 8 (freeing >95% table).
+        {
+            let mut heap = RecordHeap::new_elastic(&process, 8, 512, 4).unwrap();
+            let leaf = heap.register_layout(&[FieldType::Int]).unwrap();
+            let mut roots = ShadowRoots::new(&heap, 8).unwrap();
+            for i in 0..400 {
+                let _ = heap.allocate(leaf, &[RecordValue::Int(i)]).unwrap();
+            }
+            assert_eq!(heap.stats().capacity, 512);
+            let v_ref = heap.allocate(leaf, &[RecordValue::Int(777)]).unwrap();
+            let map_ref = insert_str_ref(&mut heap, None, "sole-key", v_ref);
+            assert!(map_ref.slot >= 400);
+
+            roots.replace(&[Some(map_ref)]);
+            let _ = heap.collect(&roots).unwrap();
+            roots.replace(&[]);
+
+            let before_bytes = process.used().bytes;
+            let mut committed = Some(map_ref);
+            assert!(heap.compact_for_shrink(&mut committed));
+            assert!(heap.shrink_idle().unwrap());
+            assert_eq!(heap.stats().capacity, 8);
+            assert!(before_bytes - process.used().bytes >= 16_000);
+
+            let shrunk_map = committed.unwrap();
+            assert!(shrunk_map.slot < 8);
+            let probe_k = alloc_str(&mut heap, "sole-key");
+            let found = {
+                let mut eq = |l: u64, r: u64| {
+                    let lr = heap.import_reference(l).map_err(|_| 1u32)?;
+                    let rr = heap.import_reference(r).map_err(|_| 1u32)?;
+                    Ok(heap.string_bytes(lr).map_err(|_| 1u32)?
+                        == heap.string_bytes(rr).map_err(|_| 1u32)?)
+                };
+                heap.map(shrunk_map)
+                    .unwrap()
+                    .lookup(hash_str("sole-key"), probe_k.encoded(), &mut eq)
+                    .unwrap()
+                    .unwrap()
+            };
+            let found_ref = heap.import_reference(found).unwrap();
+            assert_eq!(heap.get(found_ref, 0).unwrap(), RecordValue::Int(777));
+            drop((roots, heap));
+        }
+
+        // Part 2: Two persistent map versions sharing HAMT Branch subtrees at high slots.
+        {
+            let mut heap = RecordHeap::new_elastic(&process, 8, 512, 4).unwrap();
+            let leaf = heap.register_layout(&[FieldType::Int]).unwrap();
+            let pair = heap
+                .register_layout(&[FieldType::Ref, FieldType::Ref])
+                .unwrap();
+            let mut roots = ShadowRoots::new(&heap, 16).unwrap();
+            for i in 0..380 {
+                let _ = heap.allocate(leaf, &[RecordValue::Int(i)]).unwrap();
+            }
+            assert_eq!(heap.stats().capacity, 512);
+
+            let mut v1: Option<HeapRef> = None;
+            for i in 0..24i64 {
+                let val = heap.allocate(leaf, &[RecordValue::Int(i * 10)]).unwrap();
+                v1 = Some(insert_str_ref(&mut heap, v1, &format!("k-{i:02}"), val));
+            }
+            let v1 = v1.unwrap();
+            assert!(v1.slot >= 380);
+
+            // Derive v2 sharing most HAMT branches with v1 while updating 3 keys and adding 2.
+            let mut v2 = v1;
+            for i in [0i64, 11, 23] {
+                let val = heap.allocate(leaf, &[RecordValue::Int(1000 + i)]).unwrap();
+                v2 = insert_str_ref(&mut heap, Some(v2), &format!("k-{i:02}"), val);
+            }
+            for i in [24i64, 25] {
+                let val = heap.allocate(leaf, &[RecordValue::Int(2000 + i)]).unwrap();
+                v2 = insert_str_ref(&mut heap, Some(v2), &format!("k-{i:02}"), val);
+            }
+            let both = heap
+                .allocate(pair, &[RecordValue::Ref(v1), RecordValue::Ref(v2)])
+                .unwrap();
+
+            roots.replace(&[Some(both)]);
+            let _ = heap.collect(&roots).unwrap();
+            roots.replace(&[]);
+            assert_eq!(heap.stats().capacity, 512);
+
+            let mut committed = Some(both);
+            assert!(heap.compact_for_shrink(&mut committed));
+            assert!(heap.shrink_idle().unwrap());
+            assert!(heap.stats().capacity <= 128);
+
+            let verify_both = |heap: &mut RecordHeap, root_pair: HeapRef| {
+                let RecordValue::Ref(m1) = heap.get(root_pair, 0).unwrap() else {
+                    panic!("expected v1 map ref");
+                };
+                let RecordValue::Ref(m2) = heap.get(root_pair, 1).unwrap() else {
+                    panic!("expected v2 map ref");
+                };
+                let lookup_val =
+                    |heap: &mut RecordHeap, map_r: HeapRef, key: &str| -> Option<i64> {
+                        let probe_k = alloc_str(heap, key);
+                        let found = {
+                            let mut eq = |l: u64, r: u64| {
+                                let lr = heap.import_reference(l).map_err(|_| 1u32)?;
+                                let rr = heap.import_reference(r).map_err(|_| 1u32)?;
+                                Ok(heap.string_bytes(lr).map_err(|_| 1u32)?
+                                    == heap.string_bytes(rr).map_err(|_| 1u32)?)
+                            };
+                            heap.map(map_r)
+                                .unwrap()
+                                .lookup(hash_str(key), probe_k.encoded(), &mut eq)
+                                .unwrap()
+                        }?;
+                        let vr = heap.import_reference(found).unwrap();
+                        let RecordValue::Int(n) = heap.get(vr, 0).unwrap() else {
+                            panic!("expected int leaf");
+                        };
+                        Some(n)
+                    };
+                for i in 0..24i64 {
+                    let k = format!("k-{i:02}");
+                    assert_eq!(lookup_val(heap, m1, &k), Some(i * 10), "v1 mismatch {k}");
+                    let expected_v2 = if matches!(i, 0 | 11 | 23) {
+                        1000 + i
+                    } else {
+                        i * 10
+                    };
+                    assert_eq!(
+                        lookup_val(heap, m2, &k),
+                        Some(expected_v2),
+                        "v2 mismatch {k}"
+                    );
+                }
+                assert_eq!(lookup_val(heap, m1, "k-24"), None);
+                assert_eq!(lookup_val(heap, m2, "k-24"), Some(2024));
+                assert_eq!(lookup_val(heap, m2, "k-25"), Some(2025));
+            };
+
+            let new_both = committed.unwrap();
+            verify_both(&mut heap, new_both);
+
+            // Run a post-compaction Major GC and re-verify every key/value in both versions.
+            roots.replace(&[Some(new_both)]);
+            let _ = heap.collect(&roots).unwrap();
+            roots.replace(&[]);
+            verify_both(&mut heap, new_both);
+
+            drop((roots, heap));
+        }
+
+        drop((process, tenant));
         assert_eq!(runtime.used(), Resources::default());
     }
 }

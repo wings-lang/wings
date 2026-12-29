@@ -1,8 +1,22 @@
 use super::map::{MAX_MAP_ENTRIES, MapEntry, NodeKind, bucket, build_hamt_bulk, next_shift};
 use super::map_insert::replace_shared_path;
-use super::map_node::{HamtNodeRef, InplaceReplace};
+use super::map_node::HamtNodeRef;
 use super::map_storage::{PreparedMap, StoredMap};
 use crate::{Reservation, ResourceAccount};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InplaceReplace {
+    Full,
+    Partial {
+        reused_ancestors: u32,
+        copied_nodes: u32,
+    },
+    PartialFallback {
+        shared_depth: u32,
+    },
+    MissingKey,
+    Shared(u32),
+}
 
 impl PreparedMap {
     pub(crate) fn from_bulk_entries(
@@ -36,9 +50,68 @@ impl StoredMap {
             root.visit_all(visit);
         }
     }
+
+    /// Rewrites `HeapRef` keys and/or values across this map's HAMT nodes in
+    /// place while skipping nodes already remapped via another persistent
+    /// snapshot in `visited`.
+    ///
+    /// # Safety
+    /// Caller must hold exclusive `&mut RecordHeap` access so no aliased
+    /// references to any shared `HamtNodeHeader` exist.
+    pub(super) unsafe fn remap_refs_exclusive(
+        &self,
+        visited: &mut Option<std::collections::HashSet<usize>>,
+        remap: &mut impl FnMut(u64) -> Option<u64>,
+    ) {
+        let key_is_str = self.key_is_str();
+        let val_is_ref = self.val_is_ref();
+        if (!key_is_str && !val_is_ref) || self.len == 0 {
+            return;
+        }
+        if let Some(root) = &self.root {
+            // SAFETY: Caller guarantees exclusive `&mut RecordHeap` ownership.
+            unsafe { root.remap_refs_exclusive(key_is_str, val_is_ref, visited, remap) };
+        }
+    }
 }
 
 impl HamtNodeRef {
+    /// # Safety
+    /// Caller must hold exclusive `&mut RecordHeap` access over every
+    /// `StoredMap` sharing nodes in this subtree.
+    pub(super) unsafe fn remap_refs_exclusive(
+        &self,
+        key_is_str: bool,
+        val_is_ref: bool,
+        visited: &mut Option<std::collections::HashSet<usize>>,
+        remap: &mut impl FnMut(u64) -> Option<u64>,
+    ) {
+        if let Some(seen) = visited.as_mut()
+            && !seen.insert(self.raw_addr())
+        {
+            return;
+        }
+        let (base, len) = self.entries_raw_mut();
+        for idx in 0..len {
+            // SAFETY: Exclusive `&mut RecordHeap` guarantees no aliased reads or
+            // writes to `HamtNodeHeader` payload entries exist while remapping.
+            unsafe {
+                let entry = &mut *base.add(idx);
+                if key_is_str && let Some(new_key) = remap(entry.key) {
+                    entry.key = new_key;
+                }
+                if val_is_ref && let Some(new_val) = remap(entry.value) {
+                    entry.value = new_val;
+                }
+            }
+        }
+        if self.kind() == NodeKind::Branch {
+            for child in self.branch_children() {
+                // SAFETY: Same exclusive `&mut RecordHeap` invariant holds for every child.
+                unsafe { child.remap_refs_exclusive(key_is_str, val_is_ref, visited, remap) };
+            }
+        }
+    }
     pub(crate) fn lookup(
         &self,
         hash: u64,
