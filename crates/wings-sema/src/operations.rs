@@ -134,3 +134,15 @@ pub const OPERATIONS: &[Operation] = &[
 ];
 
 pub const DEFER_REPLY: &str = "defer_reply() -> ReplyTo<T>";
+
+/// Built-in non-method effect/control function signatures shared with `wings-lsp`.
+pub const BUILTIN_FUNCTION_SIGNATURES: &[(&str, &str)] = &[
+    ("gc", "() -> ()"),
+    ("fail", "([str]) -> !"),
+    ("spawn", "Actor() -> pid<Actor>"),
+    ("hostcall", "(str, bytes, duration) -> bytes"),
+    (
+        "hostcall_async",
+        "(str, bytes, duration, then: handler(ctx...)) -> req",
+    ),
+];

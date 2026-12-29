@@ -57,3 +57,26 @@ fn member_completion_hides_join_on_non_string_lists() {
             .any(|item| item["detail"] == "[T].len() -> int")
     );
 }
+
+#[test]
+fn builtin_effect_signatures_match_sema_definitions() {
+    let text = "actor Main { on run() {} }";
+    let mut server = server();
+    open_clean(&mut server, text);
+    let response = query_at(
+        &mut server,
+        "textDocument/completion",
+        text,
+        text.find("{}").unwrap() + 1,
+    );
+    let items = response["result"]["items"].as_array().unwrap();
+    for &(name, detail) in wings_sema::operations::BUILTIN_FUNCTION_SIGNATURES {
+        let item = items.iter().find(|i| i["label"] == name).unwrap();
+        assert_eq!(item["kind"], 3);
+        assert_eq!(item["detail"], detail);
+    }
+    assert_eq!(
+        items.iter().filter(|i| i["label"] == "defer_reply").count(),
+        1
+    );
+}

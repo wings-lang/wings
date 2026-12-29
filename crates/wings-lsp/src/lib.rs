@@ -356,16 +356,7 @@ impl Server {
                         {
                             labels.insert(ty.to_owned(), json!({ "label": ty, "kind": 7 }));
                         }
-                        for (name, detail) in [
-                            ("gc", "() -> ()"),
-                            ("fail", "([str]) -> !"),
-                            ("spawn", "Actor() -> pid<Actor>"),
-                            ("hostcall", "(str, bytes, int) -> bytes"),
-                            (
-                                "hostcall_async",
-                                "(str, bytes, int, then: handler(ctx...)) -> req",
-                            ),
-                        ] {
+                        for &(name, detail) in wings_sema::operations::BUILTIN_FUNCTION_SIGNATURES {
                             labels.insert(
                                 name.to_owned(),
                                 json!({ "label": name, "kind": 3, "detail": detail }),
