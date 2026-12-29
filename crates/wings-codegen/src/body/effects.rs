@@ -125,12 +125,20 @@ fn emit_effect_call(
             Operation::CancelTimer(_) => (wings_abi::EFFECT_CANCEL_TIMER, 0, &[], &[]),
             Operation::Demonitor(_) => (wings_abi::EFFECT_DEMONITOR, 0, &[], &[]),
             Operation::DeferReply => (wings_abi::EFFECT_DEFER_REPLY, 0, &[], &[]),
-            Operation::CompleteReply { value, .. } => (
-                wings_abi::EFFECT_COMPLETE_REPLY,
-                0,
-                std::slice::from_ref(value),
-                &[],
-            ),
+            Operation::CompleteReply { value, .. } => {
+                let handler = match function.instructions[*value].ty {
+                    wings_abi::ValueType::RecordRef(schema) => {
+                        wings_abi::encode_complete_reply_record(schema) as usize
+                    }
+                    _ => 0,
+                };
+                (
+                    wings_abi::EFFECT_COMPLETE_REPLY,
+                    handler,
+                    std::slice::from_ref(value),
+                    &[],
+                )
+            }
             Operation::SuperviseSpawn {
                 child,
                 actor,

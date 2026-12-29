@@ -398,6 +398,7 @@ fn try_ask_rejection_leaves_no_request_slot_or_quota_reservation() {
         timeout_ms,
         lists: ListPayload::default(),
         bytes: BytePayload::default(),
+        record: None,
     };
 
     let usage = || {

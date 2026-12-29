@@ -55,6 +55,7 @@ fn running_workers_keep_delivered_timeout_ticket_while_target_cannot_start() {
                     timeout_ms: if cancel { 60000 } else { 0 },
                     lists: ListPayload::default(),
                     bytes: BytePayload::default(),
+                    record: None,
                 };
                 let (status, capability) = handle.shared.effect(owner, effect(), 32, &pool);
                 assert_eq!(status, wings_abi::STATUS_OK);

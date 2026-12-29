@@ -142,6 +142,10 @@ impl RecordReply {
         })
     }
 
+    pub(crate) fn root_schema(&self) -> u16 {
+        self.inner.root
+    }
+
     pub fn schema(&self) -> &RecordSchema {
         &self.inner.schemas.records[usize::from(self.inner.root)]
     }

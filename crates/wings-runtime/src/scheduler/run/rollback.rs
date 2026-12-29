@@ -335,6 +335,7 @@ mod tests {
                         arguments: &[42],
                         lists: crate::message_values::ListPayload::default(),
                         bytes: crate::message_values::BytePayload::default(),
+                        record: None,
                     },
                 ),
                 (wings_abi::STATUS_OK, 0)
@@ -472,6 +473,7 @@ mod tests {
                     arguments: &[77],
                     lists: crate::message_values::ListPayload::default(),
                     bytes: crate::message_values::BytePayload::default(),
+                    record: None,
                 },
             ),
             (wings_abi::STATUS_OK, 1)
@@ -487,6 +489,7 @@ mod tests {
                     arguments: &[55],
                     lists: crate::message_values::ListPayload::default(),
                     bytes: crate::message_values::BytePayload::default(),
+                    record: None,
                 },
             ),
             (wings_abi::STATUS_OK, 1)

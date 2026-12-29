@@ -91,6 +91,7 @@ pub(crate) struct ProcessEffect {
     pub timeout_ms: i64,
     pub lists: ListPayload,
     pub bytes: BytePayload,
+    pub record: Option<crate::RecordReply>,
 }
 
 pub use inspect::{ExecutionFault, ExecutionPhase, ExecutionSnapshot};

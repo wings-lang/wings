@@ -198,6 +198,7 @@ pub(super) struct DeferredReplyPayload<'a> {
     pub arguments: &'a [i64],
     pub lists: crate::message_values::ListPayload,
     pub bytes: crate::message_values::BytePayload,
+    pub record: Option<crate::RecordReply>,
 }
 
 impl Shared {
@@ -213,6 +214,7 @@ impl Shared {
             arguments,
             mut lists,
             bytes,
+            record,
         } = payload;
         let Some(id) = wings_abi::decode_reply_handle(self.identity, handle_cap) else {
             return (wings_abi::STATUS_OK, 0);
@@ -305,6 +307,19 @@ impl Shared {
                     RequestOutcome::Failed
                 }
             }
+            ValueType::RecordRef(expected_schema) => match record {
+                Some(val)
+                    if wings_abi::equivalent_types(
+                        val.schema_set(),
+                        ValueType::RecordRef(val.root_schema()),
+                        mailbox.inner.module.manifest().schema_set(),
+                        ValueType::RecordRef(expected_schema),
+                    ) =>
+                {
+                    RequestOutcome::ReplyRecord(val)
+                }
+                _ => RequestOutcome::Failed,
+            },
             _ => RequestOutcome::Failed,
         };
         entry
@@ -662,6 +677,7 @@ mod tests {
                     arguments: &[ListPayload::encode(0, 3)],
                     lists: inline_lists,
                     bytes: BytePayload::default(),
+                    record: None,
                 },
             ),
             (wings_abi::STATUS_OK, 1)
@@ -714,6 +730,7 @@ mod tests {
                     arguments: &[ListPayload::encode(0, 2)],
                     lists: shared_lists,
                     bytes: BytePayload::default(),
+                    record: None,
                 },
             ),
             (wings_abi::STATUS_OK, 1)
@@ -765,6 +782,7 @@ mod tests {
                     arguments: &[ListPayload::encode(0, 0)],
                     lists: typed_lists,
                     bytes: BytePayload::default(),
+                    record: None,
                 },
             ),
             (wings_abi::STATUS_OK, 1)
@@ -811,6 +829,7 @@ mod tests {
                     arguments: &[ListPayload::encode(0, 0)],
                     lists: empty_lists,
                     bytes: BytePayload::default(),
+                    record: None,
                 },
             ),
             (wings_abi::STATUS_OK, 1)
@@ -823,6 +842,141 @@ mod tests {
         drop((
             req_inline, req_shared, req_typed, req_empty, mailbox, account, handle, scheduler,
             tenant,
+        ));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn deferred_record_reply_delivers_payload_and_cleans_up_on_cancel_or_replay() {
+        use crate::host::values::HostMessage;
+        use crate::message_values::{BytePayload, ListPayload};
+        use crate::{RecordReply, Scheduler, SchedulerConfig};
+        use wings_abi::RecordSchema;
+
+        let limits = Resources {
+            bytes: 32 << 20,
+            processes: 4,
+            messages: 8,
+            requests: 8,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let scheduler = Scheduler::new(
+            &tenant,
+            SchedulerConfig {
+                workers: 1,
+                capacity: 2,
+                requests: 4,
+                ..SchedulerConfig::default()
+            },
+        )
+        .unwrap();
+        let handle = scheduler.handle();
+        let mut module = super::super::tests::module();
+        {
+            let data = Arc::get_mut(&mut module.inner).unwrap();
+            data.manifest.schemas.records = vec![RecordSchema {
+                name: "Pair".into(),
+                fields: vec![("a".into(), ValueType::Int), ("b".into(), ValueType::Bool)],
+            }];
+            data.manifest.validate().unwrap();
+        }
+        let owner = handle.spawn_with_heap(&module, limits, 4).unwrap();
+        let mailbox: SharedMailbox = (*handle
+            .shared
+            .lock()
+            .actor(handle.shared.identity, owner)
+            .unwrap()
+            .mailbox)
+            .clone();
+        let account = mailbox.inner.account.clone();
+        let make_record = |a: i64, b: bool| {
+            let lease =
+                RecordReply::reserve_shared(&account, 0, module.shared_type_schemas()).unwrap();
+            let mut arguments = [0i64; 64];
+            arguments[0] = a;
+            arguments[1] = i64::from(b);
+            let msg = HostMessage {
+                arguments,
+                count: 2,
+                lists: ListPayload::default(),
+                bytes: BytePayload::default(),
+            };
+            RecordReply::from_parts(lease, msg).unwrap()
+        };
+        let start_deferred = || {
+            let (req, pub_handle) = handle
+                .shared
+                .replies
+                .start(
+                    Instant::now() + Duration::from_secs(30),
+                    &account,
+                    ValueType::RecordRef(0),
+                )
+                .unwrap();
+            let reply = Reply::external(pub_handle);
+            let (slot, generation) = reply.external_parts().unwrap();
+            let (cap, cancel) = handle
+                .shared
+                .deferred_replies
+                .insert(owner, &account, reply, ValueType::RecordRef(0))
+                .unwrap();
+            assert!(
+                handle
+                    .shared
+                    .replies
+                    .attach_deferred(slot, generation, cancel)
+            );
+            (req, cap)
+        };
+        let complete_record = |cap: i64, rec: RecordReply| {
+            handle.shared.complete_deferred_reply(
+                owner,
+                &mailbox,
+                None,
+                cap,
+                DeferredReplyPayload {
+                    arguments: &[],
+                    lists: ListPayload::default(),
+                    bytes: BytePayload::default(),
+                    record: Some(rec),
+                },
+            )
+        };
+
+        // 1. Successful deferred record reply + replay returns 0.
+        let (mut req_ok, cap_ok) = start_deferred();
+        assert_eq!(
+            complete_record(cap_ok, make_record(42, true)),
+            (wings_abi::STATUS_OK, 1)
+        );
+        assert_eq!(
+            complete_record(cap_ok, make_record(99, false)),
+            (wings_abi::STATUS_OK, 0)
+        );
+        match req_ok.try_take().unwrap() {
+            Some(RequestOutcome::ReplyRecord(rec)) => {
+                assert_eq!(rec.schema().name, "Pair");
+                assert_eq!(rec.leaf_types(), &[ValueType::Int, ValueType::Bool]);
+            }
+            other => panic!("expected ReplyRecord, got {other:?}"),
+        }
+
+        // 2. Cancelled before reply: handle removed and late record payload dropped cleanly.
+        let (mut req_cancel, cap_cancel) = start_deferred();
+        req_cancel.cancel().unwrap();
+        assert_eq!(
+            req_cancel.try_take().unwrap(),
+            Some(RequestOutcome::Cancelled)
+        );
+        assert_eq!(handle.shared.deferred_replies.pending_count(), 0);
+        assert_eq!(
+            complete_record(cap_cancel, make_record(7, false)),
+            (wings_abi::STATUS_OK, 0)
+        );
+
+        drop((
+            req_ok, req_cancel, mailbox, account, handle, scheduler, module, tenant,
         ));
         assert_eq!(runtime.used(), Resources::default());
     }

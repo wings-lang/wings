@@ -21,6 +21,7 @@ pub(crate) struct SharedAotLayouts {
     named: Arc<[NamedLayout]>,
     list_schemas: Arc<[wings_abi::ValueType]>,
     map_schemas: Arc<[wings_abi::MapSchema]>,
+    type_schemas: Arc<wings_abi::TypeSchemas>,
     init_template: std::sync::OnceLock<Option<crate::heap::InitHeapTemplate>>,
 }
 
@@ -98,11 +99,17 @@ impl SharedAotLayouts {
                 count: record.fields.len(),
             });
         }
+        let type_schemas = Arc::new(wings_abi::TypeSchemas {
+            records: schemas.records.to_vec(),
+            lists: schemas.lists.to_vec(),
+            maps: schemas.maps.to_vec(),
+        });
         Ok(Arc::new(Self {
             schemas: heap_schemas.into_boxed_slice(),
             named: Arc::from(named),
             list_schemas: Arc::from(schemas.lists),
             map_schemas: Arc::from(schemas.maps),
+            type_schemas,
             init_template: std::sync::OnceLock::new(),
         }))
     }
@@ -338,6 +345,11 @@ impl AotHeap {
     #[inline]
     fn map_schemas(&self) -> &[wings_abi::MapSchema] {
         &self.heap.shared_layouts().map_schemas
+    }
+
+    #[inline]
+    pub(crate) fn shared_type_schemas(&self) -> Arc<wings_abi::TypeSchemas> {
+        Arc::clone(&self.heap.shared_layouts().type_schemas)
     }
 
     #[inline]

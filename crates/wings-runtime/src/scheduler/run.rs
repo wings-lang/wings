@@ -446,6 +446,7 @@ pub(super) fn dispatch_suspended_effect(
                         arguments: effect.arguments.as_slice(),
                         lists: effect.lists,
                         bytes: effect.bytes,
+                        record: effect.record,
                     },
                 );
                 task.acknowledge_effect(status, ok);

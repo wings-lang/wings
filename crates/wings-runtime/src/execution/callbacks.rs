@@ -255,10 +255,56 @@ unsafe fn prepare_effect_checkpoint(
     let decoded = wings_abi::DecodedEffectOp::try_from(request.operation)
         .map_err(|_| wings_abi::STATUS_INVALID_CONTROL)?;
     // SAFETY: `context` is the active handler's valid `ScalarContext`; `request` was validated non-null.
-    let (context, (copied, lists, bytes, completion_ctx)) = unsafe {
+    let (context, (copied, lists, bytes, completion_ctx, record)) = unsafe {
         let context = &mut *context;
         AotHeap::sync_from_context_ptr(context);
-        let payload = copy_effect_payload(context, decoded, request)?;
+        let payload = if decoded.op == wings_abi::EffectOp::CompleteReply {
+            match wings_abi::decode_complete_reply_record(request.handler) {
+                Ok(Some(schema)) => {
+                    if request.count != 1
+                        || request.context_count != 0
+                        || (request.list_mask | request.bytes_mask | request.string_mask) != 0
+                        || request.arguments.is_null()
+                    {
+                        return Err(wings_abi::STATUS_INVALID_CONTROL);
+                    }
+                    let encoded = *request.arguments;
+                    let schemas = context
+                        .heap_data
+                        .cast::<AotHeap>()
+                        .as_ref()
+                        .ok_or(wings_abi::STATUS_INVALID_CONTROL)?
+                        .shared_type_schemas();
+                    let root_slot = encoded as u64;
+                    let prev_roots = context.roots;
+                    let frame = wings_abi::ShadowFrame {
+                        previous: prev_roots,
+                        slots: &root_slot,
+                        count: 1,
+                    };
+                    context.roots = &frame;
+                    let exported =
+                        crate::aot_heap::export_record_reply(context, encoded, schema, schemas);
+                    context.roots = prev_roots;
+                    let record = exported?;
+                    (
+                        MessageArguments::default(),
+                        ListPayload::default(),
+                        BytePayload::default(),
+                        None,
+                        Some(record),
+                    )
+                }
+                Ok(None) => {
+                    let (c, l, b, ctx) = copy_effect_payload(context, decoded, request)?;
+                    (c, l, b, ctx, None)
+                }
+                Err(status) => return Err(status),
+            }
+        } else {
+            let (c, l, b, ctx) = copy_effect_payload(context, decoded, request)?;
+            (c, l, b, ctx, None)
+        };
         (context, payload)
     };
     let boxed_effect = {
@@ -280,6 +326,7 @@ unsafe fn prepare_effect_checkpoint(
                 timeout_ms: request.timeout_ms,
                 lists,
                 bytes,
+                record,
             });
             Box::from_raw(pointer)
         }
