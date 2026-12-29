@@ -402,4 +402,29 @@ impl FastSlot {
         }
         Some(f(&mailbox))
     }
+
+    /// Runs `f` directly under the RCU epoch when `detach_for_copy` is `false`
+    /// (preserving zero-refcount scalar sends), or clones the `SharedMailbox`
+    /// inside a short RCU critical section and executes `f` outside it when
+    /// `detach_for_copy` is `true` so heap-payload copies do not stall
+    /// cross-scheduler retirement.
+    #[inline]
+    pub(in crate::scheduler) fn with_mailbox_or_owned<R>(
+        &self,
+        generation: u32,
+        observation: Option<&locks::ContentionCounters>,
+        detach_for_copy: bool,
+        f: impl FnOnce(&SharedMailbox) -> R,
+    ) -> Option<R> {
+        if detach_for_copy {
+            let owned = self
+                .with_mailbox(generation, observation, |mb| {
+                    (!mb.is_stopping() && !mb.is_retired()).then(|| mb.clone())
+                })
+                .flatten()?;
+            Some(f(&owned))
+        } else {
+            self.with_mailbox(generation, observation, f)
+        }
+    }
 }

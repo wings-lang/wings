@@ -84,6 +84,15 @@ impl SchedulerHandle {
             ))
     }
 
+    fn has_heap_payload(values: &[MessageValue<'_>]) -> bool {
+        values.iter().any(|value| {
+            matches!(
+                value,
+                MessageValue::IntList(_) | MessageValue::Bytes(_) | MessageValue::String(_)
+            )
+        })
+    }
+
     fn try_send_values_fast(
         &self,
         pid: SchedulerPid,
@@ -99,9 +108,10 @@ impl SchedulerHandle {
         self.shared
             .fast_slots
             .get(pid.slot as usize)?
-            .with_mailbox(
+            .with_mailbox_or_owned(
                 pid.generation,
                 self.shared.fast_slot_contention(),
+                Self::has_heap_payload(values),
                 |mailbox| {
                     let schema = handler.schema();
                     if !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner)
@@ -178,9 +188,10 @@ impl SchedulerHandle {
         self.shared
             .fast_slots
             .get(pid.slot as usize)?
-            .with_mailbox(
+            .with_mailbox_or_owned(
                 pid.generation,
                 self.shared.fast_slot_contention(),
+                Self::has_heap_payload(values),
                 |mailbox| {
                     let schema = handler.schema();
                     if !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner)

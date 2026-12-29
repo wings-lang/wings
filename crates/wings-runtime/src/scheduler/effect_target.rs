@@ -518,11 +518,17 @@ impl EffectSendTarget {
                     else {
                         return Some(reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD));
                     };
-                    let Some(outcome) = self.shared.fast_slots.get(slot).and_then(|entry| {
-                        entry.with_mailbox(generation, self.shared.fast_slot_contention(), |mb| {
-                            deliver(mb, output)
-                        })
-                    }) else {
+                    let Some(entry) = self.shared.fast_slots.get(slot) else {
+                        return Some(reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD));
+                    };
+                    let detach =
+                        (request.list_mask | request.bytes_mask | request.string_mask) != 0;
+                    let Some(outcome) = entry.with_mailbox_or_owned(
+                        generation,
+                        self.shared.fast_slot_contention(),
+                        detach,
+                        |mb| deliver(mb, output),
+                    ) else {
                         return Some(reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD));
                     };
                     outcome

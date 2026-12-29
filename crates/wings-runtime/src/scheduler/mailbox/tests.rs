@@ -578,3 +578,301 @@ fn active_mailbox_separates_producer_and_consumer_cache_lines() {
     assert_eq!(first_line, head_line);
     assert_eq!(first_line, stash_line);
 }
+
+#[test]
+fn heap_payload_copy_runs_outside_rcu_and_preserves_retire_gen_reuse_and_refunds() {
+    use wings_abi::{HandlerKind, ScalarOutput, ValueType};
+    use wings_artifact::{Handler, Manifest};
+
+    unsafe extern "C" fn count_blob_msg(
+        state: i64,
+        _a0: i64,
+        _a1: i64,
+        _a2: i64,
+        _arguments: *const i64,
+        context: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
+        unsafe {
+            (*context).output = ScalarOutput {
+                state: state + 1,
+                reply: 0,
+            };
+        }
+        wings_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn count_blob_ask(
+        state: i64,
+        _a0: i64,
+        _a1: i64,
+        _a2: i64,
+        _arguments: *const i64,
+        context: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
+        unsafe {
+            (*context).output = ScalarOutput {
+                state: state + 1,
+                reply: state + 1,
+            };
+        }
+        wings_abi::STATUS_OK
+    }
+
+    unsafe extern "C" fn read_count(
+        state: i64,
+        _a0: i64,
+        _a1: i64,
+        _a2: i64,
+        _arguments: *const i64,
+        context: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        // SAFETY: Runtime invokes `ScalarEntry` with a valid, exclusive `context`.
+        unsafe {
+            (*context).output = ScalarOutput {
+                state,
+                reply: state,
+            };
+        }
+        wings_abi::STATUS_OK
+    }
+
+    let manifest = Manifest {
+        schemas: wings_abi::TypeSchemas {
+            lists: vec![ValueType::Int],
+            ..wings_abi::TypeSchemas::default()
+        },
+        init_parameters: Vec::new(),
+        init_source_parameters: None,
+        format: wings_artifact::FORMAT_VERSION,
+        abi: wings_abi::SCALAR_ABI_VERSION,
+        target: wings_abi::host_target().unwrap().into(),
+        process: "RcuDetachSafety".into(),
+        state: ValueType::Int,
+        handlers: vec![
+            Handler {
+                public: true,
+                source_line: None,
+                name: "Blob".into(),
+                kind: HandlerKind::Message,
+                parameters: vec![("b".into(), ValueType::BytesRef)],
+                reply: None,
+                source_parameters: None,
+                context: Vec::new(),
+                completion: None,
+            },
+            Handler {
+                public: true,
+                source_line: None,
+                name: "BlobAsk".into(),
+                kind: HandlerKind::Request,
+                parameters: vec![("b".into(), ValueType::BytesRef)],
+                reply: Some(ValueType::Int),
+                source_parameters: None,
+                context: Vec::new(),
+                completion: None,
+            },
+            Handler {
+                public: true,
+                source_line: None,
+                name: "List".into(),
+                kind: HandlerKind::Message,
+                parameters: vec![("xs".into(), ValueType::ListRef(0))],
+                reply: None,
+                source_parameters: None,
+                context: Vec::new(),
+                completion: None,
+            },
+            Handler {
+                public: true,
+                source_line: None,
+                name: "Count".into(),
+                kind: HandlerKind::Request,
+                parameters: vec![],
+                reply: Some(ValueType::Int),
+                source_parameters: None,
+                context: Vec::new(),
+                completion: None,
+            },
+        ],
+        uses_heap: true,
+        capabilities: vec![],
+        supervisor: None,
+        functions: Vec::new(),
+    };
+    let module = ScalarModule {
+        inner: Arc::new(crate::module::ModuleData {
+            routes: Default::default(),
+            manifest,
+            initializer: read_count,
+            entries: vec![
+                count_blob_msg as wings_abi::ScalarEntry,
+                count_blob_ask as wings_abi::ScalarEntry,
+                count_blob_msg as wings_abi::ScalarEntry,
+                read_count as wings_abi::ScalarEntry,
+            ]
+            .into_boxed_slice(),
+            direct_entries: Box::new([]),
+            direct_meta: Box::new([]),
+            aot_layouts: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
+            _image: None,
+            lease: None,
+        }),
+    };
+    let h_blob = module.handler("Blob").unwrap();
+    let h_blob_ask = module.handler("BlobAsk").unwrap();
+    let h_list = module.handler("List").unwrap();
+    let h_count = module.handler("Count").unwrap();
+
+    let limits = Resources {
+        bytes: 64 << 20,
+        processes: 8,
+        messages: 4096,
+        requests: 64,
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 2,
+            capacity: 8,
+            requests: 32,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+
+    // 1. Concurrent retirement & slot-generation reuse: hammering a retired
+    // generation with 32 KiB bytes and lists must never leak quota or deliver
+    // to a new actor reusing the same slot.
+    let blob = vec![0xCDu8; 32 * 1024];
+    let list_data = [7i64; 32];
+    for _ in 0..20 {
+        let old_pid = handle.spawn(&module, limits).unwrap();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop_flag.clone();
+        let h_clone = handle.clone();
+        let hb = h_blob.clone();
+        let hba = h_blob_ask.clone();
+        let hl = h_list.clone();
+        let blob_clone = blob.clone();
+        let sender = std::thread::spawn(move || {
+            let mut idx = 0usize;
+            while !stop_clone.load(Ordering::Relaxed) {
+                match idx % 3 {
+                    0 => {
+                        let _ = h_clone.send_values(
+                            old_pid,
+                            &hb,
+                            &[crate::MessageValue::Bytes(&blob_clone)],
+                            10_000,
+                        );
+                    }
+                    1 => {
+                        let _ = h_clone.send_values(
+                            old_pid,
+                            &hl,
+                            &[crate::MessageValue::IntList(&list_data)],
+                            10_000,
+                        );
+                    }
+                    _ => {
+                        if let Ok(mut req) = h_clone.request_values(
+                            old_pid,
+                            &hba,
+                            &[crate::MessageValue::Bytes(&blob_clone)],
+                            10_000,
+                            Duration::from_millis(50),
+                        ) {
+                            let _ = req.wait(Duration::from_millis(50));
+                        }
+                    }
+                }
+                idx += 1;
+            }
+        });
+        std::thread::yield_now();
+        handle.stop(old_pid).unwrap_or_else(|e| {
+            panic!(
+                "stop(old_pid) failed: {e}; faults={:?}",
+                handle.recent_faults()
+            )
+        });
+        let retire_deadline = Instant::now() + Duration::from_secs(2);
+        while handle.snapshot(old_pid).is_ok() {
+            assert!(Instant::now() < retire_deadline, "old actor did not retire");
+            std::thread::yield_now();
+        }
+        let new_pid = handle.spawn(&module, limits).unwrap();
+        assert_eq!(new_pid.slot, old_pid.slot);
+        assert_ne!(new_pid.generation, old_pid.generation);
+        std::thread::sleep(Duration::from_millis(2));
+        stop_flag.store(true, Ordering::Relaxed);
+        sender.join().unwrap();
+
+        let mut check = handle
+            .request(new_pid, &h_count, &[], 64, Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(
+            check.wait(Duration::from_secs(2)).unwrap(),
+            Some(crate::RequestOutcome::Reply(0)),
+            "stale generation send must never reach a reused slot"
+        );
+        handle.stop(new_pid).unwrap();
+        let new_retire_deadline = Instant::now() + Duration::from_secs(2);
+        while handle.snapshot(new_pid).is_ok() {
+            assert!(
+                Instant::now() < new_retire_deadline,
+                "new actor did not retire"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    // 2. Tight byte-quota enqueue failure must roll back completely on detached copy.
+    let tight = Resources {
+        bytes: 512 * 1024,
+        ..limits
+    };
+    let tight_pid = handle.spawn(&module, tight).unwrap();
+    let pin = {
+        let state = handle.shared.lock();
+        let acc = state
+            .actor(handle.shared.identity, tight_pid)
+            .unwrap()
+            .account()
+            .clone();
+        let avail = acc.limit().bytes - acc.used().bytes;
+        acc.reserve(Resources {
+            bytes: avail - 1024,
+            ..Resources::default()
+        })
+        .unwrap()
+    };
+    assert!(
+        handle
+            .send_values(tight_pid, &h_blob, &[crate::MessageValue::Bytes(&blob)], 64)
+            .is_err()
+    );
+    assert!(
+        handle
+            .request_values(
+                tight_pid,
+                &h_blob_ask,
+                &[crate::MessageValue::Bytes(&blob)],
+                64,
+                Duration::from_secs(1),
+            )
+            .is_err()
+    );
+    drop(pin);
+    handle.stop(tight_pid).unwrap();
+
+    assert!(handle.drain(Duration::from_secs(5)).drained);
+    drop((handle, scheduler, module, tenant));
+    assert_eq!(runtime.used(), Resources::default());
+}
