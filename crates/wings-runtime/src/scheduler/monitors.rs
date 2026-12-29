@@ -1,4 +1,4 @@
-use super::ready::WakeSignal;
+use super::ready::MaintainOutcome;
 use super::*;
 
 pub(super) const NO_MONITOR: u32 = u32::MAX;
@@ -392,8 +392,8 @@ impl MonitorArena {
 }
 
 impl State {
-    pub(super) fn deliver_pending_monitors(&mut self, identity: u64) -> WakeSignal {
-        let mut wake = WakeSignal::NONE;
+    pub(super) fn deliver_pending_monitors(&mut self, identity: u64) -> MaintainOutcome {
+        let mut outcome = MaintainOutcome::EMPTY;
         let mut remaining = self.monitors.pending_len;
         let mut cur = self.monitors.pending_head;
         while cur != NO_MONITOR && remaining > 0 {
@@ -413,10 +413,12 @@ impl State {
                             .unlink_owned(&mut self.slots, owner.slot as usize, idx);
                     }
                     drop(self.monitors.take_node(idx).entry);
+                    outcome.progressed = true;
                     continue;
                 }
             };
             if !can_deliver {
+                outcome.blocked = true;
                 continue;
             }
             self.monitors.unlink_pending(idx);
@@ -437,14 +439,16 @@ impl State {
             let owner_actor = self.actor_mut(identity, owner).expect("monitor owner");
             match owner_actor.mailbox.push_admitted(message) {
                 None => {
-                    wake = wake.combine(self.enqueue(owner));
+                    outcome.progressed = true;
+                    outcome.wake = outcome.wake.combine(self.enqueue(owner));
                 }
                 Some(mut message) => {
                     entry.envelope_charge = message.take_charge_handle(owner_actor.account());
                     self.monitors.insert(&mut self.slots, entry, None);
+                    outcome.blocked = true;
                 }
             }
         }
-        wake
+        outcome
     }
 }

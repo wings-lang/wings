@@ -322,6 +322,14 @@ impl State {
         self.closed || self.requests.has_ready_completions() || self.monitors.has_pending()
     }
 
+    pub(in crate::scheduler) fn maintain_retry_waiting(&self) -> bool {
+        self.run_queues.maintain_retry_waiting(self.clock.now())
+    }
+
+    pub(in crate::scheduler) fn global_signal_active(&self) -> bool {
+        self.closed || (self.global_signal_needed() && !self.maintain_retry_waiting())
+    }
+
     pub(in crate::scheduler) fn wake_all_parked(&self) -> WakeSignal {
         WakeSignal::ALL
     }

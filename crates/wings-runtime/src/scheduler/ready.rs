@@ -1,9 +1,11 @@
 mod intrusive;
+mod maintain_retry;
 mod queues;
 mod rejections;
 mod wake;
 
 use intrusive::IntrusiveReadyQueue;
+pub(super) use maintain_retry::MaintainOutcome;
 pub(super) use queues::RunQueues;
 use rejections::RejectionCounters;
 pub(super) use wake::{WakeSignal, WorkerWakeHub};

@@ -1,5 +1,4 @@
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use wings_abi::{
     COMPLETION_STATUS_CANCELLED as ST_CANCELLED, COMPLETION_STATUS_DEAD as ST_DEAD,
@@ -571,30 +570,10 @@ impl Shared {
 
     #[inline]
     pub(in crate::scheduler) fn flag_deferred_request(&self) {
+        self.run_queues.notify_maintain_work();
         self.run_queues
             .ready_mask
             .fetch_or(WAKE_GLOBAL_BIT, Ordering::SeqCst);
         WakeSignal::ALL.fire(&self.run_queues.changed);
-    }
-
-    #[inline]
-    pub(in crate::scheduler) fn earliest_deadline(&self) -> Option<Instant> {
-        match (self.timers.next_deadline(), self.requests.next_deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
-    }
-
-    #[inline]
-    pub(in crate::scheduler) fn publish_next_deadline(&self) {
-        loop {
-            let epoch = self.run_queues.timer_epoch();
-            let deadline = self.earliest_deadline();
-            if self.run_queues.publish_next_timer_checked(epoch, deadline) {
-                break;
-            }
-        }
     }
 }

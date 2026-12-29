@@ -229,6 +229,7 @@ impl Shared {
         });
         state.monitors.insert(&mut state.slots, entry, live_target);
         if reason.is_some() {
+            self.run_queues.notify_maintain_work();
             *wake = state.maintain(self.identity);
         }
         Ok(mon_handle)
