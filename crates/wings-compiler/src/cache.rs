@@ -1,16 +1,22 @@
+mod evict;
+
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use evict::{CacheLimits, LOCK_FILE, USED_MARKER, evict_excess, lock_entry_shared, touch_used};
 use sha2::{Digest, Sha256};
 use wings_sema::Analysis;
 use wings_sema::module::ModuleAnalysis;
 
 const CACHE_FORMAT: &[u8] = b"wings-build-cache-v2";
 
-struct Staging(PathBuf);
+struct Staging {
+    root: PathBuf,
+    _lock: File,
+}
 
 impl Staging {
     fn new(root: &Path) -> Option<Self> {
@@ -19,7 +25,25 @@ impl Staging {
             let index = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = root.join(format!(".tmp-{}-{index}", std::process::id()));
             match fs::create_dir(&path) {
-                Ok(()) => return Some(Self(path)),
+                Ok(()) => {
+                    let lock = match OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create(true)
+                        .truncate(false)
+                        .open(path.join(LOCK_FILE))
+                    {
+                        Ok(file) if file.try_lock().is_ok() => file,
+                        _ => {
+                            let _ = fs::remove_dir_all(&path);
+                            return None;
+                        }
+                    };
+                    return Some(Self {
+                        root: path,
+                        _lock: lock,
+                    });
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(_) => return None,
             }
@@ -27,14 +51,14 @@ impl Staging {
         None
     }
 
-    fn path(&self) -> &Path {
-        &self.0
+    fn entry_dir(&self) -> PathBuf {
+        self.root.join("entry")
     }
 }
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -57,16 +81,15 @@ pub(super) fn build(
     let Some(key) = cache_key(result, analysis, action, listener, runtime) else {
         return direct_build(analysis, action, output, listener, runtime);
     };
-    let entry = root.join(key);
+    let entry = root.join(&key);
     let cached = entry.join("artifact");
-    if cached.exists() {
+    if let Some(_shared_lock) = lock_entry_shared(&entry) {
         if copy_artifact(&cached, output, directory).is_ok() {
             return Ok(());
         }
         if output.symlink_metadata().is_ok() {
             remove_output(output, directory);
         }
-        let _ = fs::remove_dir_all(&entry);
     }
     if fs::create_dir_all(&root).is_err() {
         return direct_build(analysis, action, output, listener, runtime);
@@ -74,10 +97,27 @@ pub(super) fn build(
     let Some(staging) = Staging::new(&root) else {
         return direct_build(analysis, action, output, listener, runtime);
     };
-    let artifact = staging.path().join("artifact");
+    let staged_entry = staging.entry_dir();
+    if fs::create_dir(&staged_entry).is_err() {
+        return direct_build(analysis, action, output, listener, runtime);
+    }
+    let artifact = staged_entry.join("artifact");
     direct_build(analysis, action, &artifact, listener, runtime)?;
-    let source = store(&entry, &artifact).unwrap_or(artifact);
-    copy_artifact(&source, output, directory)
+    let _ = touch_used(&staged_entry.join(USED_MARKER));
+    let published = publish_entry(&entry, &staged_entry);
+    let copy_result = if published {
+        if let Some(_shared_lock) = lock_entry_shared(&entry) {
+            copy_artifact(&cached, output, directory)
+        } else {
+            copy_artifact(&artifact, output, directory)
+        }
+    } else {
+        copy_artifact(&artifact, output, directory)
+    };
+    if published {
+        evict_excess(&root, &key, CacheLimits::from_env());
+    }
+    copy_result
 }
 
 fn direct_build(
@@ -98,16 +138,15 @@ fn direct_build(
     }
 }
 
-fn store(entry: &Path, artifact: &Path) -> Option<PathBuf> {
-    let cached = entry.join("artifact");
-    if cached.exists() {
-        return Some(cached);
+/// Atomically publishes the completed staged entry directory (`artifact` +
+/// `.used`) into `entry`. Readers never observe a partially populated entry.
+fn publish_entry(entry: &Path, staged_entry: &Path) -> bool {
+    if entry.join("artifact").exists() {
+        return true;
     }
-    fs::create_dir_all(entry).ok()?;
-    match fs::rename(artifact, &cached) {
-        Ok(()) => Some(cached),
-        Err(_) if cached.exists() => Some(cached),
-        Err(_) => None,
+    match fs::rename(staged_entry, entry) {
+        Ok(()) => true,
+        Err(_) => entry.join("artifact").exists(),
     }
 }
 
@@ -361,5 +400,149 @@ mod tests {
                 functions: Vec::new(),
             });
         assert!(cache_key(&plain_res, &native_analysis, "build-app", None, None).is_none());
+    }
+
+    #[test]
+    fn cache_eviction_respects_lru_skips_in_use_and_reclaims_crash_staging() {
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path();
+
+        // Populate 3 cached entries with staggered modification times.
+        let make_entry = |name: &str, payload: &[u8], age_secs: u64| {
+            let entry = cache.join(name);
+            fs::create_dir_all(&entry).unwrap();
+            fs::write(entry.join("artifact"), payload).unwrap();
+            let marker = entry.join(USED_MARKER);
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&marker)
+                .unwrap();
+            let ts = std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs);
+            file.set_modified(ts).unwrap();
+        };
+        make_entry("oldest_pinned", &[1u8; 4096], 300);
+        make_entry("middle_idle", &[2u8; 4096], 200);
+        make_entry("newest_active", &[3u8; 4096], 10);
+
+        // Simulate a crashed staging directory (unlocked `.lock`) and an active live staging.
+        let crashed = cache.join(".tmp-999999-0");
+        fs::create_dir_all(&crashed).unwrap();
+        fs::write(crashed.join(LOCK_FILE), b"").unwrap();
+        fs::write(crashed.join("partial"), b"half").unwrap();
+        let active_staging = Staging::new(cache).unwrap();
+
+        // Pin `oldest_pinned` with a shared reader lock as if a concurrent copy is reading it.
+        let pinned_lock = lock_entry_shared(&cache.join("oldest_pinned")).unwrap();
+        // Reset its mtime back to oldest so LRU wants to evict it first.
+        pinned_lock
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(300))
+            .unwrap();
+
+        evict_excess(
+            cache,
+            "newest_active",
+            CacheLimits {
+                max_bytes: 9000,
+                max_entries: 2,
+            },
+        );
+
+        // Crashed staging is reclaimed; live staging is preserved.
+        assert!(
+            !crashed.exists(),
+            "unlocked crash staging must be reclaimed"
+        );
+        assert!(
+            active_staging.root.exists(),
+            "active locked staging must never be deleted"
+        );
+        // `oldest_pinned` was in use under shared lock -> skipped; `middle_idle` evicted; `newest_active` protected.
+        assert!(
+            cache.join("oldest_pinned/artifact").exists(),
+            "in-use cache entry must not be evicted"
+        );
+        assert!(
+            !cache.join("middle_idle").exists(),
+            "idle stale cache entry must be evicted"
+        );
+        assert!(
+            cache.join("newest_active/artifact").exists(),
+            "protected active cache entry must remain"
+        );
+
+        // Once reader releases shared lock, a tighter eviction reclaims `oldest_pinned`.
+        drop(pinned_lock);
+        evict_excess(
+            cache,
+            "newest_active",
+            CacheLimits {
+                max_bytes: 5000,
+                max_entries: 1,
+            },
+        );
+        assert!(!cache.join("oldest_pinned").exists());
+        assert!(cache.join("newest_active/artifact").exists());
+        drop(active_staging);
+    }
+
+    #[test]
+    fn concurrent_cache_builds_never_expose_partial_artifacts() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("cache");
+        let src_path = temp.path().join("main.wings");
+        fs::write(&src_path, "actor Main { pub on ping -> int => 7 }\n").unwrap();
+        let result = wings_project::analyze_input(&src_path, false);
+        let analysis = result.analysis.as_ref().unwrap();
+
+        let prev_cache = env::var_os("WINGS_CACHE_DIR");
+        let prev_entries = env::var_os("WINGS_CACHE_MAX_ENTRIES");
+        // SAFETY: Serialized by `ENV_LOCK`.
+        unsafe {
+            env::set_var("WINGS_CACHE_DIR", &cache_dir);
+            env::set_var("WINGS_CACHE_MAX_ENTRIES", "4");
+        }
+
+        let outputs: Vec<PathBuf> = (0..6)
+            .map(|i| temp.path().join(format!("out-{i}")))
+            .collect();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for out in &outputs {
+                handles.push(scope.spawn(|| {
+                    build(&result, analysis, "build", out, None, None, false).unwrap();
+                }));
+            }
+            for h in handles {
+                h.join().unwrap();
+            }
+        });
+
+        let expected_manifest = fs::read(outputs[0].join(wings_artifact::MANIFEST_FILE)).unwrap();
+        let expected_obj = fs::read(outputs[0].join(wings_artifact::library_name())).unwrap();
+        assert!(!expected_manifest.is_empty());
+        assert!(!expected_obj.is_empty());
+        for out in &outputs[1..] {
+            assert_eq!(
+                fs::read(out.join(wings_artifact::MANIFEST_FILE)).unwrap(),
+                expected_manifest
+            );
+            assert_eq!(
+                fs::read(out.join(wings_artifact::library_name())).unwrap(),
+                expected_obj
+            );
+        }
+
+        match prev_cache {
+            Some(v) => unsafe { env::set_var("WINGS_CACHE_DIR", v) },
+            None => unsafe { env::remove_var("WINGS_CACHE_DIR") },
+        }
+        match prev_entries {
+            Some(v) => unsafe { env::set_var("WINGS_CACHE_MAX_ENTRIES", v) },
+            None => unsafe { env::remove_var("WINGS_CACHE_MAX_ENTRIES") },
+        }
     }
 }
