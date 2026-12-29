@@ -94,18 +94,12 @@ impl RecordHeap {
     /// Detailed breakdown of `table_charged_bytes` (budget vs. materialized).
     pub fn table_breakdown(&self) -> HeapTableBreakdown {
         let cap = self.slots.len();
-        let bitmap_words = cap.div_ceil(64);
         let owned_schema_cap = match &self.schemas {
             SchemaTable::Owned(schemas) => schemas.len(),
             SchemaTable::Shared(_) => 0,
         };
         let schema_bytes = (owned_schema_cap * std::mem::size_of::<Schema>()) as u64;
-        let bitmap_materialized_bytes = if cap <= 64 {
-            0
-        } else {
-            // Both `free_bits` and `nursery.old_bits` allocate `bitmap_words * 8` bytes when `cap > 64`.
-            (2 * bitmap_words * std::mem::size_of::<u64>()) as u64
-        };
+        let bitmap_bytes = Self::external_bitmap_bytes(cap) as u64;
         let worklist_materialized_bytes = if self.worklist.is_some() {
             (cap * std::mem::size_of::<u16>()) as u64
         } else {
@@ -115,8 +109,8 @@ impl RecordHeap {
             slot_capacity: cap,
             struct_bytes: std::mem::size_of::<Self>() as u64,
             slot_table_bytes: (cap * std::mem::size_of::<Slot>()) as u64,
-            bitmap_budget_bytes: (bitmap_words * std::mem::size_of::<u64>()) as u64,
-            bitmap_materialized_bytes,
+            bitmap_budget_bytes: bitmap_bytes,
+            bitmap_materialized_bytes: bitmap_bytes,
             worklist_budget_bytes: (cap * std::mem::size_of::<u16>()) as u64,
             worklist_materialized_bytes,
             schema_budget_bytes: schema_bytes,
