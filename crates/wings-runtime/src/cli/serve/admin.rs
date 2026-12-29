@@ -1,9 +1,9 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use wings_runtime::{RUNTIME_INFO_SCHEMA_VERSION, RuntimeInfoSnapshot, SchedulerHandle};
 
@@ -12,8 +12,11 @@ use super::{ErrorResponse, MAX_HTTP_HEADERS_BYTES};
 use crate::cli::args::AdminConfig;
 
 const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(5);
+const ADMIN_HEAD_TIMEOUT: Duration = Duration::from_secs(5);
+const ADMIN_READ_POLL_STEP: Duration = Duration::from_millis(50);
 const ADMIN_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const ADMIN_MAX_REQUESTS_PER_CONN: usize = 64;
+const ADMIN_MAX_CONCURRENT_CONNS: usize = 16;
 
 pub(crate) type ReadyCheck = Arc<dyn Fn(&SchedulerHandle) -> bool + Send + Sync>;
 
@@ -109,6 +112,32 @@ fn authorize_bearer(header: Option<&str>, expected: Option<&str>) -> bool {
         && constant_time_eq(token.trim().as_bytes(), expected.as_bytes())
 }
 
+struct ActiveConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_conn_slot(active: &Arc<AtomicUsize>) -> Option<ActiveConnGuard> {
+    let mut current = active.load(Ordering::Acquire);
+    loop {
+        if current >= ADMIN_MAX_CONCURRENT_CONNS {
+            return None;
+        }
+        match active.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Some(ActiveConnGuard(Arc::clone(active))),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 fn run_admin_loop(
     listener: TcpListener,
     handle: SchedulerHandle,
@@ -116,13 +145,52 @@ fn run_admin_loop(
     ready_check: Option<ReadyCheck>,
     stop: Arc<AtomicBool>,
 ) {
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let mut workers: Vec<JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::Acquire) {
+        workers.retain(|worker| !worker.is_finished());
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((mut stream, _)) => {
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
-                handle_admin_conn(stream, &handle, token.as_deref(), ready_check.as_ref());
+                let Some(guard) = try_acquire_conn_slot(&active_conns) else {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+                    write_admin_error(
+                        &mut stream,
+                        503,
+                        "Service Unavailable",
+                        "admin connection limit reached",
+                        true,
+                    );
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.set_nonblocking(true);
+                    let mut drain = [0u8; 512];
+                    let _ = stream.read(&mut drain);
+                    continue;
+                };
+                let handle = handle.clone();
+                let token = token.clone();
+                let ready_check = ready_check.clone();
+                let stop_ref = Arc::clone(&stop);
+                match thread::Builder::new()
+                    .name("wings-admin-conn".into())
+                    .spawn(move || {
+                        let _guard = guard;
+                        handle_admin_conn(
+                            stream,
+                            &handle,
+                            token.as_deref(),
+                            ready_check.as_ref(),
+                            &stop_ref,
+                        );
+                    }) {
+                    Ok(worker) => workers.push(worker),
+                    Err(_) => {
+                        // Slot guard dropped inside closure on failure; reject cleanly.
+                    }
+                }
             }
             Err(err) if err.kind() == ErrorKind::WouldBlock => {
                 thread::sleep(ADMIN_POLL_INTERVAL);
@@ -130,6 +198,9 @@ fn run_admin_loop(
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,
         }
+    }
+    for worker in workers {
+        let _ = worker.join();
     }
 }
 
@@ -146,14 +217,43 @@ fn write_admin_error(
     let _ = http::write_http_response(stream, status, reason, &body, close);
 }
 
+fn read_with_deadline(
+    stream: &mut TcpStream,
+    tmp: &mut [u8],
+    deadline: Instant,
+    stop: &AtomicBool,
+) -> Result<usize, ErrorKind> {
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return Err(ErrorKind::Interrupted);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(ErrorKind::TimedOut);
+        }
+        let step = deadline
+            .saturating_duration_since(now)
+            .min(ADMIN_READ_POLL_STEP);
+        let _ = stream.set_read_timeout(Some(step));
+        match stream.read(tmp) {
+            Ok(n) => return Ok(n),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                continue;
+            }
+            Err(err) => return Err(err.kind()),
+        }
+    }
+}
+
 fn handle_admin_conn(
     mut stream: TcpStream,
     handle: &SchedulerHandle,
     token: Option<&str>,
     ready_check: Option<&ReadyCheck>,
+    stop: &AtomicBool,
 ) {
     let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(ADMIN_IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(ADMIN_IO_TIMEOUT));
     let _ = stream.set_nodelay(true);
     let local_addr = stream.local_addr().ok();
@@ -163,6 +263,10 @@ fn handle_admin_conn(
     let mut out = Vec::with_capacity(2048);
 
     for _ in 0..ADMIN_MAX_REQUESTS_PER_CONN {
+        if stop.load(Ordering::Acquire) {
+            return;
+        }
+        let req_deadline = Instant::now() + ADMIN_HEAD_TIMEOUT;
         let head = loop {
             let mut cache = None;
             match http::parse_request_head(&read_buf, local_addr, &mut cache) {
@@ -194,10 +298,19 @@ fn handle_admin_conn(
                         );
                         return;
                     }
-                    match stream.read(&mut tmp) {
+                    match read_with_deadline(&mut stream, &mut tmp, req_deadline, stop) {
                         Ok(0) => return,
                         Ok(n) => read_buf.extend_from_slice(&tmp[..n]),
-                        Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                        Err(ErrorKind::TimedOut) => {
+                            write_admin_error(
+                                &mut stream,
+                                408,
+                                "Request Timeout",
+                                "request header deadline exceeded",
+                                true,
+                            );
+                            return;
+                        }
                         Err(_) => return,
                     }
                 }
@@ -220,10 +333,19 @@ fn handle_admin_conn(
         };
         let total_len = header_end + body_len;
         while read_buf.len() < total_len {
-            match stream.read(&mut tmp) {
+            match read_with_deadline(&mut stream, &mut tmp, req_deadline, stop) {
                 Ok(0) => return,
                 Ok(n) => read_buf.extend_from_slice(&tmp[..n]),
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(ErrorKind::TimedOut) => {
+                    write_admin_error(
+                        &mut stream,
+                        408,
+                        "Request Timeout",
+                        "request body deadline exceeded",
+                        true,
+                    );
+                    return;
+                }
                 Err(_) => return,
             }
         }
@@ -507,6 +629,89 @@ mod tests {
         drop(admin);
         // Once admin server is closed, connections to its port are refused.
         assert!(TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_err());
+        drop((handle, scheduler, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn slow_client_does_not_block_concurrent_probes_and_connection_limit_is_bounded() {
+        let limits = Resources {
+            bytes: 32 << 20,
+            processes: 16,
+            messages: 64,
+            requests: 64,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let scheduler = Scheduler::new(
+            &tenant,
+            SchedulerConfig {
+                workers: 1,
+                capacity: 8,
+                requests: 16,
+                ..SchedulerConfig::default()
+            },
+        )
+        .unwrap();
+        let handle = scheduler.handle();
+        let admin = AdminServer::start(
+            &AdminConfig {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                token: None,
+            },
+            handle.clone(),
+            None,
+        )
+        .unwrap();
+        let addr = admin.addr();
+
+        // Open a slow client that sends only partial headers and stalls.
+        let mut slow = TcpStream::connect(addr).unwrap();
+        slow.write_all(b"GET /healthz HTTP/1.1\r\nHost: local")
+            .unwrap();
+        slow.flush().unwrap();
+
+        // Concurrent probes must respond promptly while the slow client stalls.
+        let started = Instant::now();
+        for path in ["/healthz", "/readyz", "/metrics"] {
+            let req =
+                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let resp = exchange(addr, req.as_bytes());
+            assert!(resp.starts_with("HTTP/1.1 200 OK"), "{path}: {resp}");
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "probes took too long behind a slow client: {:?}",
+            started.elapsed()
+        );
+
+        // Saturate the bounded concurrency limit and verify excess connections get 503.
+        let mut stalled = vec![slow];
+        for _ in 1..ADMIN_MAX_CONCURRENT_CONNS {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(b"GET /healthz HTTP/1.1\r\n").unwrap();
+            stalled.push(s);
+        }
+        // Wait briefly for the accept loop to admit all stalled connections.
+        thread::sleep(Duration::from_millis(100));
+        let overflow = exchange(
+            addr,
+            b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(
+            overflow.starts_with("HTTP/1.1 503 Service Unavailable"),
+            "expected 503 at connection limit, got: {overflow}"
+        );
+
+        // Shutdown completes promptly even while stalled clients remain open.
+        let close_start = Instant::now();
+        drop(admin);
+        assert!(
+            close_start.elapsed() < Duration::from_secs(2),
+            "admin shutdown stalled: {:?}",
+            close_start.elapsed()
+        );
+        drop(stalled);
         drop((handle, scheduler, tenant));
         assert_eq!(runtime.used(), Resources::default());
     }
