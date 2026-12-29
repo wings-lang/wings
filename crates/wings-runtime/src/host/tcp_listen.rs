@@ -24,6 +24,21 @@ pub(super) const OP_CLOSE_CONN: u8 = 7;
 pub(super) const OP_CLOSE_LISTENER: u8 = 8;
 pub(crate) const OP_SUBSCRIBE: u8 = 9;
 
+/// Parses the handler name suffix of an `OP_SUBSCRIBE` wire frame, returning
+/// `Ok(None)` for non-subscribe `io.tcp.listen` payloads.
+pub(crate) fn parse_subscribe_handler(payload: &[u8]) -> Result<Option<&str>, HostcallError> {
+    if payload.first() != Some(&OP_SUBSCRIBE) {
+        return Ok(None);
+    }
+    let raw_name = payload.get(9..).filter(|s| !s.is_empty()).ok_or_else(|| {
+        HostcallError::ExecutionFailed("missing inbound TCP subscribe handler name".into())
+    })?;
+    let name = std::str::from_utf8(raw_name).map_err(|_| {
+        HostcallError::ExecutionFailed("invalid UTF-8 in inbound TCP subscribe handler name".into())
+    })?;
+    Ok(Some(name))
+}
+
 pub(super) const STATUS_OK: u8 = 0;
 pub(super) const STATUS_DISCONNECTED: u8 = 1;
 pub(super) const STATUS_WOULD_BLOCK: u8 = 2;

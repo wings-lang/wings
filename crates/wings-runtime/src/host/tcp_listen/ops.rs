@@ -205,13 +205,32 @@ async fn op_accept(
     })
 }
 
-async fn push_event_with_backpressure(sink: &EventSink, frame: &[u8]) -> bool {
+async fn push_event_with_backpressure(
+    sink: &EventSink,
+    frame: &[u8],
+    cancel_on_close: Option<&ConnEntry>,
+) -> bool {
     for attempt in 0..200u32 {
+        if cancel_on_close.is_some_and(ConnEntry::is_closed) {
+            return false;
+        }
         match sink(frame) {
             Ok(()) => return true,
             Err(err) if err.is_backpressure() => {
-                let wait_ms = if attempt < 20 { 1 } else { 5 };
-                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+                let wait = Duration::from_millis(if attempt < 20 { 1 } else { 5 });
+                if let Some(conn) = cancel_on_close {
+                    let closed = conn.closed_notify.notified();
+                    if conn.is_closed() {
+                        return false;
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = closed => return false,
+                        _ = tokio::time::sleep(wait) => {}
+                    }
+                } else {
+                    tokio::time::sleep(wait).await;
+                }
             }
             Err(_) => return false,
         }
@@ -388,7 +407,7 @@ pub(super) async fn run_subscribe_loop(
             ) {
                 BufferedSubscribeAction::Delivered => continue,
                 BufferedSubscribeAction::Retry(frame, _charge) => {
-                    if !push_event_with_backpressure(&sink, &frame).await {
+                    if !push_event_with_backpressure(&sink, &frame, Some(&conn)).await {
                         closed_early = true;
                         break;
                     }
@@ -441,7 +460,7 @@ pub(super) async fn run_subscribe_loop(
                     SubscribeReadAction::Delivered => continue,
                     SubscribeReadAction::WouldBlock => break,
                     SubscribeReadAction::Retry(frame, _charge) => {
-                        if !push_event_with_backpressure(&sink, &frame).await {
+                        if !push_event_with_backpressure(&sink, &frame, Some(&conn)).await {
                             break 'subscribe;
                         }
                         break;
@@ -455,6 +474,6 @@ pub(super) async fn run_subscribe_loop(
         sessions.close_conn(handle);
         drop(sessions);
         drop(conn);
-        let _ = push_event_with_backpressure(&sink, &close_frame).await;
+        let _ = push_event_with_backpressure(&sink, &close_frame, None).await;
     }
 }
