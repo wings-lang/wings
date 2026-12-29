@@ -509,6 +509,7 @@ fn embedded_module_load_peak_includes_read_charge_and_retains_only_control_and_i
     })
     .unwrap();
     let bootstrap = runtime.used().bytes;
+    // SAFETY: The fixture object is a well-formed trusted module for this test.
     let (modules, entry) =
         unsafe { ScalarModule::load_embedded_accounted(&manifest_bytes, &object, &runtime) }
             .unwrap();
@@ -537,6 +538,7 @@ fn embedded_module_load_peak_includes_read_charge_and_retains_only_control_and_i
         ..Resources::default()
     })
     .unwrap();
+    // SAFETY: The fixture object is a well-formed trusted module for this test.
     let error = unsafe { ScalarModule::load_embedded_accounted(&manifest_bytes, &object, &below) }
         .err()
         .unwrap();
@@ -547,6 +549,7 @@ fn embedded_module_load_peak_includes_read_charge_and_retains_only_control_and_i
         ..Resources::default()
     })
     .unwrap();
+    // SAFETY: The fixture object is a well-formed trusted module for this test.
     let (modules, _) =
         unsafe { ScalarModule::load_embedded_accounted(&manifest_bytes, &object, &exact) }.unwrap();
     assert_eq!(exact.used().bytes, probe_bootstrap + control + mapped);
@@ -561,14 +564,15 @@ fn embedded_module_load_peak_includes_read_charge_and_retains_only_control_and_i
     })
     .unwrap();
     let bootstrap = runtime.used().bytes;
-    assert!(
-        unsafe {
-            ScalarModule::load_embedded_accounted(&manifest_bytes, b"not an object", &runtime)
-        }
-        .is_err()
-    );
+    // SAFETY: The malformed object is rejected before any native code can run.
+    let error = unsafe {
+        ScalarModule::load_embedded_accounted(&manifest_bytes, b"not an object", &runtime)
+    };
+    assert!(error.is_err());
     assert_eq!(runtime.used().bytes, bootstrap);
-    assert!(unsafe { ScalarModule::load_embedded_accounted(b"{}", &object, &runtime) }.is_err());
+    // SAFETY: The malformed manifest is rejected before any native code can run.
+    let error = unsafe { ScalarModule::load_embedded_accounted(b"{}", &object, &runtime) };
+    assert!(error.is_err());
     assert_eq!(runtime.used().bytes, bootstrap);
 }
 
@@ -592,6 +596,7 @@ fn file_module_load_matches_embedded_accounting_and_releases_on_unload() {
     })
     .unwrap();
     let bootstrap = runtime.used().bytes;
+    // SAFETY: The temp directory holds a well-formed trusted module for this test.
     let module = unsafe { ScalarModule::load_accounted(&dir, &runtime) }.unwrap();
     let mapped = module.inner._image.as_ref().unwrap().mapped_bytes();
     assert_eq!(
