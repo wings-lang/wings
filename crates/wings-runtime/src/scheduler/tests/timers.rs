@@ -514,3 +514,249 @@ fn try_send_after_rejection_codes_and_refunds_match_across_self_same_and_cross_a
     drop((pool, handle, scheduler, same_mod, other_mod, tenant));
     assert_eq!(root.used(), Resources::default());
 }
+
+#[test]
+fn send_after_actor_uses_fast_path_and_earlier_timers_wake_one_worker() {
+    let limits = Resources {
+        bytes: 64 << 20,
+        processes: 8,
+        messages: 64,
+        requests: 16,
+    };
+    let root = ResourceAccount::runtime(limits);
+    let tenant = root.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 8,
+            capacity: 8,
+            requests: 16,
+            max_timers: 64,
+            max_spin: Duration::ZERO,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+    let mod_a = crate::tests::module();
+    let mod_b = crate::tests::module();
+    handle
+        .register_modules(&[mod_a.clone(), mod_b.clone()])
+        .unwrap();
+    let add_a = mod_a.handler("Add").unwrap();
+    let add_b = mod_b.handler("Add").unwrap();
+    let get_b = mod_b.handler("Get").unwrap();
+
+    let proc_limits = Resources {
+        bytes: 4 << 20,
+        processes: 1,
+        messages: 32,
+        requests: 8,
+    };
+    let sender = handle.spawn(&mod_a, proc_limits).unwrap();
+    let same_target = handle.spawn(&mod_a, proc_limits).unwrap();
+    let cross_target = handle.spawn(&mod_b, proc_limits).unwrap();
+    let cap_of = |pid: SchedulerPid| {
+        handle
+            .shared
+            .lock()
+            .actor(handle.shared.identity, pid)
+            .unwrap()
+            .capability()
+    };
+    let same_cap = cap_of(same_target);
+    let cross_cap = cap_of(cross_target);
+    let cross_handler = wings_abi::encode_actor_handler(1, add_b.index).unwrap() as usize;
+    let wrong_module_handler = wings_abi::encode_actor_handler(0, add_a.index).unwrap() as usize;
+    let unknown_actor_handler = wings_abi::encode_actor_handler(9, add_a.index).unwrap() as usize;
+    let pool = StackPool::new(1, 1).unwrap();
+
+    let make_effect = |op: wings_abi::EffectOp,
+                       is_try: bool,
+                       target: i64,
+                       handler: usize,
+                       timeout_ms: i64,
+                       arg: i64| {
+        crate::execution::ProcessEffect {
+            operation: wings_abi::DecodedEffectOp { op, is_try },
+            target,
+            handler,
+            callback: 0,
+            timeout_ms,
+            arguments: MessageArguments::from_inline(&[arg]),
+            context: None,
+            lists: ListPayload::default(),
+            bytes: BytePayload::default(),
+            record: None,
+        }
+    };
+
+    // 1. Cross-actor SendAfterActor executes lock-free while global Mutex<State> is held,
+    //    and rejects invalid actor index / module mismatch without consuming timer slots.
+    let state_guard = handle.shared.lock();
+    let (st, code) = handle.shared.effect(
+        sender,
+        make_effect(
+            wings_abi::EffectOp::SendAfterActor,
+            true,
+            cross_cap,
+            wrong_module_handler,
+            1_000,
+            1,
+        ),
+        64,
+        &pool,
+    );
+    assert_eq!(
+        (st, code),
+        (wings_abi::STATUS_OK, wings_abi::SUBMIT_REJECT_OTHER)
+    );
+    let (st, code) = handle.shared.effect(
+        sender,
+        make_effect(
+            wings_abi::EffectOp::SendAfterActor,
+            true,
+            cross_cap,
+            unknown_actor_handler,
+            1_000,
+            1,
+        ),
+        64,
+        &pool,
+    );
+    assert_eq!(
+        (st, code),
+        (wings_abi::STATUS_OK, wings_abi::SUBMIT_REJECT_OTHER)
+    );
+    assert_eq!(handle.shared.timers.pending_count(), 0);
+
+    let (st, th_zero) = handle.shared.effect(
+        sender,
+        make_effect(
+            wings_abi::EffectOp::SendAfterActor,
+            false,
+            cross_cap,
+            cross_handler,
+            0,
+            17,
+        ),
+        64,
+        &pool,
+    );
+    assert_eq!(st, wings_abi::STATUS_OK);
+    assert!(th_zero > 0);
+    drop(state_guard);
+
+    let mut req = handle
+        .request(cross_target, &get_b, &[], 64, Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(
+        req.wait(Duration::from_secs(5)).unwrap(),
+        Some(RequestOutcome::Reply(17))
+    );
+
+    // 2. When all 8 workers are parked, each strictly earlier <50ms timer wakes at most
+    //    one worker (not all 8), and the earliest cross-actor timer fires promptly.
+    let wait_all_parked = || {
+        let dl = Instant::now() + Duration::from_secs(2);
+        while handle.shared.run_queues.changed.parked_mask().count_ones() < 8 && Instant::now() < dl
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            handle.shared.run_queues.changed.parked_mask().count_ones(),
+            8
+        );
+    };
+
+    wait_all_parked();
+    let u0 = handle.shared.run_queues.changed.unpark_count();
+    let (st, th1) = handle.shared.effect(
+        sender,
+        make_effect(
+            wings_abi::EffectOp::SendAfterSelf,
+            false,
+            0,
+            add_a.index,
+            45,
+            1,
+        ),
+        64,
+        &pool,
+    );
+    assert_eq!(st, wings_abi::STATUS_OK);
+    assert_eq!(handle.shared.run_queues.changed.unpark_count() - u0, 1);
+
+    wait_all_parked();
+    let u1 = handle.shared.run_queues.changed.unpark_count();
+    let (st, th2) = handle.shared.effect(
+        sender,
+        make_effect(
+            wings_abi::EffectOp::SendAfter,
+            false,
+            same_cap,
+            add_a.index,
+            30,
+            1,
+        ),
+        64,
+        &pool,
+    );
+    assert_eq!(st, wings_abi::STATUS_OK);
+    assert_eq!(handle.shared.run_queues.changed.unpark_count() - u1, 1);
+
+    wait_all_parked();
+    let u2 = handle.shared.run_queues.changed.unpark_count();
+    let (st, _th3) = handle.shared.effect(
+        sender,
+        make_effect(
+            wings_abi::EffectOp::SendAfterActor,
+            false,
+            cross_cap,
+            cross_handler,
+            8,
+            25,
+        ),
+        64,
+        &pool,
+    );
+    assert_eq!(st, wings_abi::STATUS_OK);
+    assert_eq!(handle.shared.run_queues.changed.unpark_count() - u2, 1);
+
+    // Cancel the two longer timers and confirm the 8ms cross-actor timer delivers.
+    for th in [th1, th2] {
+        let (cst, cval) = handle.shared.effect(
+            sender,
+            crate::execution::ProcessEffect {
+                operation: wings_abi::DecodedEffectOp::plain(wings_abi::EffectOp::CancelTimer),
+                target: th,
+                handler: 0,
+                callback: 0,
+                timeout_ms: 0,
+                arguments: MessageArguments::default(),
+                context: None,
+                lists: ListPayload::default(),
+                bytes: BytePayload::default(),
+                record: None,
+            },
+            64,
+            &pool,
+        );
+        assert_eq!((cst, cval), (wings_abi::STATUS_OK, 1));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while handle.snapshot(cross_target).unwrap().committed_state != Some(42)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        handle.snapshot(cross_target).unwrap().committed_state,
+        Some(42)
+    );
+    assert_eq!(handle.shared.timers.pending_count(), 0);
+
+    drop((req, pool, handle, scheduler, mod_a, mod_b, tenant));
+    assert_eq!(root.used(), Resources::default());
+}
