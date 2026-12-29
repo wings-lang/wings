@@ -188,4 +188,52 @@ impl Shared {
         wake.fire(&self.run_queues.changed);
         true
     }
+
+    pub(super) fn process_supervisor_cleanup(&self, initial: sup_tree::SupervisorCleanup) {
+        if initial.is_empty() {
+            return;
+        }
+        let mut stops = std::collections::VecDeque::new();
+        let mut restarts = std::collections::VecDeque::new();
+        let mut escalations = std::collections::VecDeque::new();
+        let push_cleanup =
+            |cleanup: sup_tree::SupervisorCleanup,
+             stops: &mut std::collections::VecDeque<SchedulerPid>,
+             restarts: &mut std::collections::VecDeque<sup_tree::SupervisorRestart>,
+             escalations: &mut std::collections::VecDeque<SchedulerPid>| {
+                stops.extend(cleanup.children_to_stop);
+                restarts.extend(cleanup.restarts);
+                escalations.extend(cleanup.escalate_supervisors);
+                drop(cleanup.dropped_nodes);
+            };
+        push_cleanup(initial, &mut stops, &mut restarts, &mut escalations);
+
+        while !stops.is_empty() || !escalations.is_empty() || !restarts.is_empty() {
+            while let Some(child_pid) = stops.pop_front() {
+                if let Some(next) = self.stop_actor_internal(child_pid, 0, false) {
+                    push_cleanup(next, &mut stops, &mut restarts, &mut escalations);
+                }
+            }
+            while let Some(sup_pid) = escalations.pop_front() {
+                if let Some(next) =
+                    self.stop_actor_internal(sup_pid, i64::from(wings_abi::STATUS_FAILED), true)
+                {
+                    push_cleanup(next, &mut stops, &mut restarts, &mut escalations);
+                }
+            }
+            if let Some(restart) = restarts.pop_front() {
+                for sib_pid in restart.siblings_to_stop {
+                    if let Some(next) = self.stop_actor_internal(sib_pid, 0, false) {
+                        push_cleanup(next, &mut stops, &mut restarts, &mut escalations);
+                    }
+                }
+                for start_handler in restart.start_handlers {
+                    if !self.enqueue_supervisor_start(restart.supervisor, start_handler) {
+                        escalations.push_back(restart.supervisor);
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }

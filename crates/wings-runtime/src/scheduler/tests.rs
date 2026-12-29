@@ -141,6 +141,7 @@ mod delivery;
 mod envelopes;
 mod lifecycle;
 mod mailbox_accounting;
+mod p1_7_structures;
 mod queues;
 mod timers;
 mod workers;

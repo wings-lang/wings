@@ -2,6 +2,7 @@ use super::ready::MaintainOutcome;
 use super::*;
 
 pub(super) const NO_MONITOR: u32 = u32::MAX;
+const MONITOR_SHRINK_THRESHOLD: usize = 64;
 
 pub(super) struct MonitorEntry {
     pub(super) id: u64,
@@ -79,6 +80,14 @@ impl MonitorArena {
         self.count
     }
 
+    #[cfg(test)]
+    pub(super) fn debug_retained_bytes(&self) -> usize {
+        self.nodes.capacity() * std::mem::size_of::<ArenaSlot>()
+            + self.watchers_heads.capacity() * (std::mem::size_of::<(u32, u32)>() + 1)
+            + self.owned_heads.capacity() * (std::mem::size_of::<(u32, u32)>() + 1)
+            + self.by_id.capacity() * (std::mem::size_of::<(u64, u32)>() + 1)
+    }
+
     #[inline]
     pub(super) fn has_pending(&self) -> bool {
         self.pending_head != NO_MONITOR
@@ -105,6 +114,28 @@ impl MonitorArena {
         }
     }
 
+    fn maybe_shrink_idle(&mut self) {
+        if self.count != 0 {
+            return;
+        }
+        debug_assert!(self.watchers_heads.is_empty());
+        debug_assert!(self.owned_heads.is_empty());
+        debug_assert!(self.by_id.is_empty());
+        debug_assert_eq!(self.pending_len, 0);
+        if self.nodes.capacity() > MONITOR_SHRINK_THRESHOLD
+            || self.watchers_heads.capacity() > MONITOR_SHRINK_THRESHOLD
+            || self.owned_heads.capacity() > MONITOR_SHRINK_THRESHOLD
+            || self.by_id.capacity() > MONITOR_SHRINK_THRESHOLD
+        {
+            self.nodes.clear();
+            self.nodes.shrink_to_fit();
+            self.watchers_heads.shrink_to_fit();
+            self.owned_heads.shrink_to_fit();
+            self.by_id.shrink_to_fit();
+            self.free_head = NO_MONITOR;
+        }
+    }
+
     fn take_node(&mut self, idx: u32) -> MonitorNode {
         self.count -= 1;
         let slot = std::mem::replace(
@@ -117,6 +148,9 @@ impl MonitorArena {
         match slot {
             ArenaSlot::Occupied(node) => {
                 self.by_id.remove(&node.entry.id);
+                if self.count == 0 {
+                    self.maybe_shrink_idle();
+                }
                 node
             }
             ArenaSlot::Vacant { .. } => unreachable!("double-freed monitor node"),
@@ -387,6 +421,7 @@ impl MonitorArena {
         self.pending_tail = NO_MONITOR;
         self.pending_len = 0;
         self.count = 0;
+        self.maybe_shrink_idle();
         head
     }
 }

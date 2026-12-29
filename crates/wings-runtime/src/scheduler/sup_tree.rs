@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use wings_abi::{
@@ -46,7 +46,7 @@ impl SupervisorCleanup {
 pub(super) struct SupTree {
     supervisors: HashMap<SchedulerPid, SupervisorNode>,
     child_to_parent: HashMap<SchedulerPid, (SchedulerPid, usize)>,
-    dynamic_to_parent: HashMap<SchedulerPid, SchedulerPid>,
+    dynamic_to_parent: HashMap<SchedulerPid, (SchedulerPid, usize)>,
     escalating: HashSet<SchedulerPid>,
 }
 
@@ -158,9 +158,32 @@ impl SupTree {
         if node.dynamic_children.len() >= dyn_spec.max_children as usize {
             return Err(());
         }
+        let idx = node.dynamic_children.len();
         node.dynamic_children.push((child_pid, child_cap));
-        self.dynamic_to_parent.insert(child_pid, sup_pid);
+        self.dynamic_to_parent.insert(child_pid, (sup_pid, idx));
         Ok(())
+    }
+
+    fn swap_remove_dynamic_child(
+        &mut self,
+        sup_pid: SchedulerPid,
+        idx: usize,
+        child_pid: SchedulerPid,
+    ) {
+        if let Some(node) = self.supervisors.get_mut(&sup_pid)
+            && idx < node.dynamic_children.len()
+            && node.dynamic_children[idx].0 == child_pid
+        {
+            node.dynamic_children.swap_remove(idx);
+            if let Some(&(moved_pid, _)) = node.dynamic_children.get(idx)
+                && let Some(entry) = self.dynamic_to_parent.get_mut(&moved_pid)
+            {
+                entry.1 = idx;
+            }
+            if node.dynamic_children.is_empty() && node.dynamic_children.capacity() > 64 {
+                node.dynamic_children.shrink_to_fit();
+            }
+        }
     }
 
     pub(super) fn detach_dynamic_child(
@@ -168,13 +191,14 @@ impl SupTree {
         sup_pid: SchedulerPid,
         child_pid: SchedulerPid,
     ) -> bool {
-        if self.dynamic_to_parent.get(&child_pid) != Some(&sup_pid) {
+        let Some(&(parent_pid, idx)) = self.dynamic_to_parent.get(&child_pid) else {
+            return false;
+        };
+        if parent_pid != sup_pid {
             return false;
         }
         self.dynamic_to_parent.remove(&child_pid);
-        if let Some(node) = self.supervisors.get_mut(&sup_pid) {
-            node.dynamic_children.retain(|(p, _)| *p != child_pid);
-        }
+        self.swap_remove_dynamic_child(sup_pid, idx, child_pid);
         true
     }
 
@@ -200,11 +224,12 @@ impl SupTree {
             cleanup.dropped_nodes.push(node);
         }
 
-        if let Some(parent_pid) = self.dynamic_to_parent.remove(&pid)
-            && let Some(parent) = self.supervisors.get_mut(&parent_pid)
-        {
-            parent.dynamic_children.retain(|(p, _)| *p != pid);
-            if !closed && let Some(dyn_spec) = &parent.spec.dynamic {
+        if let Some((parent_pid, idx)) = self.dynamic_to_parent.remove(&pid) {
+            self.swap_remove_dynamic_child(parent_pid, idx, pid);
+            if let Some(parent) = self.supervisors.get_mut(&parent_pid)
+                && !closed
+                && let Some(dyn_spec) = &parent.spec.dynamic
+            {
                 let counts_as_failure = match dyn_spec.restart {
                     ChildRestart::Temporary => false,
                     ChildRestart::Transient => exit_reason != 0,
@@ -545,53 +570,6 @@ impl Shared {
                     self.process_supervisor_cleanup(cleanup);
                 }
                 Err("supervisor stopped before child could be attached".into())
-            }
-        }
-    }
-
-    pub(super) fn process_supervisor_cleanup(&self, initial: SupervisorCleanup) {
-        if initial.is_empty() {
-            return;
-        }
-        let mut stops = VecDeque::new();
-        let mut restarts = VecDeque::new();
-        let mut escalations = VecDeque::new();
-        let push_cleanup = |cleanup: SupervisorCleanup,
-                            stops: &mut VecDeque<SchedulerPid>,
-                            restarts: &mut VecDeque<SupervisorRestart>,
-                            escalations: &mut VecDeque<SchedulerPid>| {
-            stops.extend(cleanup.children_to_stop);
-            restarts.extend(cleanup.restarts);
-            escalations.extend(cleanup.escalate_supervisors);
-            drop(cleanup.dropped_nodes);
-        };
-        push_cleanup(initial, &mut stops, &mut restarts, &mut escalations);
-
-        while !stops.is_empty() || !escalations.is_empty() || !restarts.is_empty() {
-            while let Some(child_pid) = stops.pop_front() {
-                if let Some(next) = self.stop_actor_internal(child_pid, 0, false) {
-                    push_cleanup(next, &mut stops, &mut restarts, &mut escalations);
-                }
-            }
-            while let Some(sup_pid) = escalations.pop_front() {
-                if let Some(next) =
-                    self.stop_actor_internal(sup_pid, i64::from(STATUS_FAILED), true)
-                {
-                    push_cleanup(next, &mut stops, &mut restarts, &mut escalations);
-                }
-            }
-            if let Some(restart) = restarts.pop_front() {
-                for sib_pid in restart.siblings_to_stop {
-                    if let Some(next) = self.stop_actor_internal(sib_pid, 0, false) {
-                        push_cleanup(next, &mut stops, &mut restarts, &mut escalations);
-                    }
-                }
-                for start_handler in restart.start_handlers {
-                    if !self.enqueue_supervisor_start(restart.supervisor, start_handler) {
-                        escalations.push_back(restart.supervisor);
-                        break;
-                    }
-                }
             }
         }
     }
