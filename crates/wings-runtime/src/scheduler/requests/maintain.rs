@@ -28,6 +28,7 @@ impl State {
                 continue;
             }
             let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cancels = Vec::new();
             // Candidates come from two bounded sources instead of a full
             // `maybe_active` scan: the ready bitmap (replies already armed
             // for delivery) and the deadline-ordered index's due prefix
@@ -58,7 +59,9 @@ impl State {
                     && RequestShardInner::is_armed(pending)
                     && now >= pending.deadline
                 {
-                    pending.cancel_io();
+                    if let Some(cancel) = pending.io_cancel_token() {
+                        cancels.push(cancel);
+                    }
                     pending.outcome = Some(RequestOutcome::TimedOut);
                     requests.record_timeout_lag(now.saturating_duration_since(pending.deadline));
                     inner.refresh_slot_bits_indexed(&requests, local_idx);
@@ -71,7 +74,9 @@ impl State {
                 };
                 let owner = pending.owner;
                 let Ok(actor) = self.actor(identity, owner) else {
-                    pending.cancel_io();
+                    if let Some(cancel) = pending.io_cancel_token() {
+                        cancels.push(cancel);
+                    }
                     let pending_mut = inner.slots[local_idx]
                         .pending
                         .as_mut()
@@ -87,7 +92,9 @@ impl State {
                     continue;
                 };
                 if actor.mailbox.is_stopping() {
-                    pending.cancel_io();
+                    if let Some(cancel) = pending.io_cancel_token() {
+                        cancels.push(cancel);
+                    }
                     let pending_mut = inner.slots[local_idx]
                         .pending
                         .as_mut()
@@ -149,6 +156,9 @@ impl State {
             }
             requests.sync_shard_counts(shard, &inner);
             drop(inner);
+            for cancel in cancels {
+                cancel.cancel();
+            }
             for owner in to_enqueue {
                 wake = wake.combine(self.enqueue(owner));
             }

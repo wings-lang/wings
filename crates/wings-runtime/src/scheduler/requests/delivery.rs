@@ -169,6 +169,7 @@ impl RequestHub {
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cancels = Vec::new();
         let Some(slot) = inner
             .slots
             .get_mut(local_idx)
@@ -179,18 +180,18 @@ impl RequestHub {
         let mut item = None;
         if let Some(pending) = &mut slot.pending {
             if pending.outcome.is_none() {
-                pending.outcome = Some(if self.now() >= pending.deadline {
-                    pending.cancel_io();
-                    RequestOutcome::TimedOut
+                if self.now() >= pending.deadline {
+                    pending.outcome = Some(RequestOutcome::TimedOut);
+                    cancels.extend(pending.io_cancel_token());
                 } else {
                     if matches!(
                         outcome,
                         RequestOutcome::Cancelled | RequestOutcome::TimedOut
                     ) {
-                        pending.cancel_io();
+                        cancels.extend(pending.io_cancel_token());
                     }
-                    outcome
-                });
+                    pending.outcome = Some(outcome);
+                }
             }
             pending.publisher = false;
             if !pending.delivering
@@ -211,6 +212,8 @@ impl RequestHub {
         }
         inner.retire_local(self, local_idx);
         let deadline_changed = self.sync_shard_counts(shard, &inner);
+        drop(inner);
+        super::cancel_after_unlock(cancels);
         (item, deadline_changed)
     }
 
@@ -295,6 +298,7 @@ impl RequestHub {
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cancels = Vec::new();
         let slot = inner
             .slots
             .get_mut(local_idx)
@@ -309,7 +313,7 @@ impl RequestHub {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
                 return Ok((None, false));
             }
-            pending.cancel(self.now());
+            cancels.extend(pending.cancel_outcome(self.now()));
             let item = if !pending.owner_retired {
                 pending.completion.take().map(|completion| {
                     pending.delivering = true;
@@ -328,6 +332,8 @@ impl RequestHub {
             };
             inner.refresh_slot_bits_indexed(self, local_idx);
             let deadline_changed = self.sync_shard_counts(shard, &inner);
+            drop(inner);
+            super::cancel_after_unlock(cancels);
             return Ok((item, deadline_changed));
         }
         if slot.last_retired == Some((owner, req_gen)) {
@@ -347,6 +353,7 @@ impl RequestHub {
         let (shard_idx, local_idx) = self.split_index(global_index);
         let shard = &self.shards[shard_idx];
         let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cancels = Vec::new();
         let slot = inner
             .slots
             .get_mut(local_idx)
@@ -360,9 +367,11 @@ impl RequestHub {
             if pending.completion.is_none() || pending.delivering || pending.outcome.is_some() {
                 return Ok(());
             }
-            pending.cancel(self.now());
+            cancels.extend(pending.cancel_outcome(self.now()));
             inner.refresh_slot_bits_indexed(self, local_idx);
             self.sync_shard_counts(shard, &inner);
+            drop(inner);
+            super::cancel_after_unlock(cancels);
             return Ok(());
         }
         if slot.last_retired == Some((owner, req_gen)) {

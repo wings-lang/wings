@@ -15,6 +15,12 @@ use crate::RequestOutcome;
 use crate::lazy_table::RequestTable;
 
 pub(super) use cancellation::RequestCancel;
+
+pub(super) fn cancel_after_unlock(cancels: Vec<RequestCancel>) {
+    for cancel in cancels {
+        cancel.cancel();
+    }
+}
 pub(super) use delivery::FastRequestParams;
 pub use stats::RetireProbeStats;
 

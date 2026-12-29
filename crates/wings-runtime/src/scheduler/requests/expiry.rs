@@ -42,6 +42,7 @@ impl RequestHub {
                 continue;
             }
             let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cancels = Vec::new();
             while count < EXPIRY_BATCH {
                 let Some(local_idx) = inner.pop_due_deadline(now_ns) else {
                     break;
@@ -54,7 +55,9 @@ impl RequestHub {
                     && !pending.owner_retired
                     && now >= pending.deadline
                 {
-                    pending.cancel_io();
+                    if let Some(cancel) = pending.io_cancel_token() {
+                        cancels.push(cancel);
+                    }
                     pending.outcome = Some(RequestOutcome::TimedOut);
                     self.record_timeout_lag(now.saturating_duration_since(pending.deadline));
                     let completion = pending.completion.take().expect("armed completion");
@@ -75,6 +78,10 @@ impl RequestHub {
             // Stale entries may have been lazily dropped even when nothing
             // expired, so republish the shard summary unconditionally.
             self.sync_shard_counts(shard, &inner);
+            drop(inner);
+            for cancel in cancels {
+                cancel.cancel();
+            }
             if count == EXPIRY_BATCH {
                 break;
             }

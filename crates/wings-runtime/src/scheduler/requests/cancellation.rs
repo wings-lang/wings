@@ -70,6 +70,7 @@ impl RequestHub {
             let lock_t0 = Instant::now();
             let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
             lock_wait_ns = lock_wait_ns.saturating_add(lock_t0.elapsed().as_nanos() as u64);
+            let mut cancels = Vec::new();
             let mut changed = false;
             let mut rebuild_bloom = [0u64; 4];
             for w in 0..inner.words {
@@ -92,7 +93,9 @@ impl RequestHub {
                             continue;
                         }
                         if pending.owner == pid {
-                            pending.cancel_io();
+                            if let Some(cancel) = pending.io_cancel_token() {
+                                cancels.push(cancel);
+                            }
                             if pending.completion.take().is_some() {
                                 self.completions_pending.fetch_sub(1, Ordering::AcqRel);
                             }
@@ -134,6 +137,10 @@ impl RequestHub {
             }
             if changed {
                 self.sync_shard_counts(shard, &inner);
+            }
+            drop(inner);
+            for cancel in cancels {
+                cancel.cancel();
             }
         }
         if slots_visited != 0 {
@@ -299,6 +306,119 @@ mod tests {
         assert!(early_item.is_some());
         assert!(early_changed);
         hub.finish_fast_delivery(early.slot as usize, early.generation);
+        assert!(hub.test_all_empty());
+    }
+
+    fn pending_with_token(
+        account: &ResourceAccount,
+        owner: SchedulerPid,
+        target: SchedulerPid,
+    ) -> (Pending, crate::CancellationToken) {
+        let token = crate::CancellationToken::new_accounted(account).unwrap();
+        let mut pending = test_pending(account, owner, target);
+        pending.completion.as_mut().unwrap().io_cancel = Some(RequestCancel::Async(token.clone()));
+        (pending, token)
+    }
+
+    #[test]
+    fn terminal_cancel_paths_cancel_once_and_isolate_the_next_request() {
+        let account = ResourceAccount::runtime(Resources {
+            bytes: 8 << 20,
+            requests: 64,
+            ..Resources::default()
+        });
+        let hub = RequestHub::new(&account, 16, 1).unwrap();
+        let owner = SchedulerPid {
+            scheduler: 1,
+            slot: 10,
+            generation: 1,
+        };
+        let target = SchedulerPid {
+            scheduler: 1,
+            slot: 20,
+            generation: 1,
+        };
+
+        let (idx, generation) = hub.claim_slot(0).unwrap();
+        let (mut pending, token) = pending_with_token(&account, owner, target);
+        pending.deadline = Instant::now();
+        hub.stage_claim(idx, pending);
+        assert!(hub.finish_stage(idx).0.is_none());
+        let key = RequestKey {
+            slot: idx as u32,
+            generation,
+        };
+        let (item, _) = hub.take_for_fast_delivery(key, RequestOutcome::Reply(1));
+        assert_eq!(
+            item.expect("timeout delivery").outcome,
+            RequestOutcome::TimedOut
+        );
+        assert!(token.is_cancelled());
+        hub.finish_fast_delivery(idx, generation);
+        assert!(hub.test_all_empty());
+        let (again, _) = hub.take_for_fast_delivery(key, RequestOutcome::Reply(2));
+        assert!(
+            again.is_none(),
+            "terminal outcome must not be delivered twice"
+        );
+
+        let (idx2, generation2) = hub.claim_slot(0).unwrap();
+        assert_eq!(idx2, idx);
+        let (mut next, next_token) = pending_with_token(&account, owner, target);
+        next.deadline = Instant::now() + Duration::from_secs(60);
+        hub.stage_claim(idx2, next);
+        assert!(hub.finish_stage(idx2).0.is_none());
+        let next_key = RequestKey {
+            slot: idx2 as u32,
+            generation: generation2,
+        };
+        let (next_item, _) = hub.take_for_fast_delivery(next_key, RequestOutcome::Reply(9));
+        assert_eq!(
+            next_item.expect("next request delivery").outcome,
+            RequestOutcome::Reply(9)
+        );
+        assert!(
+            !next_token.is_cancelled(),
+            "old cancellation must not leak to the next generation"
+        );
+        hub.finish_fast_delivery(idx2, generation2);
+        assert!(hub.test_all_empty());
+
+        let (idx3, generation3) = hub.claim_slot(0).unwrap();
+        let (mut pending3, token3) = pending_with_token(&account, owner, target);
+        pending3.deadline = Instant::now() + Duration::from_secs(60);
+        let capability = wings_abi::encode_request_capability(1, idx3 as u32, generation3).unwrap();
+        pending3.capability = capability;
+        hub.stage_claim(idx3, pending3);
+        assert!(hub.finish_stage(idx3).0.is_none());
+        hub.completions_pending
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let (item3, _) = hub.cancel_for_fast_delivery(owner, capability).unwrap();
+        assert_eq!(
+            item3.expect("cancelled delivery").outcome,
+            RequestOutcome::Cancelled
+        );
+        assert!(token3.is_cancelled());
+        hub.finish_fast_delivery(idx3, generation3);
+        assert!(hub.test_all_empty());
+
+        let (idx4, generation4) = hub.claim_slot(0).unwrap();
+        let (mut pending4, token4) = pending_with_token(&account, owner, target);
+        pending4.deadline = Instant::now() + Duration::from_secs(60);
+        let capability4 =
+            wings_abi::encode_request_capability(1, idx4 as u32, generation4).unwrap();
+        pending4.capability = capability4;
+        hub.stage_claim(idx4, pending4);
+        assert!(hub.finish_stage(idx4).0.is_none());
+        hub.cancel_in_state(owner, capability4).unwrap();
+        assert!(token4.is_cancelled());
+        hub.test_with_slot(idx4, |slot| {
+            assert_eq!(
+                slot.pending.as_ref().unwrap().outcome,
+                Some(RequestOutcome::Cancelled)
+            );
+        });
+        hub.retire_actor(owner, Instant::now());
         assert!(hub.test_all_empty());
     }
 }
