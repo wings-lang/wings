@@ -42,6 +42,8 @@ struct SharedReaper {
 }
 
 static REAPER: Mutex<Option<Weak<SharedReaper>>> = Mutex::new(None);
+#[cfg(test)]
+pub(crate) static PORT_REAPER_TEST_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 fn acquire_reaper() -> Result<Arc<SharedReaper>, HostcallError> {
     let mut guard = REAPER.lock().unwrap_or_else(|err| err.into_inner());

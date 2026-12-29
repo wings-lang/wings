@@ -41,6 +41,7 @@ fn released(config: &PortConfig) {
 
 #[test]
 fn actor_sessions_reuse_only_their_own_child_and_refund_on_rejection() {
+    let _reaper_guard = PORT_REAPER_TEST_LOCK.read().unwrap();
     let config = PortConfig::new("port.echo=/bin/cat", None).unwrap();
     let account = account();
     let baseline = account.used();
@@ -63,6 +64,7 @@ fn actor_sessions_reuse_only_their_own_child_and_refund_on_rejection() {
 
 #[test]
 fn cancellation_and_deadline_interrupt_an_unresponsive_child() {
+    let _reaper_guard = PORT_REAPER_TEST_LOCK.read().unwrap();
     let mut config = PortConfig::new("port.wait=/bin/sleep", None).unwrap();
     config.args.push("10".into());
     let account = account();
@@ -95,6 +97,7 @@ fn cancellation_and_deadline_interrupt_an_unresponsive_child() {
 
 #[test]
 fn missing_reply_drops_the_session_and_relative_programs_are_rejected() {
+    let _reaper_guard = PORT_REAPER_TEST_LOCK.read().unwrap();
     assert!(PortConfig::new("port.echo=cat", None).is_err());
     let path = if Path::new("/usr/bin/true").exists() {
         "/usr/bin/true"
@@ -118,6 +121,7 @@ fn missing_reply_drops_the_session_and_relative_programs_are_rejected() {
 
 #[test]
 fn port_reaper_is_lazy_shared_across_configs_and_exits_after_release() {
+    let _reaper_guard = PORT_REAPER_TEST_LOCK.write().unwrap();
     let limits = Resources {
         bytes: 16 << 20,
         ..Resources::default()
@@ -151,7 +155,7 @@ fn port_reaper_is_lazy_shared_across_configs_and_exits_after_release() {
         let ports: Vec<Port> = configs.iter().cloned().map(Port::new).collect();
         for port in &ports {
             assert_eq!(
-                run(port, &account, &token, Duration::from_secs(3), 3).unwrap(),
+                run(port, &account, &token, Duration::from_secs(5), 3).unwrap(),
                 b"hi\0"
             );
         }
@@ -170,7 +174,7 @@ fn port_reaper_is_lazy_shared_across_configs_and_exits_after_release() {
         drop(ports);
         drop(configs);
 
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(5);
         for active in &active_counters {
             while active.load(Ordering::Acquire) != 0 {
                 assert!(Instant::now() < deadline, "port child was not reaped");

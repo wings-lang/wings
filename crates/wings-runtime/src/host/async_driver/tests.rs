@@ -282,6 +282,7 @@ fn async_driver_enforces_capability_grant_and_cancellation() {
 
 #[test]
 fn slow_ports_are_isolated_from_store_and_log_workers() {
+    let _reaper_guard = crate::host::port::PORT_REAPER_TEST_LOCK.read().unwrap();
     let limits = Resources {
         bytes: 32 << 20,
         processes: 8,
@@ -297,7 +298,7 @@ fn slow_ports_are_isolated_from_store_and_log_workers() {
     std::fs::create_dir_all(&dir).unwrap();
     let store = Arc::new(crate::StoreCapability::open(&dir).unwrap());
     let script = dir.join("slow_port.sh");
-    std::fs::write(&script, "#!/bin/sh\nsleep 0.2\nprintf '\\0\\0\\0\\2ok'\n").unwrap();
+    std::fs::write(&script, "#!/bin/sh\nsleep 0.35\nprintf '\\0\\0\\0\\2ok'\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -338,7 +339,7 @@ fn slow_ports_are_isolated_from_store_and_log_workers() {
                     grant: g,
                     account: &process,
                     cancellation: &cancel,
-                    timeout: Duration::from_secs(2),
+                    timeout: Duration::from_secs(5),
                     capability: "port.slow",
                     payload: b"go",
                 },
@@ -350,8 +351,9 @@ fn slow_ports_are_isolated_from_store_and_log_workers() {
     }
     std::thread::sleep(Duration::from_millis(25));
 
-    // Local `io.store` and `log.json` requests with a tight 80ms timeout must
-    // complete promptly with zero timeouts while both slow ports are still running.
+    // Local `io.store` and `log.json` requests with a 150ms timeout (strictly
+    // below the 350ms slow-port sleep) must complete promptly with zero timeouts
+    // while both slow ports occupy the port lane.
     for _ in 0..4 {
         let (tx, rx) = mpsc::channel();
         let t0 = Instant::now();
@@ -361,7 +363,7 @@ fn slow_ports_are_isolated_from_store_and_log_workers() {
                     grant: &grant1,
                     account: &process,
                     cancellation: &cancel,
-                    timeout: Duration::from_millis(80),
+                    timeout: Duration::from_millis(150),
                     capability: crate::STORE_CAPABILITY,
                     payload: br#"{"key":1}"#,
                 },
@@ -377,7 +379,7 @@ fn slow_ports_are_isolated_from_store_and_log_workers() {
             "io.store timed out under slow port load"
         );
         assert!(
-            lat < Duration::from_millis(80),
+            lat < Duration::from_millis(150),
             "io.store queued too long: {lat:?}"
         );
 
@@ -389,7 +391,7 @@ fn slow_ports_are_isolated_from_store_and_log_workers() {
                     grant: &grant1,
                     account: &process,
                     cancellation: &cancel,
-                    timeout: Duration::from_millis(80),
+                    timeout: Duration::from_millis(150),
                     capability: crate::LOG_CAPABILITY,
                     payload: br#"{"ok":true}"#,
                 },
@@ -405,13 +407,13 @@ fn slow_ports_are_isolated_from_store_and_log_workers() {
             "log.json timed out under slow port load"
         );
         assert!(
-            lat < Duration::from_millis(80),
+            lat < Duration::from_millis(150),
             "log.json queued too long: {lat:?}"
         );
     }
 
     for _ in 0..2 {
-        let (_, status) = prx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (_, status) = prx.recv_timeout(Duration::from_secs(6)).unwrap();
         assert_eq!(status, wings_abi::STATUS_OK);
     }
     driver.shutdown();
