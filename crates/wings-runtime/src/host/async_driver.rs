@@ -108,6 +108,23 @@ pub(crate) trait NetworkRequest: Send + Sync {
         payload: &[u8],
         callback: AsyncCompletion,
     ) -> Result<u64, HostcallError>;
+
+    /// Optional shared-backing submission entry point allowing outbound
+    /// transports to construct zero-copy segmented `IoBuf` writes directly
+    /// from an immutable `SharedBytes` buffer.
+    #[allow(clippy::too_many_arguments)]
+    fn submit_shared(
+        self: Arc<Self>,
+        driver: &AsyncDriver,
+        account: &ResourceAccount,
+        deadline: Instant,
+        limit: usize,
+        payload: &[u8],
+        _shared: Option<crate::heap::SharedBytes>,
+        callback: AsyncCompletion,
+    ) -> Result<u64, HostcallError> {
+        self.submit(driver, account, deadline, limit, payload, callback)
+    }
 }
 
 struct PendingJob {

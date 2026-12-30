@@ -139,6 +139,7 @@ pub(super) fn worker(
     let _exit = WorkerExit(shared.clone());
     // SAFETY: `shared` is owned by this function frame and outlives `_gc_scope`.
     let _gc_scope = unsafe { crate::latency::GcPauseScope::enter(&shared.latency.gc_pause) };
+    let _reaper = crate::heap::ReaperScope::enter(&shared.hamt_reaper);
     shared.run_queues.changed.register(index);
     let mut worker = match Worker::new(shared.clone(), index, preemption, timer, stack_check) {
         Ok(worker) => {
@@ -195,6 +196,7 @@ pub(super) fn worker(
                                 || ((m & !watch) != 0 && shared.run_queues.has_stealable(index))
                         }
                         || shared.has_stealable_suspended()
+                        || shared.hamt_reaper.has_pending()
                 };
                 let mut now = spin_start;
                 let mut backoff = super::locks::Backoff::new();
@@ -238,6 +240,7 @@ pub(super) fn worker(
             || (shared.run_queues.ready_mask.load(Ordering::SeqCst) & watch) != 0
             || shared.run_queues.has_stealable(index)
             || shared.has_stealable_suspended()
+            || shared.hamt_reaper.has_pending_seqcst()
         {
             (false, None)
         } else if !shared.run_queues.closed.load(Ordering::SeqCst) {
@@ -271,6 +274,7 @@ pub(super) fn worker(
                     || (shared.run_queues.ready_mask.load(Ordering::Acquire) & watch) != 0
                     || shared.run_queues.has_stealable(index)
                     || shared.has_stealable_suspended()
+                    || shared.hamt_reaper.has_pending()
                     || shared.run_queues.timer_due()
                     || shared.run_queues.closed.load(Ordering::Acquire);
                 if woke_for_work || attempted {
@@ -295,6 +299,7 @@ pub(super) fn worker(
                         || (shared.run_queues.ready_mask.load(Ordering::SeqCst) & watch) != 0
                         || shared.run_queues.has_stealable(index)
                         || shared.has_stealable_suspended()
+                        || shared.hamt_reaper.has_pending_seqcst()
                         || shared.run_queues.closed.load(Ordering::SeqCst))
                 {
                     break;

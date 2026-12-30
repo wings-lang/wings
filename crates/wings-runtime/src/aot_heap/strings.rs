@@ -248,7 +248,7 @@ fn copy_string_ranges(
         if let Some(reference) = reference {
             let mut chunk_offset = 0;
             while chunk_offset < length {
-                let batch_chunks = ctx.checkpoint_batch((length - chunk_offset).div_ceil(256))?;
+                let batch_chunks = ctx.checkpoint_byte_batch(length - chunk_offset)?;
                 let end = chunk_offset
                     .saturating_add(batch_chunks.saturating_mul(256))
                     .min(length);
@@ -419,7 +419,7 @@ pub(super) unsafe fn bytes_literal(
     let mut buffer = ctx.acquire_buffer(length)?;
     let mut offset = 0;
     while offset < length {
-        let batch_chunks = ctx.checkpoint_batch((length - offset).div_ceil(256))?;
+        let batch_chunks = ctx.checkpoint_byte_batch(length - offset)?;
         let end = offset
             .saturating_add(batch_chunks.saturating_mul(256))
             .min(length);
@@ -466,7 +466,7 @@ pub(super) fn equal_strings(ctx: &mut HeapContext<'_>, arguments: [i64; 3]) -> R
     }
     let mut start = 0;
     while start < length {
-        let batch_chunks = ctx.checkpoint_batch((length - start).div_ceil(256))?;
+        let batch_chunks = ctx.checkpoint_byte_batch(length - start)?;
         let heap = ctx.heap();
         let first = heap
             .heap

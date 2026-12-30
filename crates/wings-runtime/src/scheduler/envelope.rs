@@ -560,6 +560,7 @@ pub(super) fn envelope(
     mut bytes: BytePayload,
     reply: Reply,
 ) -> Result<Envelope, crate::RuntimeError> {
+    lists.check_receiver_admission(actor.account())?;
     let charge_bytes = bytes.admit_into_envelope(
         actor.account(),
         std::mem::size_of::<Envelope>() as u64

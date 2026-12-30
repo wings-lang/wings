@@ -1,39 +1,120 @@
-//! Zero-copy shared `Arc<[u8]>` and int-slice transfer and list-query helpers.
+//! Zero-copy shared `SharedBytes` and int-slice transfer and list-query helpers.
 
 use super::collect::GcEscalation;
 use super::context::HeapContext;
 use super::hibernate::root_incoming;
 use super::transfer::import_bytes;
 use super::*;
+use crate::heap::{BYTE_WORK_CHUNK_STEPS, ShareBufferState, SharedBytes};
 use wings_abi::{
     STATUS_HEAP_EXHAUSTED, STATUS_INVALID_CONTROL, STATUS_INVALID_ROOT, ScalarContext,
 };
 
-impl AotHeap {
-    pub(super) fn share_bytes_for_transfer(
-        &mut self,
-        reference: HeapRef,
-        is_string: bool,
-    ) -> Result<Option<Arc<[u8]>>, u32> {
-        if self.has_byte_undos_for(reference) {
-            return Ok(None);
-        }
-        self.heap
-            .share_buffer(reference, is_string, self.committed_ref())
-            .map_err(|_| STATUS_INVALID_ROOT)
+/// Promotes a managed `bytes`/`str` buffer to immutable `SharedBytes` for
+/// sharing across actors or JSON snapshots.
+///
+/// Reuses exact-capacity owned storage in O(1) without copying. When the
+/// backing `Vec<u8>` has slack capacity and must be copied into a compact
+/// buffer, reserves peak memory upfront, copies in bounded chunks
+/// (`<= BYTE_WORK_CHUNK_BYTES`) checking budget and cancellation before every
+/// chunk, and swaps atomically only after the full copy succeeds.
+pub(super) fn share_bytes_for_transfer_ctx(
+    ctx: &mut HeapContext<'_>,
+    reference: HeapRef,
+    is_string: bool,
+    charge_reuse_steps: bool,
+) -> Result<Option<SharedBytes>, u32> {
+    if ctx.heap().has_byte_undos_for(reference) {
+        return Ok(None);
     }
+    let committed = ctx.heap().committed_ref();
+    let state = ctx
+        .heap()
+        .heap
+        .prepare_share_buffer(reference, is_string, committed)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    let len = match state {
+        ShareBufferState::NotShareable => return Ok(None),
+        ShareBufferState::AlreadyShared(shared) => {
+            if charge_reuse_steps {
+                let mut rem = shared.len().div_ceil(256);
+                while rem > 0 {
+                    let granted = ctx.checkpoint_batch(rem.min(BYTE_WORK_CHUNK_STEPS))?;
+                    rem = rem.saturating_sub(granted);
+                }
+            }
+            return Ok(Some(shared));
+        }
+        ShareBufferState::CanReuseExact { len } => {
+            if charge_reuse_steps {
+                let mut rem = len.div_ceil(256);
+                while rem > 0 {
+                    let granted = ctx.checkpoint_batch(rem.min(BYTE_WORK_CHUNK_STEPS))?;
+                    rem = rem.saturating_sub(granted);
+                }
+            }
+            let shared = ctx
+                .heap_mut()
+                .heap
+                .promote_exact_shared(reference, is_string)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            return Ok(Some(shared));
+        }
+        ShareBufferState::NeedsChunkedCopy { len } => len,
+    };
+
+    let account = ctx.heap().account().clone();
+    let peak_charge = match account.reserve_bytes(len as u64) {
+        Ok(charge) => charge,
+        Err(_) => {
+            ctx.drain_deferred_maps()?;
+            ctx.heap_mut().heap.drop_spare_buffer();
+            account.reserve_bytes(len as u64).map_err(|err| {
+                ctx.record_runtime_error("share_buffer", err);
+                STATUS_HEAP_EXHAUSTED
+            })?
+        }
+    };
+
+    let mut copy_buf = Vec::new();
+    copy_buf
+        .try_reserve_exact(len)
+        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+    let mut offset = 0usize;
+    while offset < len {
+        let granted = ctx.checkpoint_byte_batch(len - offset)?;
+        let end = offset.saturating_add(granted.saturating_mul(256)).min(len);
+        let (src, _) = super::transfer::message_buffer_meta(ctx.heap(), reference, is_string)?;
+        if src.len() != len {
+            return Err(STATUS_INVALID_ROOT);
+        }
+        copy_buf.extend_from_slice(&src[offset..end]);
+        offset = end;
+    }
+
+    #[cfg(feature = "transfer-probe")]
+    crate::allocator::record_payload_copy(len);
+
+    let shared = SharedBytes::from_exact_vec(copy_buf);
+    ctx.heap_mut()
+        .heap
+        .commit_shared_copy(reference, is_string, shared.clone())
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    drop(peak_charge);
+    Ok(Some(shared))
 }
 
 fn prepare_shared_buffer(
     ctx: &mut HeapContext<'_>,
-    shared: &Arc<[u8]>,
+    shared: &SharedBytes,
 ) -> Result<crate::heap::ByteBuffer, u32> {
     let mut gc = GcEscalation::None;
     loop {
-        match ctx.heap().heap.prepare_shared_bytes(Arc::clone(shared)) {
+        match ctx.heap().heap.prepare_shared_bytes(shared.clone()) {
             Ok(buffer) => return Ok(buffer),
             Err(_) => {
                 if !ctx.collect_for_retry(&mut gc)? {
+                    ctx.record_slot_or_byte_exhausted("import_shared_buffer", shared.len() as u64);
                     return Err(STATUS_HEAP_EXHAUSTED);
                 }
             }
@@ -80,7 +161,7 @@ fn allocate_int_slice_tail(
 
 pub(super) fn import_shared_int_slice_ctx(
     ctx: &mut HeapContext<'_>,
-    shared: Arc<[u8]>,
+    shared: SharedBytes,
     start: usize,
     len: usize,
 ) -> Result<u64, u32> {
@@ -104,6 +185,7 @@ pub(super) fn import_shared_int_slice_ctx(
             }
         }
         if !ctx.collect_for_retry(&mut gc)? {
+            ctx.record_slot_or_byte_exhausted("import_int_slice", 0);
             return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
@@ -112,7 +194,7 @@ pub(super) fn import_shared_int_slice_ctx(
 #[cfg(test)]
 pub(super) unsafe fn import_shared_int_slice(
     context: &mut ScalarContext,
-    shared: Arc<[u8]>,
+    shared: SharedBytes,
     start: usize,
     len: usize,
 ) -> Result<u64, u32> {
@@ -134,11 +216,11 @@ pub(crate) unsafe fn import_single_shared_int_list(
         return Err(STATUS_HEAP_EXHAUSTED);
     }
     // SAFETY: `context.heap_data` was checked non-null above; caller upholds lifetime/exclusivity.
-    let mut ctx = unsafe { HeapContext::new(context)? };
+    let mut ctx = unsafe { HeapContext::new(context)? }.with_stage(crate::LimitStage::Receive);
     ctx.checkpoint(true)?;
     let encoded = import_shared_int_slice_ctx(
         &mut ctx,
-        Arc::clone(&shared.data),
+        shared.data.clone(),
         shared.start as usize,
         shared.len as usize,
     )?;
@@ -149,27 +231,55 @@ pub(crate) unsafe fn import_single_shared_int_list(
 
 pub(super) fn export_typed_shared_int_slice(
     ctx: &mut HeapContext<'_>,
-    data: Arc<[u8]>,
+    data: SharedBytes,
     slice_start: usize,
     slice_len: usize,
-    nodes: &mut usize,
-    total_bytes: &mut usize,
+    depth: usize,
+    acc: &mut super::typed_transfer::ExportAcc,
     overflow_status: u32,
 ) -> Result<crate::message_values::TypedValue, u32> {
     use crate::message_values::{SharedIntSlice, TypedValue};
     let budget = ctx.heap().transfer_budget();
-    *nodes = nodes.saturating_add(slice_len);
-    *total_bytes = total_bytes.saturating_add(slice_len.saturating_mul(8));
-    if *nodes > budget.max_nodes || *total_bytes > budget.max_bytes {
+    acc.stats.nodes = acc.stats.nodes.saturating_add(slice_len);
+    acc.budget_bytes = acc.budget_bytes.saturating_add(slice_len.saturating_mul(8));
+    if acc.stats.nodes > budget.max_nodes {
+        ctx.record_limit(
+            "export_list",
+            crate::LimitKind::MessageNodes,
+            acc.stats.nodes as u64,
+            budget.max_nodes as u64,
+            None,
+        );
         return Err(overflow_status);
+    }
+    if acc.budget_bytes > budget.max_bytes {
+        ctx.record_limit(
+            "export_list",
+            crate::LimitKind::MessageBytes,
+            acc.budget_bytes as u64,
+            budget.max_bytes as u64,
+            None,
+        );
+        return Err(overflow_status);
+    }
+    if depth > acc.stats.max_depth {
+        acc.stats.max_depth = depth;
     }
     if slice_len >= crate::heap::SHARED_INT_LIST_THRESHOLD
         && slice_len.saturating_mul(16) >= data.len()
     {
         let mut rem = slice_len.div_ceil(16);
         while rem > 0 {
-            rem -= ctx.checkpoint_batch(rem)?;
+            rem -= ctx.checkpoint_batch(rem.min(BYTE_WORK_CHUNK_STEPS))?;
         }
+        acc.stats.byte_size = acc
+            .stats
+            .byte_size
+            .saturating_add(std::mem::size_of::<TypedValue>().saturating_add(data.len()));
+        acc.stats.payload_bytes = acc
+            .stats
+            .payload_bytes
+            .saturating_add(slice_len.saturating_mul(8));
         return Ok(TypedValue::SharedIntList(SharedIntSlice {
             data,
             start: slice_start as u32,
@@ -180,13 +290,25 @@ pub(super) fn export_typed_shared_int_slice(
     values
         .try_reserve_exact(slice_len)
         .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
-    for i in 0..slice_len {
-        values.push(crate::heap::decode_int_slice_at(&data, slice_start + i));
+    let mut idx = 0usize;
+    while idx < slice_len {
+        let granted =
+            ctx.checkpoint_batch((slice_len - idx).div_ceil(16).min(BYTE_WORK_CHUNK_STEPS))?;
+        let end = idx
+            .saturating_add(granted.saturating_mul(16))
+            .min(slice_len);
+        for i in idx..end {
+            values.push(crate::heap::decode_int_slice_at(&data, slice_start + i));
+        }
+        idx = end;
     }
     #[cfg(feature = "transfer-probe")]
     if !values.is_empty() {
         crate::allocator::record_payload_copy(values.len() * std::mem::size_of::<i64>());
     }
+    acc.stats.byte_size = acc.stats.byte_size.saturating_add(
+        std::mem::size_of::<TypedValue>().saturating_add(slice_len.saturating_mul(8)),
+    );
     Ok(TypedValue::IntList(values))
 }
 
@@ -201,7 +323,7 @@ pub(super) fn import_shared_scalar_list(
     }
     let encoded = import_shared_int_slice_ctx(
         ctx,
-        Arc::clone(&slice.data),
+        slice.data.clone(),
         slice.start as usize,
         slice.len as usize,
     )?;
@@ -220,7 +342,7 @@ pub(crate) unsafe fn import_single_shared_bytes(
         return Err(STATUS_HEAP_EXHAUSTED);
     }
     // SAFETY: `context.heap_data` was checked non-null above; caller upholds lifetime/exclusivity.
-    let mut ctx = unsafe { HeapContext::new(context)? };
+    let mut ctx = unsafe { HeapContext::new(context)? }.with_stage(crate::LimitStage::Receive);
     let mut bits = payload.mask;
     while bits != 0 {
         let index = bits.trailing_zeros() as usize;
@@ -231,7 +353,7 @@ pub(crate) unsafe fn import_single_shared_bytes(
         let encoded = if (payload.shared_mask & bit) != 0 {
             import_shared_bytes(
                 &mut ctx,
-                Arc::clone(&payload.shared),
+                payload.shared.clone(),
                 is_string,
                 payload.char_len.map(|n| n as usize),
             )?
@@ -254,7 +376,7 @@ pub(super) fn import_validated_string(
     let mut buffer = ctx.acquire_buffer(data.len())?;
     let mut offset = 0;
     while offset < data.len() {
-        let batch_chunks = ctx.checkpoint_batch((data.len() - offset).div_ceil(256))?;
+        let batch_chunks = ctx.checkpoint_byte_batch(data.len() - offset)?;
         let end = offset
             .saturating_add(batch_chunks.saturating_mul(256))
             .min(data.len());
@@ -285,7 +407,7 @@ pub(super) fn import_validated_string(
 
 pub(super) fn import_shared_bytes(
     ctx: &mut HeapContext<'_>,
-    shared: Arc<[u8]>,
+    shared: SharedBytes,
     is_string: bool,
     cached_chars: Option<usize>,
 ) -> Result<u64, u32> {
@@ -325,6 +447,7 @@ pub(super) fn import_shared_bytes(
             }
         }
         if !ctx.collect_for_retry(&mut gc)? {
+            ctx.record_slot_or_byte_exhausted("import_shared_bytes", 0);
             return Err(STATUS_HEAP_EXHAUSTED);
         }
     }

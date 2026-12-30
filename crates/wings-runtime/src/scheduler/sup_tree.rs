@@ -384,10 +384,23 @@ unsafe extern "C" fn sup_boot_effect_call(
             STATUS_OK
         }
         wings_abi::EffectOp::SuperviseSpawn => {
+            let (actor_idx, _) = wings_abi::decode_actor_handler(request.handler as usize);
+            let child_mod = boot.shared.registered_module(actor_idx);
+            let export_target = child_mod
+                .as_ref()
+                .map(|m| crate::aot_heap::ExportTarget::Params {
+                    params: &m.manifest().init_parameters,
+                    schemas: m.manifest().schema_set(),
+                });
             // SAFETY: `context` carries the supervisor's active `AotHeap` pointer and valid `request` payload.
             let payload_res = unsafe {
                 crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-                let res = crate::execution::copy_effect_payload(context, decoded, request);
+                let res = crate::execution::copy_effect_payload_with_target(
+                    context,
+                    decoded,
+                    request,
+                    export_target,
+                );
                 crate::aot_heap::AotHeap::sync_to_context_ptr(context);
                 res
             };

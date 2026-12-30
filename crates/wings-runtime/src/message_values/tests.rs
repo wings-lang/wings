@@ -11,7 +11,7 @@ fn limits(bytes: u64) -> Resources {
 #[test]
 fn typed_buffers_compare_by_content_and_logical_type() {
     assert!(std::mem::size_of::<TypedValue>() <= 32);
-    let data = std::sync::Arc::<[u8]>::from(&b"abc"[..]);
+    let data = crate::heap::SharedBytes::from_slice(b"abc");
     let bytes = TypedBuffer::Shared(data.clone(), None);
     let text = TypedBuffer::Shared(data, Some(3));
     assert_eq!(bytes, TypedBuffer::Bytes(b"abc".to_vec()));
@@ -187,9 +187,9 @@ fn duplicate_shared_segments_are_billed_once() {
     let source = tenant.process(limits(1 << 20)).unwrap();
 
     // Two fields referencing one backing allocation (the promotion path hands
-    // out clones of the same Arc) plus one distinct segment.
-    let shared: std::sync::Arc<[u8]> = vec![0xAA; 1024].into();
-    let other: std::sync::Arc<[u8]> = vec![0xBB; 512].into();
+    // out clones of the same SharedBytes) plus one distinct segment.
+    let shared = crate::heap::SharedBytes::from_exact_vec(vec![0xAA; 1024]);
+    let other = crate::heap::SharedBytes::from_exact_vec(vec![0xBB; 512]);
     let payload = BytePayload::from_mixed_segments(
         &source,
         0b111,
@@ -198,11 +198,11 @@ fn duplicate_shared_segments_are_billed_once() {
         3,
         Box::new([
             SharedSegment {
-                data: std::sync::Arc::clone(&shared),
+                data: shared.clone(),
                 char_len: None,
             },
             SharedSegment {
-                data: std::sync::Arc::clone(&shared),
+                data: shared.clone(),
                 char_len: None,
             },
             SharedSegment {
@@ -225,8 +225,8 @@ fn mixed_shared_and_inline_byte_segments_index_popcnt_and_enforce_invariants() {
     let source = tenant.process(limits(1 << 20)).unwrap();
     let target = tenant.process(limits(1 << 20)).unwrap();
 
-    let seg_a: std::sync::Arc<[u8]> = vec![0xAA; 1024].into();
-    let seg_b: std::sync::Arc<[u8]> = "😀".repeat(300).into_bytes().into();
+    let seg_a = crate::heap::SharedBytes::from_exact_vec(vec![0xAA; 1024]);
+    let seg_b = crate::heap::SharedBytes::from_exact_vec("😀".repeat(300).into_bytes());
     let ptr_a = seg_a.as_ptr();
     let ptr_b = seg_b.as_ptr();
 

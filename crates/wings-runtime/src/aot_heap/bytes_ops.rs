@@ -62,7 +62,7 @@ fn copy_bytes_range(
 ) -> Result<(), u32> {
     let mut copied = 0usize;
     while copied < len {
-        let batch = ctx.checkpoint_batch((len - copied).div_ceil(256))?;
+        let batch = ctx.checkpoint_byte_batch(len - copied)?;
         let end = copied.saturating_add(batch.saturating_mul(256)).min(len);
         let bytes = ctx
             .heap()
@@ -105,6 +105,13 @@ pub(super) fn pack_bytes(ctx: &mut HeapContext<'_>, parts: &[[u64; 2]]) -> Resul
                 _ => return Err(STATUS_INVALID_BYTES),
             };
             if total > crate::heap::MAX_BYTES {
+                ctx.record_limit(
+                    "pack_bytes",
+                    crate::LimitKind::ValueBytes,
+                    total as u64,
+                    crate::heap::MAX_BYTES as u64,
+                    None,
+                );
                 return Err(STATUS_INVALID_BYTES);
             }
         }
@@ -201,8 +208,17 @@ pub(super) fn bytes_slice_or_concat(
             .len();
         let total_len = left_len
             .checked_add(right_len)
-            .filter(|len| *len <= crate::heap::MAX_BYTES)
             .ok_or(STATUS_INVALID_BYTES)?;
+        if total_len > crate::heap::MAX_BYTES {
+            ctx.record_limit(
+                "concat_bytes",
+                crate::LimitKind::ValueBytes,
+                total_len as u64,
+                crate::heap::MAX_BYTES as u64,
+                None,
+            );
+            return Err(STATUS_INVALID_BYTES);
+        }
         (left, left_len, right, right_len, total_len)
     };
     if left_len == 0 || right_len == 0 {

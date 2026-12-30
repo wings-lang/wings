@@ -85,20 +85,20 @@ fn assert_branch_layout(node: &map_node::HamtNodeRef) {
             let children = (node.bitmap() & !node.entry_bitmap()).count_ones() as u64;
             assert_eq!(node.branch_entries().len() as u64, entries);
             assert_eq!(node.branch_children().len() as u64, children);
-            assert_eq!(node.charged_bytes(), 40 + 24 * entries + 8 * children);
+            assert_eq!(node.charged_bytes(), 48 + 24 * entries + 8 * children);
             for child in node.branch_children() {
                 assert_branch_layout(child);
             }
         }
         NodeKind::Flat | NodeKind::Collision => {
-            assert_eq!(node.charged_bytes(), 40 + 24 * node.len() as u64);
+            assert_eq!(node.charged_bytes(), 48 + 24 * node.len() as u64);
         }
     }
 }
 
 #[test]
 fn branch_nodes_use_split_entry_and_child_arrays() {
-    assert_eq!(std::mem::size_of::<HamtNodeHeader>(), 40);
+    assert_eq!(std::mem::size_of::<HamtNodeHeader>(), 48);
     assert_eq!(map_node::ENTRY_BITMAP_OFFSET, 32);
     assert_eq!(map_node::KIND_OFFSET, 36);
 
@@ -120,8 +120,8 @@ fn branch_nodes_use_split_entry_and_child_arrays() {
     let children = (root.bitmap() & !root.entry_bitmap()).count_ones() as u64;
     assert_eq!(entries, 5);
     assert_eq!(children, 7);
-    assert_eq!(root.charged_bytes(), 40 + 24 * entries + 8 * children);
-    assert_eq!(root.charged_bytes(), 216);
+    assert_eq!(root.charged_bytes(), 48 + 24 * entries + 8 * children);
+    assert_eq!(root.charged_bytes(), 224);
     assert_branch_layout(root);
     for key in 0..20u64 {
         assert_eq!(
@@ -153,7 +153,7 @@ fn child_only_branch_root_is_168_bytes() {
     assert_eq!(root.entry_bitmap(), 0);
     assert_eq!(root.branch_entries().len(), 0);
     assert_eq!(root.branch_children().len(), 16);
-    assert_eq!(root.charged_bytes(), 168);
+    assert_eq!(root.charged_bytes(), 176);
     assert_branch_layout(root);
     drop((heap, current));
     assert_eq!(runtime.used(), Resources::default());

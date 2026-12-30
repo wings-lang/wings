@@ -258,6 +258,23 @@ impl RecordHeap {
         self.drop_spare_buffer_inner(true)
     }
 
+    #[inline]
+    pub(crate) fn has_deferred_maps(&self) -> bool {
+        self.maps.has_deferred()
+    }
+
+    /// Drains at most `limit` deferred HAMT nodes, refunding each physically
+    /// freed node's owner strictly after deallocation. Returns `true` if any
+    /// deferred nodes remain.
+    pub(crate) fn drain_deferred_maps_chunk(&mut self, limit: usize) -> bool {
+        if !self.maps.has_deferred() {
+            return false;
+        }
+        let local_freed = self.maps.drain_deferred(limit, &self.account);
+        self.map_bytes = self.map_bytes.saturating_sub(local_freed as u32);
+        self.maps.has_deferred()
+    }
+
     fn drop_spare_buffer_inner(&mut self, force_demote: bool) -> bool {
         let mut reclaimed = false;
         if let Some(spares) = self.spare_buffers.take() {
@@ -271,11 +288,10 @@ impl RecordHeap {
             reclaimed = true;
         }
         if self.maps.has_deferred() {
-            let freed = self.maps.drain_deferred(usize::MAX);
-            if freed > 0 {
-                self.map_bytes -= freed as u32;
-                self.account.refund_bytes(freed);
-            }
+            let local_freed = self
+                .maps
+                .drain_deferred(super::map::MAP_RELEASE_CHUNK, &self.account);
+            self.map_bytes = self.map_bytes.saturating_sub(local_freed as u32);
             reclaimed = true;
         }
         let had_ov = self.overflow.has_spare();
@@ -324,7 +340,7 @@ impl RecordHeap {
     }
 
     #[inline]
-    pub(super) fn max_capacity(&self) -> usize {
+    pub(crate) fn max_capacity(&self) -> usize {
         usize::from(self.max_capacity_m1) + 1
     }
 
@@ -409,9 +425,12 @@ impl RecordHeap {
         } else if let Some(map_idx) = extra.map_index()
             && let Some(stored) = self.maps.remove(map_idx)
         {
-            let freed = release_map_nodes(stored.root);
-            self.map_bytes -= freed as u32;
-            self.account.refund_bytes(freed);
+            let local_freed = self.maps.release_root_chunked(
+                stored.root,
+                super::map::MAP_RELEASE_CHUNK,
+                &self.account,
+            );
+            self.map_bytes = self.map_bytes.saturating_sub(local_freed as u32);
         }
         let wrap = self.wrap_generations();
         let retired = {

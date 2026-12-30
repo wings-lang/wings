@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 #[cfg(test)]
 use super::MAX_MESSAGE_BYTES;
 use super::{BytePayload, ListPayload, SharedSegment};
@@ -23,7 +21,7 @@ impl BytePayload {
                 self.mask,
                 self.string_mask,
                 self.shared_mask,
-                Arc::clone(shared),
+                shared.clone(),
                 self.char_len,
                 max_bytes,
             );
@@ -177,7 +175,7 @@ impl BytePayload {
                 if start != 0 || length != arc.len() {
                     return false;
                 }
-                let ptr = Arc::as_ptr(arc) as *const () as usize;
+                let ptr = arc.identity_ptr();
                 if !unique_ptrs[..unique_len].contains(&ptr) {
                     let Some(next) = shared_total.checked_add(length) else {
                         return false;
@@ -218,7 +216,7 @@ impl BytePayload {
         let mut unique_len = 0usize;
         let mut shared_bytes = 0usize;
         for segment in segments {
-            let ptr = Arc::as_ptr(&segment.data) as *const () as usize;
+            let ptr = segment.data.identity_ptr();
             if unique_ptrs[..unique_len].contains(&ptr) {
                 continue;
             }

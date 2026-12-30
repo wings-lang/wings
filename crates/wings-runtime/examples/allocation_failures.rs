@@ -576,7 +576,7 @@ fn map_allocation_failures(
     assert_eq!(accounts.map(ResourceAccount::used), baseline);
     assert_eq!(
         &sequence[..sequence_len],
-        &[72, 88, 176],
+        &[80, 96, 184],
         "map allocation sequence {sequence:?}"
     );
 
@@ -644,7 +644,7 @@ fn map_allocation_failures(
 
     // Exhaust the bounded retries for each node size to force terminal failure.
     let mut terminal = 0usize;
-    for (size, count) in [(72usize, 2usize), (88, 3), (176, 3)] {
+    for (size, count) in [(80usize, 2usize), (96, 3), (184, 3)] {
         let live = LIVE.load(Ordering::SeqCst);
         let mut process = prepared_map_process(module, account, pool, &cancellation, &preemption);
         arm(1, size, count);
@@ -744,7 +744,7 @@ fn main() {
             "aot_heap_failures": 4, "invocation_failures": 1, "managed_recovered_failures": 1,
             "managed_terminal_failures": 2, "healthy_replies": 2, "invocation_retry_value": 8,
             "host_payload_failures": 1, "reply_payload_failures": 2,
-            "map_allocation_sequence": [72, 88, 176],
+            "map_allocation_sequence": [80, 96, 184],
             "map_recovered_failures": 3, "map_terminal_failures": 3,
             "total_injected_failures": TOTAL_INJECTED.load(Ordering::SeqCst),
             "resources_released": true, "bootstrap_bytes": bootstrap.bytes,

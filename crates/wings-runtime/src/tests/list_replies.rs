@@ -113,7 +113,11 @@ fn list_reply_limits_invalid_scalar_call_and_export_failures_do_not_commit_candi
             assert_eq!(retained.as_slice().len(), count);
             drop(retained);
         } else {
-            assert!(result.unwrap_err().contains("exceeds 64"));
+            let err = result.unwrap_err();
+            assert!(
+                err.contains("message_nodes") && err.contains("requested 65, limit 64"),
+                "expected structured 64-item limit diagnostic, got: {err}"
+            );
             assert_eq!(process.state, 0);
             assert!(process.failed);
             drop((process, pool, account, tenant));

@@ -11,7 +11,8 @@ use wings_stdlib::number::format_f64;
 
 /// Bounded stack-inline byte snapshot matching `SHARED_BYTES_THRESHOLD`:
 /// strings/keys/documents shorter than 256 B stay on the stack (zero Rust heap
-/// allocation), while longer values promote to shared `Arc<[u8]>` in O(1).
+/// allocation), while longer values promote to immutable `SharedBytes` (reusing
+/// exact-capacity storage or copying in bounded accounted chunks).
 const INLINE_SNAPSHOT_BYTES: usize = crate::heap::SHARED_BYTES_THRESHOLD;
 
 #[allow(clippy::large_enum_variant)]
@@ -20,7 +21,10 @@ pub(super) enum JsonBytes {
         buf: [u8; INLINE_SNAPSHOT_BYTES],
         len: u16,
     },
-    Shared(Arc<[u8]>),
+    Shared {
+        data: crate::heap::SharedBytes,
+        _charge: Option<crate::Reservation>,
+    },
 }
 
 impl std::ops::Deref for JsonBytes {
@@ -30,13 +34,13 @@ impl std::ops::Deref for JsonBytes {
     fn deref(&self) -> &[u8] {
         match self {
             Self::Inline { buf, len } => &buf[..usize::from(*len)],
-            Self::Shared(arc) => arc,
+            Self::Shared { data, .. } => data,
         }
     }
 }
 
 /// Retain immutable bytes across checkpoints, including collection on resume,
-/// without allocating a temporary `Arc<[u8]>` for strings under 256 bytes.
+/// without allocating temporary heap storage for strings under 256 bytes.
 pub(super) fn snapshot(ctx: &mut HeapContext<'_>, encoded: i64) -> Result<JsonBytes, u32> {
     snapshot_with_chars(ctx, encoded).map(|(bytes, _)| bytes)
 }
@@ -45,40 +49,85 @@ pub(super) fn snapshot_with_chars(
     ctx: &mut HeapContext<'_>,
     encoded: i64,
 ) -> Result<(JsonBytes, usize), u32> {
-    let heap = ctx.heap_mut();
-    let reference = heap
-        .heap
-        .import_reference(encoded as u64)
-        .map_err(|_| STATUS_INVALID_ROOT)?;
-    let (bytes, char_len) = heap
-        .heap
-        .string_view(reference)
-        .map_err(|_| STATUS_INVALID_ROOT)?;
-    if bytes.len() <= INLINE_SNAPSHOT_BYTES {
-        let mut buf = [0u8; INLINE_SNAPSHOT_BYTES];
-        let len = bytes.len();
-        buf[..len].copy_from_slice(bytes);
+    let (reference, len, char_len, inline) = {
+        let heap = ctx.heap();
+        let reference = heap
+            .heap
+            .import_reference(encoded as u64)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        let (bytes, char_len) = heap
+            .heap
+            .string_view(reference)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        if bytes.len() <= INLINE_SNAPSHOT_BYTES {
+            let mut buf = [0u8; INLINE_SNAPSHOT_BYTES];
+            let len = bytes.len();
+            buf[..len].copy_from_slice(bytes);
+            (
+                reference,
+                len,
+                char_len,
+                Some(JsonBytes::Inline {
+                    buf,
+                    len: len as u16,
+                }),
+            )
+        } else {
+            (reference, bytes.len(), char_len, None)
+        }
+    };
+    if let Some(inline) = inline {
+        return Ok((inline, char_len));
+    }
+    if let Some(shared) =
+        super::super::shared_transfer::share_bytes_for_transfer_ctx(ctx, reference, true, false)?
+    {
         return Ok((
-            JsonBytes::Inline {
-                buf,
-                len: len as u16,
+            JsonBytes::Shared {
+                data: shared,
+                _charge: None,
             },
             char_len,
         ));
     }
-    if let Some(shared) = heap
-        .heap
-        .share_bytes(reference, true)
-        .map_err(|_| STATUS_INVALID_ROOT)?
-    {
-        return Ok((JsonBytes::Shared(shared), char_len));
+    let account = ctx.heap().account().clone();
+    let charge = match account.reserve_bytes(len as u64) {
+        Ok(charge) => charge,
+        Err(_) => {
+            ctx.drain_deferred_maps()?;
+            ctx.heap_mut().heap.drop_spare_buffer();
+            account
+                .reserve_bytes(len as u64)
+                .map_err(|_| STATUS_HEAP_EXHAUSTED)?
+        }
+    };
+    let mut copy_buf = Vec::new();
+    copy_buf
+        .try_reserve_exact(len)
+        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+    let mut offset = 0usize;
+    while offset < len {
+        let granted = ctx.checkpoint_byte_batch(len - offset)?;
+        let end = offset.saturating_add(granted.saturating_mul(256)).min(len);
+        let bytes = ctx
+            .heap()
+            .heap
+            .string_bytes(reference)
+            .map_err(|_| STATUS_INVALID_ROOT)?;
+        if bytes.len() != len {
+            return Err(STATUS_INVALID_ROOT);
+        }
+        copy_buf.extend_from_slice(&bytes[offset..end]);
+        offset = end;
     }
-    let bytes = heap
-        .heap
-        .string_bytes(reference)
-        .map(Arc::from)
-        .map_err(|_| STATUS_INVALID_ROOT)?;
-    Ok((JsonBytes::Shared(bytes), char_len))
+    let shared = crate::heap::SharedBytes::from_exact_vec(copy_buf);
+    Ok((
+        JsonBytes::Shared {
+            data: shared,
+            _charge: Some(charge),
+        },
+        char_len,
+    ))
 }
 
 #[inline]
@@ -106,7 +155,7 @@ pub(super) fn commit_accounted_string(
         let mut char_len = 0usize;
         let mut offset = 0usize;
         while offset < data.len() {
-            let batch_chunks = ctx.checkpoint_batch((data.len() - offset).div_ceil(256))?;
+            let batch_chunks = ctx.checkpoint_byte_batch(data.len() - offset)?;
             let end = offset
                 .saturating_add(batch_chunks.saturating_mul(256))
                 .min(data.len());
@@ -142,6 +191,13 @@ pub(super) fn write_json_str(ctx: &mut HeapContext<'_>, encoded: i64) -> Result<
     let (raw, raw_chars) = snapshot_with_chars(ctx, encoded)?;
     let total_len = escaped_len(&raw);
     if total_len > MAX_JSON_BYTES {
+        ctx.record_limit(
+            "json_str",
+            crate::LimitKind::JsonBytes,
+            total_len as u64,
+            MAX_JSON_BYTES as u64,
+            None,
+        );
         return Err(wings_abi::STATUS_INVALID_STRING);
     }
     let mut buffer = ctx.acquire_buffer(total_len)?;
@@ -260,11 +316,18 @@ pub(super) fn write_json_array(ctx: &mut HeapContext<'_>, encoded_list: i64) -> 
             break;
         }
         let sep = usize::from(count != 0);
-        total_len = total_len
-            .checked_add(sep)
-            .and_then(|n| n.checked_add(item_len))
-            .filter(|&n| n <= MAX_JSON_BYTES)
-            .ok_or(wings_abi::STATUS_INVALID_STRING)?;
+        let next_len = total_len.saturating_add(sep).saturating_add(item_len);
+        if next_len > MAX_JSON_BYTES {
+            ctx.record_limit(
+                "json_array",
+                crate::LimitKind::JsonBytes,
+                next_len as u64,
+                MAX_JSON_BYTES as u64,
+                None,
+            );
+            return Err(wings_abi::STATUS_INVALID_STRING);
+        }
+        total_len = next_len;
         total_chars += sep + item_chars;
         count += 1;
         current = next_node;

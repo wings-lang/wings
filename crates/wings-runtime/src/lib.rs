@@ -57,8 +57,8 @@ pub use cli::args::Embedded;
 pub use cli::driver::{execute, execute_linked};
 pub use cli::drivers::Drivers;
 pub use detached::DetachedProcess;
-pub use error::RuntimeError;
 use error::check_status;
+pub use error::{LimitDiagnostic, LimitKind, LimitStage, RuntimeError};
 pub use execution::{
     ExecutionFault, ExecutionPhase, ExecutionSnapshot, ExecutionStatus, INVOCATION_OVERHEAD,
     ScalarExecution, ScalarTask,
@@ -494,6 +494,7 @@ pub(crate) fn finish_invocation_parts(
     if let Err(mut error) = check_status(status) {
         if let Some(heap) = heap.as_deref_mut() {
             heap.rollback_byte_undos();
+            let diag = heap.take_limit_diagnostic();
             if status == wings_abi::STATUS_FAILED {
                 if let Some(msg) = heap.take_fault_message()
                     && !msg.is_empty()
@@ -502,6 +503,9 @@ pub(crate) fn finish_invocation_parts(
                 }
             } else {
                 heap.clear_fault_message();
+                if let Some(diag) = diag {
+                    error = format!("{error}: {diag}");
+                }
             }
         }
         *failed = true;
@@ -551,6 +555,7 @@ pub(crate) fn finish_invocation_parts(
     }
     if let Some(heap) = heap.as_deref_mut() {
         heap.commit_byte_undos();
+        heap.clear_limit_diagnostic();
     }
     *state = output.state;
     if let Some(bytes) = bytes {

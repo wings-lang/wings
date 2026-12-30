@@ -6,8 +6,12 @@ use std::time::{Duration, Instant};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 use tokio_rustls::TlsConnector;
 
+use crate::heap::SharedBytes;
 use crate::host::async_driver::{
     AsyncCompletion, AsyncDriver, ConnectionSet, NetworkCompletion, NetworkDriver, NetworkRequest,
+};
+use crate::host::io_buf::{
+    DEFAULT_MAX_INFLIGHT_WRITE_BYTES, InflightWriteGuard, InflightWriteLimiter, IoBuf, IoBufLimits,
 };
 use crate::{HostcallError, HostcallResponse, Reservation, ResourceAccount, Resources};
 
@@ -27,7 +31,9 @@ pub use policy::OutboundTcpPolicy;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod wire;
 use transport::Transport;
+use wire::TcpOperation;
 
 struct Network {
     tls: OnceLock<Result<TlsConnector, String>>,
@@ -35,6 +41,7 @@ struct Network {
     closed: AtomicBool,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
     sockets: Arc<Semaphore>,
+    inflight_writes: Arc<InflightWriteLimiter>,
     policy: OnceLock<OutboundTcpPolicy>,
     policy_denied: AtomicU64,
 }
@@ -78,6 +85,7 @@ pub(crate) fn network(limit: usize) -> Box<dyn NetworkDriver> {
         closed: AtomicBool::new(false),
         runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(limit)),
+        inflight_writes: InflightWriteLimiter::new(DEFAULT_MAX_INFLIGHT_WRITE_BYTES),
         policy: OnceLock::new(),
         policy_denied: AtomicU64::new(0),
     }))
@@ -130,7 +138,7 @@ impl NetworkDriver for Arc<Network> {
     }
 }
 
-struct Sessions {
+pub(crate) struct Sessions {
     slots: Mutex<BTreeMap<u8, Slot>>,
     network: Arc<Network>,
     policy: OutboundTcpPolicy,
@@ -236,7 +244,9 @@ pub(crate) struct Job {
     request: Arc<Request>,
     connection: Option<Connection>,
     account: ResourceAccount,
-    payload: Vec<u8>,
+    operation: TcpOperation,
+    write_buf: Option<IoBuf>,
+    inflight_write: Option<InflightWriteGuard>,
     deadline: Instant,
     limit: usize,
     sockets: Arc<Semaphore>,
@@ -299,10 +309,30 @@ impl NetworkRequest for Request {
         payload: &[u8],
         callback: AsyncCompletion,
     ) -> Result<u64, HostcallError> {
+        self.submit_shared(driver, account, deadline, limit, payload, None, callback)
+    }
+
+    fn submit_shared(
+        self: Arc<Self>,
+        driver: &AsyncDriver,
+        account: &ResourceAccount,
+        deadline: Instant,
+        limit: usize,
+        payload: &[u8],
+        shared: Option<SharedBytes>,
+        callback: AsyncCompletion,
+    ) -> Result<u64, HostcallError> {
         let network = self.sessions.network.clone();
         let (id, inflight) = driver.admit_network()?;
         let handle = network.runtime_handle(driver.io_workers())?;
-        let mut job = self.start(account, payload, deadline, limit, network.sockets.clone())?;
+        let mut job = self.start_with_shared(
+            account,
+            payload,
+            shared,
+            deadline,
+            limit,
+            network.sockets.clone(),
+        )?;
         let mut completion = NetworkCompletion {
             id,
             callback: Some(callback),
@@ -331,6 +361,7 @@ impl Request {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn start(
         self: Arc<Self>,
         account: &ResourceAccount,
@@ -339,14 +370,78 @@ impl Request {
         limit: usize,
         sockets: Arc<Semaphore>,
     ) -> Result<Job, HostcallError> {
+        self.start_with_shared(account, payload, None, deadline, limit, sockets)
+    }
+
+    pub(crate) fn start_with_shared(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        payload: &[u8],
+        shared: Option<SharedBytes>,
+        deadline: Instant,
+        limit: usize,
+        sockets: Arc<Semaphore>,
+    ) -> Result<Job, HostcallError> {
         if limit == 0 {
             return Err(HostcallError::PayloadTooLarge);
         }
-        let charge = reserve(account, payload.len() + 2048)?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(payload.len())
-            .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
-        data.extend_from_slice(payload);
+        let (operation, write_buf) = wire::parse_wire_operation(account, payload, shared)?;
+        self.start_prepared(account, operation, write_buf, deadline, limit, sockets)
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start_segmented(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        endpoint: String,
+        secure: bool,
+        reuse: bool,
+        write_buf: IoBuf,
+        deadline: Instant,
+        limit: usize,
+        sockets: Arc<Semaphore>,
+    ) -> Result<Job, HostcallError> {
+        if limit == 0 {
+            return Err(HostcallError::PayloadTooLarge);
+        }
+        self.start_prepared(
+            account,
+            TcpOperation::Write {
+                endpoint,
+                secure,
+                reuse,
+            },
+            (!write_buf.is_empty()).then_some(write_buf),
+            deadline,
+            limit,
+            sockets,
+        )
+    }
+
+    fn start_prepared(
+        self: Arc<Self>,
+        account: &ResourceAccount,
+        operation: TcpOperation,
+        write_buf: Option<IoBuf>,
+        deadline: Instant,
+        limit: usize,
+        sockets: Arc<Semaphore>,
+    ) -> Result<Job, HostcallError> {
+        let inflight_write = match &write_buf {
+            Some(buf) => Some(
+                self.sessions
+                    .network
+                    .inflight_writes
+                    .try_acquire(buf.inflight_bytes())?,
+            ),
+            None => None,
+        };
+        let endpoint_bytes = match &operation {
+            TcpOperation::Write { endpoint, .. } => endpoint.capacity(),
+            _ => 0,
+        };
+        let charge = reserve(account, endpoint_bytes + 2048)?;
         let connection = {
             let mut slots = self
                 .sessions
@@ -373,7 +468,9 @@ impl Request {
             request: self,
             connection,
             account: account.clone(),
-            payload: data,
+            operation,
+            write_buf,
+            inflight_write,
             deadline,
             limit,
             sockets,
@@ -384,6 +481,8 @@ impl Request {
 
 impl Drop for Job {
     fn drop(&mut self) {
+        self.write_buf = None;
+        self.inflight_write = None;
         self.request.remove(true);
     }
 }
@@ -403,32 +502,26 @@ impl Job {
     }
 
     async fn exchange(&mut self) -> Result<HostcallResponse, HostcallError> {
-        let mut connection = match self.payload[1] {
-            CLOSE => return HostcallResponse::from_bytes(&self.account, self.limit, &[]),
-            READ => self
+        let mut connection = match &self.operation {
+            TcpOperation::Close => {
+                self.write_buf = None;
+                self.inflight_write = None;
+                return HostcallResponse::from_bytes(&self.account, self.limit, &[]);
+            }
+            TcpOperation::Read => self
                 .connection
                 .take()
                 .ok_or_else(|| failed("TCP lane closed"))?,
-            operation => {
-                let length = self
-                    .payload
-                    .get(2..10)
-                    .ok_or_else(|| failed("missing TCP address"))?;
-                let length = u64::from_be_bytes(length.try_into().map_err(failed)?);
-                if !(3..=320).contains(&length) {
-                    return Err(failed("invalid TCP address length"));
-                }
-                let end = 10 + length as usize;
-                let endpoint = std::str::from_utf8(
-                    self.payload
-                        .get(10..end)
-                        .ok_or_else(|| failed("truncated TCP address"))?,
-                )
-                .map_err(failed)?;
-                let secure = matches!(operation, TLS_CONNECT | TLS_REUSE);
+            TcpOperation::Write {
+                endpoint,
+                secure,
+                reuse,
+            } => {
+                let secure = *secure;
+                let reuse = *reuse;
                 let mut idle = self.connection.take().filter(|connection| {
-                    matches!(operation, REUSE | TLS_REUSE)
-                        && connection.endpoint == endpoint
+                    reuse
+                        && connection.endpoint == *endpoint
                         && connection.stream.secure() == secure
                         && connection.last_read.elapsed() < IDLE_TIMEOUT
                 });
@@ -454,18 +547,17 @@ impl Job {
                         .await?;
                         Connection {
                             stream,
-                            endpoint: endpoint.to_owned(),
+                            endpoint: endpoint.clone(),
                             last_read: Instant::now(),
                             _permit: permit,
                             _charge: charge,
                         }
                     }
                 };
-                connection
-                    .stream
-                    .send(&self.payload[end..])
-                    .await
-                    .map_err(failed)?;
+                if let Some(buf) = self.write_buf.take() {
+                    let _inflight = self.inflight_write.take();
+                    connection.stream.send_buf(&buf).await.map_err(failed)?;
+                }
                 connection
             }
         };

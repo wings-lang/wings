@@ -91,6 +91,7 @@ impl SchedulerHandle {
                 callback_handler: callback.index,
                 capability,
                 payload,
+                shared_payload: None,
                 timeout,
                 max_steps,
                 completion_ctx: None,

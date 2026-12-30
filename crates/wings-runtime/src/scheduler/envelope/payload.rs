@@ -1,8 +1,7 @@
-use std::sync::Arc;
-
 mod pool;
 
 use crate::Reservation;
+use crate::heap::SharedBytes;
 use crate::message_values::{BytePayload, ListPayload, SharedIntList};
 use pool::payload_pool;
 
@@ -12,7 +11,7 @@ pub(crate) struct SingleSharedBytes {
     pub(crate) mask: u64,
     pub(crate) string_mask: u64,
     pub(crate) shared_mask: u64,
-    pub(crate) shared: Arc<[u8]>,
+    pub(crate) shared: SharedBytes,
     pub(crate) char_len: Option<u32>,
     pub(crate) _charge: Option<Reservation>,
 }
@@ -288,11 +287,12 @@ mod tests {
     }
 
     fn shared_bytes(account: &ResourceAccount) -> BytePayload {
-        BytePayload::from_shared_with_meta(account, 1, 0, 1, Arc::from(&b"abc"[..]), None).unwrap()
+        BytePayload::from_shared_with_meta(account, 1, 0, 1, SharedBytes::from_slice(b"abc"), None)
+            .unwrap()
     }
 
     fn shared_ints() -> ListPayload {
-        let data: Arc<[u8]> = Arc::from(&7i64.to_ne_bytes()[..]);
+        let data = SharedBytes::from_slice(&7i64.to_ne_bytes());
         ListPayload {
             mask: 1,
             values: ListValues::default(),
@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn pooled_payloads_release_contents_and_reuse_storage() {
         let account = account();
-        let shared: Arc<[u8]> = Arc::from(&b"pooled"[..]);
+        let shared = SharedBytes::from_slice(b"pooled");
         let make = || {
             let bytes = BytePayload::from_shared_with_meta(&account, 1, 0, 1, shared.clone(), None)
                 .unwrap();
@@ -426,14 +426,14 @@ mod tests {
         };
         let first = make();
         let first_ptr = first.raw.get() & !TAG_MASK;
-        assert_eq!(Arc::strong_count(&shared), 2);
+        assert_eq!(shared.strong_count(), 2);
         drop(first);
-        assert_eq!(Arc::strong_count(&shared), 1);
+        assert_eq!(shared.strong_count(), 1);
         let second = make();
         assert_eq!(second.raw.get() & !TAG_MASK, first_ptr);
-        assert_eq!(Arc::strong_count(&shared), 2);
+        assert_eq!(shared.strong_count(), 2);
         drop(second);
-        assert_eq!(Arc::strong_count(&shared), 1);
+        assert_eq!(shared.strong_count(), 1);
     }
 
     #[test]

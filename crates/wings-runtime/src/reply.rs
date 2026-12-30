@@ -132,10 +132,10 @@ impl BytesReply {
     }
 
     #[inline]
-    pub(crate) fn shared_entry(&self) -> Option<(&Arc<[u8]>, Option<usize>)> {
+    pub(crate) fn shared_entry(&self) -> Option<(&crate::heap::SharedBytes, Option<usize>)> {
         match &self.inner.bytes {
-            crate::heap::ByteStorage::Shared(arc) => {
-                Some((arc, self.inner.char_len.map(|n| n as usize)))
+            crate::heap::ByteStorage::Shared(shared) => {
+                Some((shared, self.inner.char_len.map(|n| n as usize)))
             }
             _ => None,
         }

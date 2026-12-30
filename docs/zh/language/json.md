@@ -8,7 +8,7 @@ order: 10
 
 | 类型 | 说明 | 边界与语义 |
 |---|---|---|
-| `json` | 不可变规范 JSON 文档 | 单文档 `0..=64 KiB`，嵌套深度不超过 32；`i64` 范围内的整数保持整数形式，其余数值为 IEEE-754 浮点；非有限数值无法构造，解析时超出范围的数值被拒绝 |
+| `json` | 不可变规范 JSON 文档 | 本地单文档 `0..=4 MiB`（`4,194,304` 字节），嵌套深度不超过 32；`i64` 范围内的整数保持整数形式，其余数值为 IEEE-754 浮点；非有限数值无法构造，解析时超出范围的数值被拒绝 |
 
 ## 解析与构造
 
@@ -51,4 +51,4 @@ fn canonical(text: str) -> Result<str, str> {
 
 `doc.get(key)` 与 `doc.at(index)` 返回 `json?`——键或下标不存在、或文档不是对应容器形状时返回 `null`。`doc.as_str()` / `.as_int()` / `.as_float()` / `.as_bool()` 返回可空标量（`as_int` 拒绝浮点词法数值，`as_float` 对整数做 widening）。`.len()` 统计对象或数组的条目数（其他类型为 0），`.kind()` 返回小整数标签（0 null、1 bool、2 int、3 float、4 string、5 array、6 object），`.keys()` 按插入顺序返回对象键的 `[str]` 列表（非对象返回空列表）。`doc.set(key, value)` 与 `doc.push(item)` 返回新文档——作用于不匹配的容器形状会触发故障。`.render()` 把规范文本导出为 `str`。
 
-`json` 值与 `str` 一样可以跨越 actor 消息、回复与 `spawn` 边界。CLI JSON-RPC 边界不直接接受 `json` 参数：传入 `str` 并在 actor 内部解析。
+`json` 值与 `str` 一样可以跨越 actor 消息、回复与 `spawn` 边界，受跨 Actor 消息字节预算约束（默认 64 KiB，可通过 `--message-bytes` 最高调至 4 MiB；见[配置与容量限制](../applications/limits.md)）。CLI JSON-RPC 与 HTTP 入口仍固定上限为 64 KiB，且不直接接受 `json` 参数：传入 `str` 并在 actor 内部解析。

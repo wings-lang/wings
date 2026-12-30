@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::message_values::{TypedBuffer, TypedValue};
-use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 use wings_abi::{MAX_LIST_DEPTH, RecordSchema, SchemaSet, ValueType};
 
@@ -120,14 +119,20 @@ fn typed_buffer_imports_cover_owned_shared_and_mismatched_forms() {
     }
     .unwrap();
     assert!(encoded > 0);
-    let shared_bytes = TypedValue::Buffer(TypedBuffer::Shared(Arc::from(&[9u8, 8][..]), None));
+    let shared_bytes = TypedValue::Buffer(TypedBuffer::Shared(
+        crate::heap::SharedBytes::from_slice(&[9u8, 8]),
+        None,
+    ));
     // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let encoded = unsafe {
         typed_transfer::import_typed_value(&mut context, &shared_bytes, ValueType::BytesRef, 0)
     }
     .unwrap();
     assert!(encoded > 0);
-    let shared_string = TypedValue::Buffer(TypedBuffer::Shared(Arc::from(&b"ab"[..]), Some(2)));
+    let shared_string = TypedValue::Buffer(TypedBuffer::Shared(
+        crate::heap::SharedBytes::from_slice(b"ab"),
+        Some(2),
+    ));
     // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let encoded = unsafe {
         typed_transfer::import_typed_value(&mut context, &shared_string, ValueType::StringRef, 0)
@@ -358,7 +363,7 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
         buffer.extend_from_slice(&value.to_ne_bytes());
     }
     let shared = crate::message_values::SharedIntList {
-        data: Arc::from(buffer),
+        data: crate::heap::SharedBytes::from_exact_vec(buffer),
         start: 0,
         len: 3,
         arg_index: 1,
@@ -390,7 +395,7 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
         mask: 1,
         string_mask: 0,
         shared_mask: 1,
-        shared: Arc::from(&b"abc"[..]),
+        shared: crate::heap::SharedBytes::from_slice(b"abc"),
         char_len: None,
         _charge: None,
     };
@@ -409,7 +414,7 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
         mask: 1,
         string_mask: 1,
         shared_mask: 1,
-        shared: Arc::from(&b"hi"[..]),
+        shared: crate::heap::SharedBytes::from_slice(b"hi"),
         char_len: Some(2),
         _charge: None,
     };
@@ -433,7 +438,7 @@ fn single_shared_int_list_and_bytes_import_into_arguments() {
         mask: 1,
         string_mask: 1,
         shared_mask: 0,
-        shared: Arc::from(&b""[..]),
+        shared: crate::heap::SharedBytes::from_slice(b""),
         char_len: Some(0),
         _charge: None,
     };
@@ -607,7 +612,7 @@ fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop(
     let TypedValue::SharedIntList(second_shared) = &second_items[0] else {
         panic!("expected repeat export to reuse shared backing");
     };
-    assert!(Arc::ptr_eq(&first_shared.data, &second_shared.data));
+    assert!(first_shared.data.ptr_eq(&second_shared.data));
     assert!(matches!(&first_items[1], TypedValue::IntList(v) if v == &short_vals));
 
     // 2. Drop sender completely before receiver imports and reads the shared slice.
@@ -628,7 +633,7 @@ fn nested_shared_int_list_promotes_shares_copies_short_and_survives_sender_drop(
 
     // 3. Small tail view (< half of backing) copies into IntList instead of pinning backing.
     let small_tail = TypedValue::SharedIntList(crate::message_values::SharedIntSlice {
-        data: Arc::clone(&first_shared.data),
+        data: first_shared.data.clone(),
         start: 48,
         len: 16,
     });

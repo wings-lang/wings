@@ -1,3 +1,7 @@
+mod resolve;
+pub(crate) use resolve::resolve_self_module_export_target;
+pub(super) use resolve::{next_identity, storage};
+
 use super::*;
 
 const MAX_SYNC_HOSTCALL_TIMEOUT_MS: i64 = 30_000;
@@ -227,6 +231,12 @@ impl Shared {
             budget,
             reply,
         } = message;
+        if lists
+            .check_receiver_admission(&target.inner.account)
+            .is_err()
+        {
+            return Err(Some(wings_abi::SUBMIT_REJECT_TARGET_FULL));
+        }
         let Ok(charge_bytes) = bytes.admit_into_envelope(
             &target.inner.account,
             std::mem::size_of::<Envelope>() as u64
@@ -451,17 +461,6 @@ impl EffectSendTarget {
                 let mut deliver = |target: &SharedMailbox,
                                    output: &mut std::mem::MaybeUninit<i64>|
                  -> (u32, Option<SharedMailbox>) {
-                    // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
-                    let payload_res = unsafe {
-                        crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-                        let res = crate::execution::copy_effect_payload(context, decoded, request);
-                        crate::aot_heap::AotHeap::sync_to_context_ptr(context);
-                        res
-                    };
-                    let (arguments, lists, bytes, _) = match payload_res {
-                        Ok(payload) => payload,
-                        Err(status) => return (status, None),
-                    };
                     let handler = match target
                         .inner
                         .module
@@ -471,6 +470,26 @@ impl EffectSendTarget {
                         Err(_) => return (reject(output, wings_abi::SUBMIT_REJECT_OTHER), None),
                     };
                     let schema = handler.schema();
+                    let export_target = Some(crate::aot_heap::ExportTarget::Params {
+                        params: &schema.parameters,
+                        schemas: target.inner.module.manifest().schema_set(),
+                    });
+                    // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
+                    let payload_res = unsafe {
+                        crate::aot_heap::AotHeap::sync_from_context_ptr(context);
+                        let res = crate::execution::copy_effect_payload_with_target(
+                            context,
+                            decoded,
+                            request,
+                            export_target,
+                        );
+                        crate::aot_heap::AotHeap::sync_to_context_ptr(context);
+                        res
+                    };
+                    let (arguments, lists, bytes, _) = match payload_res {
+                        Ok(payload) => payload,
+                        Err(status) => return (status, None),
+                    };
                     if target.is_stopping() || target.is_retired() {
                         return (reject(output, wings_abi::SUBMIT_REJECT_TARGET_DEAD), None);
                     }
@@ -548,76 +567,5 @@ impl EffectSendTarget {
                 self.try_actor_or_request_effect(context, decoded, request, output, budget)
             },
         }
-    }
-}
-
-pub(super) fn next_identity(counter: &AtomicU64) -> Result<u64, String> {
-    let mut current = counter.load(Ordering::Relaxed);
-    loop {
-        if current >= i64::MAX as u64 {
-            return Err("scheduler identity exhausted".into());
-        }
-        match counter.compare_exchange_weak(
-            current,
-            current + 1,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => return Ok(current),
-            Err(value) => current = value,
-        }
-    }
-}
-
-pub(super) fn storage<Value>(
-    capacity: usize,
-    mut initialize: impl FnMut() -> Value,
-) -> Result<Box<[Value]>, String> {
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(capacity)
-        .map_err(|error| error.to_string())?;
-    if values.capacity() != capacity {
-        return Err("allocator changed scheduler fixed capacity".into());
-    }
-    values.resize_with(capacity, &mut initialize);
-    Ok(values.into_boxed_slice())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{next_identity, storage};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    #[test]
-    fn next_identity_hands_out_increasing_ids_and_rejects_exhaustion() {
-        let counter = AtomicU64::new(7);
-        assert_eq!(next_identity(&counter).unwrap(), 7);
-        assert_eq!(next_identity(&counter).unwrap(), 8);
-        assert_eq!(counter.load(Ordering::Relaxed), 9);
-
-        let exhausted = AtomicU64::new(i64::MAX as u64);
-        assert_eq!(
-            next_identity(&exhausted).unwrap_err(),
-            "scheduler identity exhausted"
-        );
-        // The counter is never advanced past the saturation point.
-        assert_eq!(exhausted.load(Ordering::Relaxed), i64::MAX as u64);
-        assert!(next_identity(&exhausted).is_err());
-    }
-
-    #[test]
-    fn storage_initializes_exact_capacity_and_zero_capacity_boxes() {
-        let mut calls = 0usize;
-        let values: Box<[usize]> = storage(3, || {
-            calls += 1;
-            calls * 10
-        })
-        .unwrap();
-        assert_eq!(values.as_ref(), [10, 20, 30]);
-        assert_eq!(calls, 3);
-
-        let empty: Box<[u8]> = storage(0, || 1).unwrap();
-        assert!(empty.is_empty());
     }
 }

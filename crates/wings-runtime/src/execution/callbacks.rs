@@ -127,10 +127,11 @@ pub(crate) type CopiedEffectPayload = (
 /// exported list/byte payloads out of the managed heap. Shared by the
 /// suspend-to-scheduler path and the inline reusable-fiber fast path; both
 /// perform the same validations so either path returns identical statuses.
-pub(crate) unsafe fn copy_effect_payload(
+pub(crate) unsafe fn copy_effect_payload_with_target(
     context: &mut ScalarContext,
     decoded: wings_abi::DecodedEffectOp,
     request: &wings_abi::EffectRequest,
+    export_target: Option<crate::aot_heap::ExportTarget<'_>>,
 ) -> Result<CopiedEffectPayload, u32> {
     use wings_abi::EffectOp;
     let count = request.count;
@@ -197,22 +198,33 @@ pub(crate) unsafe fn copy_effect_payload(
     };
     // SAFETY: `context` holds a synced `AotHeap` pointer and `list_mask` was bounds-checked above.
     let lists = unsafe {
-        crate::aot_heap::export_lists(context, copied.as_mut_slice(), request.list_mask)
+        crate::aot_heap::export_lists_with_target(
+            context,
+            copied.as_mut_slice(),
+            request.list_mask,
+            export_target,
+        )
     }?;
     // Hostcall / AsyncHostcall payload sizes are bounded independently of the
     // cross-actor transfer budget so raising actor message budgets never
     // silently expands host I/O frames.
-    let hostcall_limit = matches!(base_op, EffectOp::Hostcall | EffectOp::AsyncHostcall)
-        .then_some(crate::MAX_HOSTCALL_PAYLOAD_BYTES);
+    let is_host_io = matches!(base_op, EffectOp::Hostcall | EffectOp::AsyncHostcall);
+    let hostcall_limit = is_host_io.then_some(crate::MAX_HOSTCALL_PAYLOAD_BYTES);
+    let stage = if is_host_io {
+        crate::LimitStage::HostIo
+    } else {
+        crate::LimitStage::Send
+    };
     // SAFETY: `context` holds a synced `AotHeap` pointer and buffer masks were validated above.
     let bytes = unsafe {
-        crate::aot_heap::export_buffers_with_limit(
+        crate::aot_heap::export_buffers_with_stage(
             context,
             copied.as_mut_slice(),
             request.bytes_mask & msg_low_mask,
             request.string_mask & msg_low_mask,
             hostcall_limit,
             wings_abi::STATUS_SEND_REJECTED,
+            stage,
         )
     }?;
     let completion_ctx = if context_count > 0 {
@@ -251,6 +263,8 @@ unsafe fn prepare_effect_checkpoint(
     context: *mut ScalarContext,
     request: *const wings_abi::EffectRequest,
     output: *mut i64,
+    inline: Option<&crate::scheduler::EffectSendTarget>,
+    self_module: Option<&ScalarModule>,
 ) -> Result<Checkpoint, u32> {
     // SAFETY: Caller passes either null or a valid `EffectRequest` pointer from the effect ABI.
     let Some(request) = (unsafe { request.as_ref() }) else {
@@ -261,6 +275,20 @@ unsafe fn prepare_effect_checkpoint(
     }
     let decoded = wings_abi::DecodedEffectOp::try_from(request.operation)
         .map_err(|_| wings_abi::STATUS_INVALID_CONTROL)?;
+    // Resolve optional target schema so verified pure-scalar `map<int, int>` and
+    // `map<int, bool>` values share immutable HAMT roots in O(1) across `tell`,
+    // `ask`, replies, `spawn`, and `send_after`.
+    let resolved_target = inline
+        .and_then(|t| t.resolve_export_target(decoded.op, request.target, request.handler as usize))
+        .or_else(|| {
+            let module = self_module?;
+            crate::scheduler::resolve_self_module_export_target(
+                module,
+                decoded.op,
+                request.handler as usize,
+            )
+        });
+    let export_target = resolved_target.as_ref().and_then(|t| t.as_export_target());
     // SAFETY: `context` is the active handler's valid `ScalarContext`; `request` was validated non-null.
     let (context, (copied, lists, bytes, completion_ctx, record)) = unsafe {
         let context = &mut *context;
@@ -303,13 +331,15 @@ unsafe fn prepare_effect_checkpoint(
                     )
                 }
                 Ok(None) => {
-                    let (c, l, b, ctx) = copy_effect_payload(context, decoded, request)?;
+                    let (c, l, b, ctx) =
+                        copy_effect_payload_with_target(context, decoded, request, export_target)?;
                     (c, l, b, ctx, None)
                 }
                 Err(status) => return Err(status),
             }
         } else {
-            let (c, l, b, ctx) = copy_effect_payload(context, decoded, request)?;
+            let (c, l, b, ctx) =
+                copy_effect_payload_with_target(context, decoded, request, export_target)?;
             (c, l, b, ctx, None)
         };
         (context, payload)
@@ -353,11 +383,21 @@ pub(super) unsafe extern "C" fn send_self(
     request: *const wings_abi::EffectRequest,
     output: *mut i64,
 ) -> u32 {
-    // SAFETY: Invoked via the effect ABI with valid `context`, `request`, and `output` pointers.
-    let checkpoint = match unsafe { prepare_effect_checkpoint(context, request, output) } {
-        Ok(checkpoint) => checkpoint,
-        Err(status) => return status,
+    // SAFETY: `context` is valid for this callback and `context.data` points to `InvocationControl`.
+    let self_module = unsafe {
+        let context_ref = &*context;
+        if context_ref.data.is_null() {
+            None
+        } else {
+            (*context_ref.data.cast::<InvocationControl<'_>>()).module
+        }
     };
+    // SAFETY: Invoked via the effect ABI with valid `context`, `request`, and `output` pointers.
+    let checkpoint =
+        match unsafe { prepare_effect_checkpoint(context, request, output, None, self_module) } {
+            Ok(checkpoint) => checkpoint,
+            Err(status) => return status,
+        };
     // SAFETY: `context` is valid for this callback and `context.data` points to `InvocationControl`.
     let (context, control) = unsafe {
         let context = &mut *context;
@@ -413,11 +453,17 @@ pub(super) unsafe extern "C" fn send_self_reusable(
             }
         }
     }
-    // SAFETY: `context`, `request`, and `output` come from the effect ABI call.
-    let checkpoint = match unsafe { prepare_effect_checkpoint(context, request, output) } {
-        Ok(checkpoint) => checkpoint,
-        Err(status) => return status,
+    let inline = {
+        // SAFETY: `context.data` points to the reusable fiber's stack-pinned `ReusableControl`.
+        let control = unsafe { &*context.data.cast::<ReusableControl<'_>>() };
+        control.inline
     };
+    // SAFETY: `context`, `request`, and `output` come from the effect ABI call.
+    let checkpoint =
+        match unsafe { prepare_effect_checkpoint(context, request, output, inline, None) } {
+            Ok(checkpoint) => checkpoint,
+            Err(status) => return status,
+        };
     // SAFETY: `context.data` points to the reusable fiber's stack-pinned `ReusableControl`.
     let control = unsafe { &*context.data.cast::<ReusableControl<'_>>() };
     match control.yielder.suspend(FiberEvent::Suspended(checkpoint)) {

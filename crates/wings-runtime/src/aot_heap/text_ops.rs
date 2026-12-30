@@ -193,7 +193,7 @@ fn copy_bytes_chunked(
 ) -> Result<(), u32> {
     let mut offset = 0;
     while offset < len {
-        let batch_chunks = ctx.checkpoint_batch((len - offset).div_ceil(256))?;
+        let batch_chunks = ctx.checkpoint_byte_batch(len - offset)?;
         let end = offset
             .saturating_add(batch_chunks.saturating_mul(256))
             .min(len);

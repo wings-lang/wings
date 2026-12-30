@@ -54,7 +54,9 @@ mod tests;
 #[cfg(test)]
 mod prepared_tests;
 
-pub(crate) use abi::{copy_effect_payload, runtime_checkpoint, runtime_checkpoint_batch};
+pub(crate) use abi::{
+    copy_effect_payload_with_target, runtime_checkpoint, runtime_checkpoint_batch,
+};
 use abi::{new_coroutine, resume_invocation, send_self_reusable, suspend_reusable};
 pub(crate) use direct::DirectBatchContext;
 use fibers::{ActiveReusableFiber, FiberCommand, FiberEvent, ReusableControl};
@@ -79,6 +81,7 @@ struct Checkpoint {
 struct InvocationControl<'scope> {
     yielder: &'scope Yielder<ResumeCommand, Checkpoint>,
     preemption: &'scope PreemptionToken,
+    module: Option<&'scope ScalarModule>,
 }
 
 pub(crate) struct ProcessEffect {

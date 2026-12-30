@@ -880,8 +880,10 @@ fn map_transfer_admission_enforces_sender_export_and_receiver_import_quotas() {
         std::thread::sleep(Duration::from_millis(2));
     }
 
-    // Tight sender quota (450 KiB) covers stack + building a 2,000-entry local HAMT,
-    // but cannot admit the export `entries` reservation; fails cleanly before publishing.
+    // Tight sender quota (450 KiB) covers stack + building a 4,000-entry local HAMT.
+    // Pure scalar `map<int, int>` shares its immutable HAMT root in O(1) without
+    // allocating an export `entries` copy on the sender, so spawn succeeds when
+    // the child's detached-init headroom admits `subtree_bytes`...
     let tight_sender = handle
         .spawn_with_heap(
             &sender_mod,
@@ -903,12 +905,78 @@ fn map_transfer_admission_enforces_sender_export_and_receiver_import_quotas() {
             Duration::from_secs(5),
         )
         .unwrap();
+    assert!(matches!(
+        t.wait(Duration::from_secs(5)).unwrap(),
+        Some(RequestOutcome::Reply(cap)) if cap > 0
+    ));
+    drop(t);
+
+    // ...while a non-shared map schema (`map<int, float>`) must still allocate the
+    // export `entries` reservation on the sender, so the same 450 KiB sender quota
+    // rejects export cleanly before publishing.
+    let mut float_receiver_mod = map_receiver_module();
+    Arc::get_mut(&mut float_receiver_mod.inner)
+        .unwrap()
+        .manifest
+        .schemas
+        .maps[0]
+        .value = ValueType::Float;
+    let mut float_sender_mod = map_sender_module();
+    Arc::get_mut(&mut float_sender_mod.inner)
+        .unwrap()
+        .manifest
+        .schemas
+        .maps[0]
+        .value = ValueType::Float;
+    let float_scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 16,
+            requests: 16,
+            transfer_budget: budget,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let float_handle = float_scheduler.handle();
+    float_handle
+        .register_modules(&[float_receiver_mod.clone(), float_sender_mod.clone()])
+        .unwrap();
+    let float_spawn_h = float_sender_mod.handler("SpawnMap").unwrap();
+    let tight_float_sender = float_handle
+        .spawn_with_heap(
+            &float_sender_mod,
+            Resources {
+                bytes: 450 << 10,
+                processes: 1,
+                messages: 16,
+                requests: 16,
+            },
+            256,
+        )
+        .unwrap();
+    let mut t = float_handle
+        .request(
+            tight_float_sender,
+            &float_spawn_h,
+            &[4000],
+            20_000_000,
+            Duration::from_secs(5),
+        )
+        .unwrap();
     assert_eq!(
         t.wait(Duration::from_secs(5)).unwrap(),
         Some(RequestOutcome::Failed)
     );
     drop(t);
 
+    drop((
+        float_handle,
+        float_scheduler,
+        float_receiver_mod,
+        float_sender_mod,
+    ));
     drop((handle, scheduler, receiver_mod, sender_mod, tenant));
     assert_eq!(runtime.used(), Resources::default());
 }

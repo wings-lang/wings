@@ -8,7 +8,12 @@ mod typed_list_tests;
 
 pub(crate) use bytes::{BytePayload, SharedSegment};
 pub use typed_list::TypedListReply;
-pub(crate) use typed_list::{SharedIntSlice, TypedBuffer, TypedListPayload, TypedValue};
+pub(crate) use typed_list::{
+    ScalarMapKind, SharedIntSlice, SharedScalarMap, TypedBuffer, TypedListEntry, TypedListPayload,
+    TypedValue, TypedValueStats,
+};
+#[cfg(test)]
+pub(crate) use typed_list::{TypedValidateError, VALIDATE_BATCH_NODES};
 
 use wings_abi::{SchemaSet, ValueType};
 
@@ -259,11 +264,13 @@ pub(crate) fn validate_message_payload_with_budget(
             if !ty.uses_list_payload() {
                 continue;
             }
-            if let Some(typed) = lists.typed.as_ref().and_then(|t| t.get(index)) {
-                typed.validate_against_budget(
+            if let Some(typed) = lists.typed.as_ref()
+                && typed.contains_arg(index)
+            {
+                typed.validate_arg_against_budget(
+                    index,
                     *ty,
                     schemas,
-                    0,
                     &mut nodes,
                     &mut total_bytes,
                     budget,
@@ -400,7 +407,7 @@ impl std::ops::Deref for ListValues {
 /// import it in O(1) as a single `INT_SLICE_LAYOUT` slot.
 #[derive(Clone)]
 pub(crate) struct SharedIntList {
-    pub(crate) data: std::sync::Arc<[u8]>,
+    pub(crate) data: crate::heap::SharedBytes,
     pub(crate) start: u32,
     pub(crate) len: u32,
     pub(crate) arg_index: u8,
@@ -464,6 +471,16 @@ impl ListPayload {
         self.values.len == 0
             && self.shared_ints.is_none()
             && self.typed.as_ref().is_none_or(|t| t.is_empty())
+    }
+
+    pub(crate) fn check_receiver_admission(
+        &self,
+        receiver: &crate::ResourceAccount,
+    ) -> Result<(), crate::RuntimeError> {
+        if let Some(typed) = &self.typed {
+            typed.check_receiver_admission(receiver)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn is_single_shared_int_only(&self) -> bool {

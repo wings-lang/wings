@@ -1,11 +1,12 @@
 use super::map::{
-    MAX_MAP_ENTRIES, MapEntry, NodeKind, RemoveOutcome, bucket, build_hamt_bulk, insert_into_node,
-    next_shift, remove_from_node,
+    MAP_FLAG_ALL_BOOL_VALUES, MAP_RELEASE_CHUNK, MAX_MAP_ENTRIES, MapEntry, NodeKind,
+    RemoveOutcome, bucket, build_hamt_bulk, insert_into_node, next_shift,
+    release_nodes_bounded_for_drop, remove_from_node,
 };
 use super::map_insert::replace_shared_path;
 use super::map_node::HamtNodeRef;
 use super::map_storage::{PreparedMap, StoredMap};
-use crate::{Reservation, ResourceAccount};
+use crate::ResourceAccount;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum InplaceReplace {
@@ -28,23 +29,29 @@ impl PreparedMap {
         account: &ResourceAccount,
         eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
     ) -> Result<Self, u32> {
-        let mut charge = None;
+        let mut new_node_bytes = 0u64;
+        let next_flags = if entry.value <= 1 {
+            base.flags
+        } else {
+            base.flags & !MAP_FLAG_ALL_BOOL_VALUES
+        };
         match &base.root {
             None => {
-                let root = HamtNodeRef::new_singleton(entry, account, &mut charge)?;
+                let root = HamtNodeRef::new_singleton(entry, account, &mut new_node_bytes)?;
                 #[cfg(feature = "transfer-probe")]
                 super::map_probe::record_root_rebuild(root.charged_bytes());
                 Ok(Self {
                     map: StoredMap {
                         root: Some(root),
-                        flags: base.flags,
+                        flags: next_flags,
                         len: 1,
                     },
-                    charge,
+                    new_node_bytes,
                 })
             }
             Some(root) => {
-                let (new_root, added) = insert_into_node(root, entry, 0, account, &mut charge, eq)?;
+                let (new_root, added) =
+                    insert_into_node(root, entry, 0, account, &mut new_node_bytes, eq)?;
                 let new_len = (base.len as usize) + usize::from(added);
                 if new_len > MAX_MAP_ENTRIES {
                     return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
@@ -54,10 +61,10 @@ impl PreparedMap {
                 Ok(Self {
                     map: StoredMap {
                         root: Some(new_root),
-                        flags: base.flags,
+                        flags: next_flags,
                         len: new_len as u32,
                     },
-                    charge,
+                    new_node_bytes,
                 })
             }
         }
@@ -72,35 +79,40 @@ impl PreparedMap {
     ) -> Result<Self, u32> {
         let Some(root) = &base.root else {
             return Ok(Self {
-                map: StoredMap::empty(base.flags),
-                charge: None,
+                map: StoredMap::empty(base.ref_flags()),
+                new_node_bytes: 0,
             });
         };
-        let mut charge = None;
-        match remove_from_node(root, hash, key, 0, account, &mut charge, eq)? {
+        let mut new_node_bytes = 0u64;
+        match remove_from_node(root, hash, key, 0, account, &mut new_node_bytes, eq)? {
             RemoveOutcome::Unchanged => Ok(Self {
                 map: StoredMap {
                     root: Some(root.clone()),
                     flags: base.flags,
                     len: base.len,
                 },
-                charge: None,
+                new_node_bytes: 0,
             }),
             RemoveOutcome::RemovedEmpty => Ok(Self {
-                map: StoredMap::empty(base.flags),
-                charge: None,
+                map: StoredMap::empty(base.ref_flags()),
+                new_node_bytes: 0,
             }),
             RemoveOutcome::SingleEntry(sole) => {
-                let new_root = HamtNodeRef::new_singleton(sole, account, &mut charge)?;
+                let new_root = HamtNodeRef::new_singleton(sole, account, &mut new_node_bytes)?;
                 #[cfg(feature = "transfer-probe")]
                 super::map_probe::record_root_rebuild(new_root.charged_bytes());
+                let flags = if !base.key_is_str() && !base.val_is_ref() && sole.value <= 1 {
+                    base.ref_flags() | MAP_FLAG_ALL_BOOL_VALUES
+                } else {
+                    base.flags
+                };
                 Ok(Self {
                     map: StoredMap {
                         root: Some(new_root),
-                        flags: base.flags,
+                        flags,
                         len: 1,
                     },
-                    charge,
+                    new_node_bytes,
                 })
             }
             RemoveOutcome::Updated(new_root) => {
@@ -112,7 +124,7 @@ impl PreparedMap {
                         flags: base.flags,
                         len: base.len - 1,
                     },
-                    charge,
+                    new_node_bytes,
                 })
             }
         }
@@ -130,16 +142,38 @@ impl PreparedMap {
         if entries.len() > MAX_MAP_ENTRIES {
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         }
-        let mut charge = None;
-        let root = build_hamt_bulk(entries, 0, account, &mut charge, checkpoint)?;
-        Ok(Self {
-            map: StoredMap {
-                root: Some(root),
-                flags,
-                len: entries.len() as u32,
-            },
-            charge,
-        })
+        let all_bool = (flags & (super::map::MAP_FLAG_KEY_STR | super::map::MAP_FLAG_VAL_REF)) == 0
+            && entries.iter().all(|e| e.value <= 1);
+        let stored_flags = if all_bool {
+            flags | MAP_FLAG_ALL_BOOL_VALUES
+        } else {
+            flags & !MAP_FLAG_ALL_BOOL_VALUES
+        };
+        let mut new_node_bytes = 0u64;
+        let mut rollback_roots = Vec::new();
+        match build_hamt_bulk(
+            entries,
+            0,
+            account,
+            &mut new_node_bytes,
+            &mut rollback_roots,
+            checkpoint,
+        ) {
+            Ok(root) => Ok(Self {
+                map: StoredMap {
+                    root: Some(root),
+                    flags: stored_flags,
+                    len: entries.len() as u32,
+                },
+                new_node_bytes,
+            }),
+            Err(status) => {
+                if !rollback_roots.is_empty() {
+                    release_nodes_bounded_for_drop(rollback_roots, MAP_RELEASE_CHUNK);
+                }
+                Err(status)
+            }
+        }
     }
 }
 
@@ -434,13 +468,13 @@ impl HamtNodeRef {
         replacement: MapEntry,
         shift: u32,
         account: &ResourceAccount,
-        charge: &mut Option<Reservation>,
+        new_bytes: &mut u64,
         eq: &mut impl FnMut(u64, u64) -> bool,
     ) -> InplaceReplace {
-        if !self.is_unique() {
+        if !self.is_unique() || !self.is_owned_by(account) {
             return InplaceReplace::Shared(0);
         }
-        self.replace_exclusive_at(replacement, shift, 0, account, charge, eq)
+        self.replace_exclusive_at(replacement, shift, 0, account, new_bytes, eq)
     }
 
     fn replace_exclusive_at(
@@ -449,7 +483,7 @@ impl HamtNodeRef {
         shift: u32,
         depth: u32,
         account: &ResourceAccount,
-        charge: &mut Option<Reservation>,
+        new_bytes: &mut u64,
         eq: &mut impl FnMut(u64, u64) -> bool,
     ) -> InplaceReplace {
         debug_assert!(self.is_unique());
@@ -475,13 +509,13 @@ impl HamtNodeRef {
                 let index = (child_bitmap & (bit - 1)).count_ones() as usize;
                 // SAFETY: `replace_exclusive_at` precondition guarantees `self.is_unique()` and `bit` is a child.
                 let child = unsafe { self.branch_child_mut(index) };
-                if child.is_unique() {
+                if child.is_unique() && child.is_owned_by(account) {
                     return match child.replace_exclusive_at(
                         replacement,
                         next_shift(shift),
                         depth + 1,
                         account,
-                        charge,
+                        new_bytes,
                         eq,
                     ) {
                         InplaceReplace::Full => InplaceReplace::Full,
@@ -506,7 +540,7 @@ impl HamtNodeRef {
                     replacement,
                     next_shift(shift),
                     account,
-                    charge,
+                    new_bytes,
                     eq,
                 ) {
                     Ok(None) => InplaceReplace::MissingKey,

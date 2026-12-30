@@ -54,6 +54,7 @@ impl Shared {
         pid: SchedulerPid,
         mut retired: RetiredActor,
     ) -> sup_tree::SupervisorCleanup {
+        let _reaper = crate::heap::ReaperScope::enter(&self.hamt_reaper);
         let had_timers = retired
             .actor
             .mailbox

@@ -12,8 +12,8 @@ order: 8
 
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
-| `[T]` | 不可变持久化泛型链表 | 支持标量、`str`、`bytes`、`struct`、`enum`、`T?` 及嵌套 `[[T]]`，提供 `[a, b, ..tail]`、`.is_empty()`、`.len()`（O(n) 遍历）、`[str].join(sep)`（O(元素数 + 输出字节数)，上限 64 KiB）、递归列表模式解构（`[]`、`[a, b, ..rest]`）与精确 GC 扫描；列表可存储 Actor 本地的 `req` 句柄；支持跨 Actor 消息、回复与 `spawn` 参数递归传输（单值上限 1,024 节点、深度 16、64 KiB 字节；`[int]` 走最多 64 元素的标量快路径） |
-| `map<K, V>` | 不可变持久化映射 | 单值上限 1,024 项 / 64 KiB；键限 `int`、`str`、`pid`/`pid<A>`，值不可为可空类型（允许 Actor 本地的 `req` 句柄）；支持 `#{ k: v }`、`.len()`、`.is_empty()`、`.keys()`、`.values()`、`.contains(k)`、`.get(k) -> V?`、`.set(k, v)`、`.remove(k)` 与快照遍历 `for (k, v) in m`；支持跨 Actor 消息、回复与 `spawn` 参数递归传输（单值上限 1,024 个类型化节点、深度 16、64 KiB 字节）；不支持 `==`/`!=` |
+| `[T]` | 不可变持久化泛型链表 | 支持标量、`str`、`bytes`、`struct`、`enum`、`T?` 及嵌套 `[[T]]`，提供 `[a, b, ..tail]`、`.is_empty()`、`.len()`（O(n) 遍历）、`[str].join(sep)`（O(元素数 + 输出字节数)，本地上限 4 MiB）、递归列表模式解构（`[]`、`[a, b, ..rest]`）与精确 GC 扫描；列表可存储 Actor 本地的 `req` 句柄；支持跨 Actor 消息、回复与 `spawn` 参数递归传输（默认上限 1,024 节点、深度 16、64 KiB 字节，可通过 `--message-nodes` 最高调至 262,144、`--message-bytes` 最高调至 4 MiB；`[int]` 走最多 64 元素的内联标量快路径，4 项及以上自动提升共享切片） |
+| `map<K, V>` | 不可变持久化映射 | 本地单值上限 65,536 项 / 8 MiB；键限 `int`、`str`、`pid`/`pid<A>`，值不可为可空类型（允许 Actor 本地的 `req` 句柄）；支持 `#{ k: v }`、`.len()`、`.is_empty()`、`.keys()`、`.values()`、`.contains(k)`、`.get(k) -> V?`、`.set(k, v)`、`.remove(k)` 与快照遍历 `for (k, v) in m`；支持跨 Actor 消息、回复与 `spawn` 参数递归传输（顶层 Map 占 `1 + 2 × 项数` 个类型化节点，默认 1,024 节点 / 64 KiB 预算最多传递 511 项，可调高至 262,144 节点 / 4 MiB，深度上限 16；纯标量 `map<int, int>` 与 `map<int, bool>` 在保留节点预算和接收方准入的前提下 O(1) 共享不可变 HAMT 根，修改时按路径写时复制）；不支持 `==`/`!=` |
 
 含[请求句柄](../actors/cancellation.md)的列表或 Map 只能在所属 Actor 内使用，不能通过消息、回复或 `spawn` 参数传递给其他 Actor。
 
@@ -62,7 +62,7 @@ fn sum_positive(items: [int]) -> int {
 
 `find`、`any` 和 `all` 从左到右判断。`find` 返回首个匹配值，未命中返回 `null`，匹配到 `null` 也会停止。`any` 遇到首个真值就停止，`all` 遇到首个假值就停止。空列表分别返回 `null`、`false` 和 `true`。
 
-对 `[int]` 和 `[float]`，`sum()` 从零开始按输入顺序累加，规则与普通 `+` 相同。`min()` 和 `max()` 在空列表上返回 `null`，拒绝非有限浮点数。`items.len()` 按 O(n) 遍历计数（判空仍用 `is_empty()`）。对 `[str]`，`parts.join(sep)` 按 O(元素数 + 输出字节数) 拼接字符串，最多申请一个输出缓冲区（空表返回 `""`，单项原样返回，保留空项与空分隔符，超过 65,536 字节失败）。`table.keys()` 和 `table.values()` 返回当前快照的键或值列表（`values()` 保留重复值）。Map 遍历以及 `keys()` / `values()` 均不保证顺序。
+对 `[int]` 和 `[float]`，`sum()` 从零开始按输入顺序累加，规则与普通 `+` 相同。`min()` 和 `max()` 在空列表上返回 `null`，拒绝非有限浮点数。`items.len()` 按 O(n) 遍历计数（判空仍用 `is_empty()`）。对 `[str]`，`parts.join(sep)` 按 O(元素数 + 输出字节数) 拼接字符串，最多申请一个输出缓冲区（空表返回 `""`，单项原样返回，保留空项与空分隔符，超过 4 MiB 失败）。`table.keys()` 和 `table.values()` 返回当前快照的键或值列表（`values()` 保留重复值）。Map 遍历以及 `keys()` / `values()` 均不保证顺序。
 
 `items.sort()` 对最多 256 个整数或有限浮点数稳定升序排列，返回新列表。相等值保持原顺序，包括正负零。超过上限或遇到非有限值会失败。自底向上归并耗时 O(n log n)，临时列表的活跃空间为 O(n)。各段和结果都受 Actor 堆配额约束，原快照不变。配额较小时可能在达到元素上限前失败。
 
@@ -87,12 +87,12 @@ fn sum_positive(items: [int]) -> int {
 
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
-| `bytes` | 不可变字节序列 | 单值 `0..=64 KiB`，支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、左闭右开范围切片 `buf[start..end]` / `buf[..end]` / `buf[start..]`（要求 `0 <= start <= end <= len`）、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
+| `bytes` | 不可变字节序列 | 本地单值 `0..=4 MiB`（`4,194,304` 字节；源码字面量上限 64 KiB；跨 Actor 消息默认 64 KiB、最高可调至 4 MiB；hostcall 仍限 64 KiB），支持 `b"..."`、`bytes::fill(len, byte)`、`.len()`、`.at(i)`、`.set(i, byte)`、左闭右开范围切片 `buf[start..end]` / `buf[..end]` / `buf[start..]`（要求 `0 <= start <= end <= len`）、`bytes + bytes`，以及大端 `.i64_at(offset)` / `.set_i64(offset, value)` |
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` 的结果是 `42`。
 
 `data.contains(part)`、`data.starts_with(part)`、`data.ends_with(part)` 和 `data.index_of(part)` 逐字节精确比较，空模式总是匹配（`index_of(b"")` 返回 `0`，未命中返回 `null`）。`data.try_to_str()` 解码 UTF-8 并返回 `str?`：非法 UTF-8 返回 `null`（内存、预算或取消失败仍使处理器失败），合法空输入返回 `""`。`data.to_hex()` 输出小写十六进制，`bytes::from_hex(text)` 接受大小写十六进制数字对。`data.to_base64()` 和 `bytes::from_base64(text)` 使用标准字母表，要求补齐 `=`、填充位为零，不接受空白。
 
-编码 URL 组件时，`data.url_encode()` 仅保留 ASCII 字母、数字和 `-._~`。`bytes::url_decode(text)` 解码 `%HH`，保留 `+`。三种解码器都返回 `bytes?`：格式错误返回 `null`，空输入得到空字节序列，结果无需满足 UTF-8。输出超过 65,536 字节时在分配前失败。参见[编解码示例](../../../examples/stdlib.wings)。
+编码 URL 组件时，`data.url_encode()` 仅保留 ASCII 字母、数字和 `-._~`。`bytes::url_decode(text)` 解码 `%HH`，保留 `+`。三种解码器都返回 `bytes?`：格式错误返回 `null`，空输入得到空字节序列，结果无需满足 UTF-8。输出超过 4 MiB 时在分配前失败。参见[编解码示例](../../../examples/stdlib.wings)和[配置与容量限制](../applications/limits.md)。
 
-`let frame = <<b"WG", 4:u8, id:i64be, payload.len():u16be, payload:bytes>>` 把最多 16 段数据写入一个缓冲区。固定字节字面量 `b"..."` 按原字节写入，不加 `:bytes`；整数段必须显式标注宽度（`u8`、`u16be`、`u16le`、`u32be`、`u32le` 或 `i64be`），字面量或常量越界在编译期报错，运行时动态值越界触发受管故障，均不截断；`bytes` 复制字节序列（构造端不支持 `:bytes(n)`）。整帧不能超过 64 KiB。用 `for byte in frame` 顺序读取整数，或用[帧模式](patterns.md)提取字段。
+`let frame = <<b"WG", 4:u8, id:i64be, payload.len():u16be, payload:bytes>>` 把最多 16 段数据写入一个缓冲区。固定字节字面量 `b"..."` 按原字节写入，不加 `:bytes`；整数段必须显式标注宽度（`u8`、`u16be`、`u16le`、`u32be`、`u32le` 或 `i64be`），字面量或常量越界在编译期报错，运行时动态值越界触发受管故障，均不截断；`bytes` 复制字节序列（构造端不支持 `:bytes(n)`）。整帧不能超过 4 MiB 本地缓冲区上限。用 `for byte in frame` 顺序读取整数，或用[帧模式](patterns.md)提取字段。

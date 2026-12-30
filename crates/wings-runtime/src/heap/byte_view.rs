@@ -6,12 +6,12 @@ pub(crate) fn decode_int_slice_at(bytes: &[u8], index: usize) -> i64 {
     i64::from_ne_bytes(raw)
 }
 
-pub(crate) fn encode_int_slice(values: &[i64]) -> Arc<[u8]> {
+pub(crate) fn encode_int_slice(values: &[i64]) -> SharedBytes {
     let mut raw = Vec::with_capacity(values.len() * 8);
     for &v in values {
         raw.extend_from_slice(&v.to_ne_bytes());
     }
-    Arc::from(raw)
+    SharedBytes::from_exact_vec(raw)
 }
 
 pub(crate) fn decode_int_slice_all(bytes: &[u8], start: usize, len: usize, out: &mut [i64]) {
@@ -58,7 +58,7 @@ impl ByteBuffer {
 
 pub(crate) enum ByteStorage {
     Owned(Vec<u8>),
-    Shared(Arc<[u8]>),
+    Shared(SharedBytes),
     View(Arc<ByteBacking>, u32, u32),
 }
 

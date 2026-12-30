@@ -8,7 +8,7 @@ order: 10
 
 | Type | Description | Bounds & Semantics |
 |---|---|---|
-| `json` | Immutable canonical JSON document | `0..=64 KiB` per document, nesting depth up to 32; integers in `i64` range keep integer form, all other numbers are IEEE-754 floats; non-finite numbers cannot be constructed and out-of-range input numbers are rejected at parse |
+| `json` | Immutable canonical JSON document | `0..=4 MiB` (`4,194,304` bytes) per local document, nesting depth up to 32; integers in `i64` range keep integer form, all other numbers are IEEE-754 floats; non-finite numbers cannot be constructed and out-of-range input numbers are rejected at parse |
 
 ## Parse and build
 
@@ -51,4 +51,4 @@ For objects of at least 256 bytes the actor tracks the two most recently queried
 
 `doc.get(key)` and `doc.at(index)` return `json?` — `null` when the key or index is absent or the document is the wrong container shape. `doc.as_str()` / `.as_int()` / `.as_float()` / `.as_bool()` return nullable primitives (`as_int` rejects float-lexeme numbers, `as_float` widens integers). `.len()` counts object or array entries (0 otherwise), `.kind()` reports a small integer tag (0 null, 1 bool, 2 int, 3 float, 4 string, 5 array, 6 object), and `.keys()` lists object keys in insertion order as `[str]` (empty for non-objects). `doc.set(key, value)` and `doc.push(item)` return new documents — either faults when applied to the wrong container shape. `.render()` yields the canonical text as `str`.
 
-`json` values cross actor message, reply, and `spawn` boundaries like `str`. The CLI JSON-RPC boundary does not accept `json` arguments directly: pass `str` and parse inside the actor.
+`json` values cross actor message, reply, and `spawn` boundaries like `str`, subject to the cross-actor message byte budget (default 64 KiB, configurable up to 4 MiB via `--message-bytes`; see [configuration and limits](../applications/limits.md)). The CLI JSON-RPC / HTTP ingress boundary stays capped at 64 KiB and does not accept `json` arguments directly: pass `str` and parse inside the actor.

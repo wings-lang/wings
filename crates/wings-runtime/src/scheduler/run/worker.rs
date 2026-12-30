@@ -29,6 +29,10 @@ pub(super) struct Worker {
     // suspended tasks, while newly woken interactive actors wait at most one
     // slice instead of an entire round of `local.len()` slices.
     prefer_local: bool,
+    // Alternates one bounded `HamtReaper` cleanup chunk (<= 32 nodes) between
+    // actor turns when deferred teardown work is queued so cleanup progresses
+    // even under continuous heartbeat traffic without starving latency-sensitive actors.
+    reap_budget: bool,
 }
 
 impl Worker {
@@ -67,6 +71,7 @@ impl Worker {
             hot: false,
             pending_claim: None,
             prefer_local: false,
+            reap_budget: false,
         })
     }
 
@@ -85,6 +90,18 @@ impl Worker {
         } else {
             false
         };
+        if self.reap_budget && shared.hamt_reaper.has_pending() {
+            self.reap_budget = false;
+            if shared
+                .hamt_reaper
+                .drain_chunk(crate::heap::map::MAP_RELEASE_CHUNK)
+                > 0
+            {
+                self.hot = true;
+                return Turn::Progress;
+            }
+        }
+        self.reap_budget = shared.hamt_reaper.has_pending();
         let had_local = !local.is_empty();
         if !had_local {
             self.prefer_local = false;
@@ -132,6 +149,7 @@ impl Worker {
                 && (mask & WAKE_GLOBAL_BIT) == 0
                 && ((mask & !watch) == 0 || !shared.run_queues.has_stealable(index))
                 && !shared.has_stealable_suspended()
+                && !shared.hamt_reaper.has_pending()
                 && !timer_due
             {
                 // Nothing is queued for this worker and no global maintenance bit
@@ -281,6 +299,15 @@ impl Worker {
                 self.hot = true;
                 return Turn::Progress;
             }
+        }
+        if shared
+            .hamt_reaper
+            .drain_chunk(crate::heap::map::MAP_RELEASE_CHUNK)
+            > 0
+        {
+            self.reap_budget = false;
+            self.hot = true;
+            return Turn::Progress;
         }
         Turn::Idle { attempted }
     }

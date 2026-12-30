@@ -13,6 +13,7 @@ fn sessions_with_policy(policy: OutboundTcpPolicy) -> Arc<Sessions> {
         closed: AtomicBool::new(false),
         runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(16)),
+        inflight_writes: InflightWriteLimiter::new(DEFAULT_MAX_INFLIGHT_WRITE_BYTES),
         policy: OnceLock::new(),
         policy_denied: AtomicU64::new(0),
     });
@@ -559,6 +560,7 @@ fn slow_dns_blocking_tasks_do_not_stall_outbound_ip_tcp() {
         closed: AtomicBool::new(false),
         runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(16)),
+        inflight_writes: InflightWriteLimiter::new(DEFAULT_MAX_INFLIGHT_WRITE_BYTES),
         policy: OnceLock::new(),
         policy_denied: AtomicU64::new(0),
     });
@@ -618,4 +620,67 @@ fn slow_dns_blocking_tasks_do_not_stall_outbound_ip_tcp() {
     drop(sessions);
     net.shutdown();
     assert_eq!(runtime.used(), baseline);
+}
+
+impl Sessions {
+    pub(crate) fn test_with_inflight_limit(
+        policy: OutboundTcpPolicy,
+        socket_limit: usize,
+        inflight_write_limit: usize,
+    ) -> Arc<Self> {
+        let net = Arc::new(Network {
+            tls: OnceLock::new(),
+            handle: OnceLock::new(),
+            closed: AtomicBool::new(false),
+            runtime: Mutex::new(None),
+            sockets: Arc::new(Semaphore::new(socket_limit)),
+            inflight_writes: InflightWriteLimiter::new(inflight_write_limit),
+            policy: OnceLock::new(),
+            policy_denied: AtomicU64::new(0),
+        });
+        let _ = net.policy.set(policy.clone());
+        Arc::new(Self {
+            slots: Mutex::default(),
+            network: net,
+            policy,
+            sweeper: Mutex::default(),
+        })
+    }
+
+    pub(crate) fn test_inflight_write_bytes(&self) -> usize {
+        self.network.inflight_writes.current_bytes()
+    }
+
+    pub(crate) fn test_sockets(&self) -> Arc<Semaphore> {
+        self.network.sockets.clone()
+    }
+
+    pub(crate) fn test_set_tls_roots(
+        &self,
+        roots: tokio_rustls::rustls::RootCertStore,
+    ) -> Result<(), String> {
+        self.network
+            .tls
+            .get_or_init(|| transport::connector(roots))
+            .as_ref()
+            .map(|_| ())
+            .map_err(Clone::clone)
+    }
+
+    pub(crate) fn test_request_lane(
+        self: &Arc<Self>,
+        account: &ResourceAccount,
+        lane: u8,
+    ) -> Result<Arc<Request>, HostcallError> {
+        if lane >= LANES {
+            return Err(failed("invalid TCP lane"));
+        }
+        let charge = reserve(account, 256)?;
+        Ok(Arc::new(Request {
+            sessions: self.clone(),
+            lane,
+            signal: Arc::new(Notify::new()),
+            _charge: charge,
+        }))
+    }
 }

@@ -1,11 +1,10 @@
-use std::sync::Arc;
-
 use wings_abi::{MAX_LIST_DEPTH, MapSchema, RecordSchema, SchemaSet, ValueType};
 
 use super::MAX_MESSAGE_BYTES;
 use super::typed_list::{
     MAX_TYPED_LIST_NODES, SharedIntSlice, TypedBuffer, TypedListPayload, TypedListReply, TypedValue,
 };
+use crate::heap::SharedBytes;
 use crate::{ResourceAccount, Resources};
 
 fn budget(bytes: u64) -> Resources {
@@ -132,8 +131,8 @@ fn message_payloads_reject_request_ids_nested_in_collections() {
 fn validate_against_checks_buffer_kinds_and_byte_budget() {
     let bytes = TypedBuffer::Bytes(vec![1, 2, 3]);
     let text = TypedBuffer::String("hey".into());
-    let shared_bytes = TypedBuffer::Shared(Arc::from(&b"ab"[..]), None);
-    let shared_text = TypedBuffer::Shared(Arc::from(&b"ab"[..]), Some(2));
+    let shared_bytes = TypedBuffer::Shared(SharedBytes::from_slice(b"ab"), None);
+    let shared_text = TypedBuffer::Shared(SharedBytes::from_slice(b"ab"), Some(2));
     assert!(check(&TypedValue::Buffer(bytes.clone()), ValueType::BytesRef, &[]).is_ok());
     assert!(check(&TypedValue::Buffer(text.clone()), ValueType::StringRef, &[]).is_ok());
     assert!(check(&TypedValue::Buffer(text.clone()), ValueType::JsonRef, &[]).is_ok());
@@ -482,7 +481,7 @@ fn typed_list_reply_requires_process_account_and_tracks_length() {
 fn shared_int_list_validates_bounds_types_and_equality() {
     let encoded = crate::heap::encode_int_slice(&[10, 20, 30, 40]);
     let slice = SharedIntSlice {
-        data: Arc::clone(&encoded),
+        data: encoded.clone(),
         start: 1,
         len: 2,
     };
@@ -510,14 +509,14 @@ fn shared_int_list_validates_bounds_types_and_equality() {
     assert!(check(&shared_val, ValueType::ListRef(0), &[ValueType::RequestId]).is_err());
 
     let empty = TypedValue::SharedIntList(SharedIntSlice {
-        data: Arc::clone(&encoded),
+        data: encoded.clone(),
         start: 4,
         len: 0,
     });
     assert!(check(&empty, ValueType::ListRef(0), &[ValueType::StringRef]).is_ok());
 
     let unaligned = TypedValue::SharedIntList(SharedIntSlice {
-        data: Arc::from(&[1u8, 2, 3][..]),
+        data: SharedBytes::from_slice(&[1u8, 2, 3]),
         start: 0,
         len: 0,
     });
@@ -526,7 +525,7 @@ fn shared_int_list_validates_bounds_types_and_equality() {
         Err("typed shared int slice out of bounds")
     );
     let oob = TypedValue::SharedIntList(SharedIntSlice {
-        data: Arc::clone(&encoded),
+        data: encoded.clone(),
         start: 3,
         len: 2,
     });

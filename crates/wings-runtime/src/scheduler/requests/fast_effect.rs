@@ -112,10 +112,23 @@ impl EffectSendTarget {
         };
         let mut to_enqueue = None;
         let mut deliver = |target: &SharedMailbox, output: &mut MaybeUninit<i64>| -> u32 {
+            let Ok(handler) = reg_mod.handler_by_index(h_idx) else {
+                return reject(output, SUBMIT_REJECT_OTHER);
+            };
+            let schema = handler.schema();
+            let export_target = Some(crate::aot_heap::ExportTarget::Params {
+                params: &schema.parameters,
+                schemas: reg_mod.manifest().schema_set(),
+            });
             // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
             let payload_res = unsafe {
                 crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-                let res = crate::execution::copy_effect_payload(context, decoded, request);
+                let res = crate::execution::copy_effect_payload_with_target(
+                    context,
+                    decoded,
+                    request,
+                    export_target,
+                );
                 crate::aot_heap::AotHeap::sync_to_context_ptr(context);
                 res
             };
@@ -123,10 +136,6 @@ impl EffectSendTarget {
                 Ok(p) => p,
                 Err(status) => return status,
             };
-            let Ok(handler) = reg_mod.handler_by_index(h_idx) else {
-                return reject(output, SUBMIT_REJECT_OTHER);
-            };
-            let schema = handler.schema();
             if target.is_stopping() || target.is_retired() {
                 return reject(output, SUBMIT_REJECT_TARGET_DEAD);
             }
@@ -201,10 +210,18 @@ impl EffectSendTarget {
                 STATUS_REQUEST_REJECTED,
             );
         }
+        let resolved_target =
+            self.resolve_export_target(decoded.op, request.target, request.handler as usize);
+        let export_target = resolved_target.as_ref().and_then(|t| t.as_export_target());
         // SAFETY: `context` holds this actor's active `AotHeap` and valid `request` payload.
         let payload_res = unsafe {
             crate::aot_heap::AotHeap::sync_from_context_ptr(context);
-            let res = crate::execution::copy_effect_payload(context, decoded, request);
+            let res = crate::execution::copy_effect_payload_with_target(
+                context,
+                decoded,
+                request,
+                export_target,
+            );
             crate::aot_heap::AotHeap::sync_to_context_ptr(context);
             res
         };

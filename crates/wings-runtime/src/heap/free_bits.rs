@@ -149,16 +149,52 @@ impl StoredBuffer {
         }
     }
 
-    pub(super) fn promote_shared(&mut self) -> Option<Arc<[u8]>> {
+    /// Promotes the buffer to `SharedBytes` without copying when storage is
+    /// already shared or backed by an exact-capacity `Vec<u8>`.
+    /// Returns `Ok(Some(shared))` on reuse, `Ok(None)` for views, and
+    /// `Err(len)` when an owned `Vec<u8>` has slack capacity and needs a
+    /// peak-reserved chunked copy instead of an uninterruptible realloc/copy.
+    pub(super) fn try_reuse_shared(&mut self) -> Result<Option<SharedBytes>, usize> {
         match &mut self.storage {
-            ByteStorage::Shared(arc) => Some(Arc::clone(arc)),
-            ByteStorage::View(..) => None,
+            ByteStorage::Shared(shared) => Ok(Some(shared.clone())),
+            ByteStorage::View(..) => Ok(None),
             ByteStorage::Owned(vec) => {
-                let owned = std::mem::take(vec);
+                if vec.capacity() == vec.len() {
+                    let owned = std::mem::take(vec);
+                    let shared = SharedBytes::from_exact_vec(owned);
+                    self.storage = ByteStorage::Shared(shared.clone());
+                    Ok(Some(shared))
+                } else {
+                    Err(vec.len())
+                }
+            }
+        }
+    }
+
+    /// Atomically installs a chunk-copied `SharedBytes` into this buffer,
+    /// releasing the old owned vector and returning excess charged bytes.
+    pub(super) fn install_shared_copy(&mut self, shared: SharedBytes) -> u64 {
+        let new_len = shared.len() as u64;
+        self.storage = ByteStorage::Shared(shared);
+        let excess = u64::from(self.charged_bytes).saturating_sub(new_len);
+        if excess > 0 {
+            self.charged_bytes = new_len as u32;
+        }
+        excess
+    }
+
+    #[cfg(test)]
+    pub(super) fn promote_shared(&mut self) -> Option<SharedBytes> {
+        match self.try_reuse_shared() {
+            Ok(shared) => shared,
+            Err(_len) => {
+                let ByteStorage::Owned(vec) = &self.storage else {
+                    unreachable!()
+                };
                 #[cfg(feature = "transfer-probe")]
-                crate::allocator::record_payload_copy(owned.len());
-                let shared: Arc<[u8]> = Arc::from(owned);
-                self.storage = ByteStorage::Shared(Arc::clone(&shared));
+                crate::allocator::record_payload_copy(_len);
+                let shared = SharedBytes::try_from_slice(vec).ok()?;
+                self.storage = ByteStorage::Shared(shared.clone());
                 Some(shared)
             }
         }

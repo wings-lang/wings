@@ -1,10 +1,12 @@
+mod alloc;
+
 use std::alloc::{Layout, alloc, dealloc};
+use std::fmt;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::map::{MAX_MAP_BYTES, MAX_MAP_ENTRIES, MapEntry, NodeKind};
-use super::map_insert::reserve_node_bytes;
-use crate::{Reservation, ResourceAccount};
+use super::map::{MAP_RELEASE_CHUNK, MAX_MAP_BYTES, MAX_MAP_ENTRIES, MapEntry, NodeKind};
+use crate::ResourceAccount;
 
 /// Single-allocation ref-counted HAMT node header.
 ///
@@ -13,6 +15,11 @@ use crate::{Reservation, ResourceAccount};
 /// `entry_bitmap.count_ones()` `MapEntry` items, then
 /// `(bitmap & !entry_bitmap).count_ones()` `HamtNodeRef` items. `bitmap` marks
 /// occupied buckets and `entry_bitmap` is the subset holding direct entries.
+///
+/// Each physical node retains the `ResourceAccount` (`owner`) that funded its
+/// `charged_bytes` allocation. Bytes are refunded to `owner` strictly *after*
+/// the node's refcount reaches zero and its allocation is freed — never upfront
+/// on cross-actor transfer or sender exit.
 ///
 /// The root is copied on every update. Use four bits there, then five bits
 /// per level for the remaining 60 bits of the hash.
@@ -30,6 +37,8 @@ pub(super) struct HamtNodeHeader {
     /// Branch buckets holding a direct `MapEntry`; zero for Flat/Collision.
     entry_bitmap: u32,
     kind: NodeKind,
+    /// Account that funded this physical node's `charged_bytes` quota.
+    owner: Option<ResourceAccount>,
 }
 
 pub(super) const HAMT_NODE_HEADER_BYTES: usize = std::mem::size_of::<HamtNodeHeader>();
@@ -37,7 +46,7 @@ const HEADER_BYTES: usize = HAMT_NODE_HEADER_BYTES;
 const ENTRY_BYTES: usize = std::mem::size_of::<MapEntry>();
 
 const _: () = {
-    assert!(std::mem::size_of::<HamtNodeHeader>() == 40);
+    assert!(std::mem::size_of::<HamtNodeHeader>() == 48);
     assert!(std::mem::offset_of!(HamtNodeHeader, entry_bitmap) == 32);
     assert!(std::mem::offset_of!(HamtNodeHeader, kind) == 36);
     assert!(HEADER_BYTES.is_multiple_of(std::mem::align_of::<MapEntry>()));
@@ -49,8 +58,17 @@ pub(super) const ENTRY_BITMAP_OFFSET: usize = std::mem::offset_of!(HamtNodeHeade
 #[cfg(test)]
 pub(super) const KIND_OFFSET: usize = std::mem::offset_of!(HamtNodeHeader, kind);
 
-pub(super) struct HamtNodeRef {
+pub(crate) struct HamtNodeRef {
     ptr: NonNull<HamtNodeHeader>,
+}
+
+impl fmt::Debug for HamtNodeRef {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HamtNodeRef")
+            .field("len", &self.len())
+            .field("subtree_bytes", &self.subtree_bytes())
+            .finish()
+    }
 }
 
 // SAFETY: `HamtNodeRef` uses atomic refcounting and only mutates payload entries
@@ -132,13 +150,32 @@ impl HamtNodeRef {
     }
 
     #[inline]
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.header().count as usize
     }
 
     #[inline]
-    pub(super) fn subtree_bytes(&self) -> u32 {
+    pub(crate) fn subtree_bytes(&self) -> u32 {
         self.header().subtree_bytes
+    }
+
+    #[inline]
+    pub(crate) fn ptr_eq(&self, other: &Self) -> bool {
+        self.ptr == other.ptr
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn strong_count(&self) -> usize {
+        self.header().refs.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub(crate) fn is_owned_by(&self, account: &ResourceAccount) -> bool {
+        self.header()
+            .owner
+            .as_ref()
+            .is_some_and(|owner| owner.same(account))
     }
 
     #[cfg(any(test, feature = "transfer-probe"))]
@@ -361,19 +398,24 @@ impl HamtNodeRef {
     }
 
     /// Deallocates a uniquely owned node (refcount already 0 with Acquire fence),
-    /// handing off any Branch children to `push_child`, and returns its charged bytes.
+    /// hands off any Branch children to `push_child`, refunds its `charged_bytes`
+    /// to its physical `owner` strictly *after* deallocation, and returns the
+    /// bytes refunded to `local_account` (if it matches `owner`).
     unsafe fn dealloc_unique_node(
         ptr: NonNull<HamtNodeHeader>,
+        local_account: Option<&ResourceAccount>,
         push_child: &mut impl FnMut(HamtNodeRef),
     ) -> u64 {
         // SAFETY: Caller verified refcount reached zero with Acquire fence; `ptr` is uniquely owned.
-        unsafe {
-            let hdr = ptr.as_ref();
-            let charged = u64::from(hdr.charged_bytes);
-            let layout = match hdr.kind {
+        let (charged, owner) = unsafe {
+            let hdr_mut = ptr.as_ptr();
+            let charged = u64::from((*hdr_mut).charged_bytes);
+            let owner = (*hdr_mut).owner.take();
+            let layout = match (*hdr_mut).kind {
                 NodeKind::Branch => {
-                    let entry_count = hdr.entry_bitmap.count_ones() as usize;
-                    let child_count = (hdr.bitmap & !hdr.entry_bitmap).count_ones() as usize;
+                    let entry_count = (*hdr_mut).entry_bitmap.count_ones() as usize;
+                    let child_count =
+                        ((*hdr_mut).bitmap & !(*hdr_mut).entry_bitmap).count_ones() as usize;
                     let (layout, _, child_offset) = node_layout_branch(entry_count, child_count);
                     let base = ptr
                         .as_ptr()
@@ -385,19 +427,32 @@ impl HamtNodeRef {
                     }
                     layout
                 }
-                NodeKind::Flat | NodeKind::Collision => node_layout_entries(hdr.count as usize).0,
+                NodeKind::Flat | NodeKind::Collision => {
+                    node_layout_entries((*hdr_mut).count as usize).0
+                }
             };
-            std::ptr::drop_in_place(ptr.as_ptr());
+            std::ptr::drop_in_place(hdr_mut);
             dealloc(ptr.as_ptr().cast::<u8>(), layout);
-            charged
+            (charged, owner)
+        };
+        if let Some(owner) = owner {
+            let is_local = local_account.is_some_and(|local| owner.same(local));
+            owner.refund_bytes(charged);
+            if is_local { charged } else { 0 }
+        } else {
+            0
         }
     }
 
-    /// Consumes `self`, decrementing refcount and returning the node's charge
-    /// only when this handle was the last strong owner. Used by
-    /// `release_map_nodes` to iteratively refund and drop subtrees with zero
-    /// heap allocation.
-    pub(super) fn try_release_one(self, push_child: &mut impl FnMut(HamtNodeRef)) -> u64 {
+    /// Consumes `self`, decrementing refcount. When this handle was the last
+    /// strong owner, deallocates the node, refunds its physical owner strictly
+    /// after deallocation, hands any children to `push_child`, and returns the
+    /// bytes refunded to `local_account` (if it matches the physical owner).
+    pub(super) fn try_release_one_refunding(
+        self,
+        local_account: Option<&ResourceAccount>,
+        push_child: &mut impl FnMut(HamtNodeRef),
+    ) -> u64 {
         let ptr = self.ptr;
         std::mem::forget(self);
         // SAFETY: `self` held a strong reference, so `ptr` is live for the decrement.
@@ -406,17 +461,20 @@ impl HamtNodeRef {
         }
         std::sync::atomic::fence(Ordering::Acquire);
         // SAFETY: Refcount reached zero with Acquire fence; `ptr` is uniquely owned.
-        unsafe { Self::dealloc_unique_node(ptr, push_child) }
+        unsafe { Self::dealloc_unique_node(ptr, local_account, push_child) }
     }
 
-    /// Iterative drop for regular `Drop` (e.g. rollback on quota failure).
+    /// Bounded iterative drop for non-suspendable `Drop` (e.g. rollback on
+    /// quota/cancel failure or dropping a shared map handle). Releases at most
+    /// `MAP_RELEASE_CHUNK` nodes inline and hands any remaining frontier to
+    /// the thread's active bounded `HamtReaper` so workers never stall.
     unsafe fn dealloc_recursive(&mut self) {
         let mut inline_stack: [Option<HamtNodeRef>; 64] = [const { None }; 64];
         let mut inline_len = 0usize;
         let mut overflow_stack: Vec<HamtNodeRef> = Vec::new();
         // SAFETY: Caller verified refcount reached zero with Acquire fence; `self.ptr` is uniquely owned.
         let _ = unsafe {
-            Self::dealloc_unique_node(self.ptr, &mut |child| {
+            Self::dealloc_unique_node(self.ptr, None, &mut |child| {
                 if inline_len < inline_stack.len() {
                     inline_stack[inline_len] = Some(child);
                     inline_len += 1;
@@ -425,7 +483,8 @@ impl HamtNodeRef {
                 }
             })
         };
-        loop {
+        let mut released = 1usize;
+        while released < MAP_RELEASE_CHUNK {
             let next = if let Some(n) = overflow_stack.pop() {
                 Some(n)
             } else if inline_len > 0 {
@@ -434,8 +493,9 @@ impl HamtNodeRef {
             } else {
                 None
             };
-            let Some(node) = next else { break };
-            let _ = node.try_release_one(&mut |child| {
+            let Some(node) = next else { return };
+            released += 1;
+            let _ = node.try_release_one_refunding(None, &mut |child| {
                 if inline_len < inline_stack.len() {
                     inline_stack[inline_len] = Some(child);
                     inline_len += 1;
@@ -444,147 +504,19 @@ impl HamtNodeRef {
                 }
             });
         }
-    }
-
-    fn alloc_entries(
-        kind: NodeKind,
-        hash: u64,
-        entries: &[MapEntry],
-        account: &ResourceAccount,
-        charge: &mut Option<Reservation>,
-    ) -> Result<Self, u32> {
-        let (layout, offset) = node_layout_entries(entries.len());
-        if (layout.size() as u64) > MAX_MAP_BYTES || entries.len() > MAX_MAP_ENTRIES {
-            return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
+        let remaining_count = inline_len + overflow_stack.len();
+        if remaining_count == 0 {
+            return;
         }
-        let charged_bytes = layout.size() as u32;
-        reserve_node_bytes(account, charge, u64::from(charged_bytes))?;
-        // SAFETY: `layout` includes `HamtNodeHeader` (40 B), so size is non-zero.
-        let raw = unsafe { alloc(layout) };
-        let Some(ptr) = NonNull::new(raw.cast::<HamtNodeHeader>()) else {
-            return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
-        };
-        // SAFETY: `raw` is freshly allocated for `layout` holding header plus `entries.len()` `MapEntry`s.
-        unsafe {
-            ptr.as_ptr().write(HamtNodeHeader {
-                refs: AtomicUsize::new(1),
-                hash,
-                bitmap: 0,
-                charged_bytes,
-                subtree_bytes: charged_bytes,
-                count: entries.len() as u32,
-                entry_bitmap: 0,
-                kind,
-            });
-            let dst = raw.add(offset).cast::<MapEntry>();
-            std::ptr::copy_nonoverlapping(entries.as_ptr(), dst, entries.len());
-        }
-        #[cfg(feature = "transfer-probe")]
-        super::map_probe::record_node_alloc(u64::from(charged_bytes));
-        Ok(Self { ptr })
-    }
-
-    pub(super) fn new_singleton(
-        entry: MapEntry,
-        account: &ResourceAccount,
-        charge: &mut Option<Reservation>,
-    ) -> Result<Self, u32> {
-        Self::new_flat(&[entry], account, charge)
-    }
-
-    pub(super) fn new_flat(
-        entries: &[MapEntry],
-        account: &ResourceAccount,
-        charge: &mut Option<Reservation>,
-    ) -> Result<Self, u32> {
-        Self::alloc_entries(NodeKind::Flat, 0, entries, account, charge)
-    }
-
-    pub(super) fn new_collision(
-        hash: u64,
-        entries: &[MapEntry],
-        account: &ResourceAccount,
-        charge: &mut Option<Reservation>,
-    ) -> Result<Self, u32> {
-        Self::alloc_entries(NodeKind::Collision, hash, entries, account, charge)
-    }
-
-    pub(super) fn new_branch_from_init(
-        bitmap: u32,
-        entry_bitmap: u32,
-        entry_count: usize,
-        child_count: usize,
-        account: &ResourceAccount,
-        charge: &mut Option<Reservation>,
-        init: impl FnOnce(
-            &mut [std::mem::MaybeUninit<MapEntry>],
-            &mut [std::mem::MaybeUninit<HamtNodeRef>],
-        ),
-    ) -> Result<Self, u32> {
-        debug_assert_eq!(entry_bitmap & !bitmap, 0);
-        debug_assert_eq!(bitmap.count_ones() as usize, entry_count + child_count);
-        debug_assert_eq!(entry_bitmap.count_ones() as usize, entry_count);
-        let (layout, entry_offset, child_offset) = node_layout_branch(entry_count, child_count);
-        let charged_bytes = layout.size() as u32;
-        reserve_node_bytes(account, charge, u64::from(charged_bytes))?;
-        // SAFETY: `layout` includes `HamtNodeHeader` (40 B), so size is non-zero.
-        let raw = unsafe { alloc(layout) };
-        let Some(ptr) = NonNull::new(raw.cast::<HamtNodeHeader>()) else {
-            return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
-        };
-        // SAFETY: `entry_offset`/`child_offset` point to disjoint aligned regions within `raw`.
-        unsafe {
-            let entries_dst = raw
-                .add(entry_offset)
-                .cast::<std::mem::MaybeUninit<MapEntry>>();
-            let children_dst = raw
-                .add(child_offset)
-                .cast::<std::mem::MaybeUninit<HamtNodeRef>>();
-            init(
-                std::slice::from_raw_parts_mut(entries_dst, entry_count),
-                std::slice::from_raw_parts_mut(children_dst, child_count),
-            );
-        }
-        // SAFETY: `init` initialized all `child_count` `HamtNodeRef` slots at `child_offset`.
-        let children = unsafe {
-            std::slice::from_raw_parts(raw.add(child_offset).cast::<HamtNodeRef>(), child_count)
-        };
-        let mut count = entry_count;
-        let mut subtree_bytes = charged_bytes;
-        for child in children {
-            count += child.len();
-            subtree_bytes = subtree_bytes.saturating_add(child.subtree_bytes());
-        }
-        if u64::from(subtree_bytes) > MAX_MAP_BYTES || count > MAX_MAP_ENTRIES {
-            // SAFETY: Dropping initialized children and freeing `raw` with matching `layout`; `MapEntry: Copy`.
-            unsafe {
-                let children_dst = raw.add(child_offset).cast::<HamtNodeRef>();
-                for i in 0..child_count {
-                    std::ptr::drop_in_place(children_dst.add(i));
-                }
-                dealloc(raw, layout);
+        let mut remaining = Vec::with_capacity(remaining_count);
+        for slot in &mut inline_stack[..inline_len] {
+            if let Some(node) = slot.take() {
+                remaining.push(node);
             }
-            return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         }
-        // SAFETY: `ptr` is aligned and exclusively owned; payload arrays were initialized by `init`.
-        unsafe {
-            ptr.as_ptr().write(HamtNodeHeader {
-                refs: AtomicUsize::new(1),
-                hash: 0,
-                bitmap,
-                charged_bytes,
-                subtree_bytes,
-                count: count as u32,
-                entry_bitmap,
-                kind: NodeKind::Branch,
-            });
+        remaining.append(&mut overflow_stack);
+        if let Err(unhandled) = super::map_reaper::try_enqueue_active_reaper(remaining) {
+            super::map_reaper::release_frontier_sync(unhandled);
         }
-        #[cfg(feature = "transfer-probe")]
-        super::map_probe::record_branch_node_alloc(
-            u64::from(charged_bytes),
-            entry_count as u64,
-            child_count as u64,
-        );
-        Ok(Self { ptr })
     }
 }
