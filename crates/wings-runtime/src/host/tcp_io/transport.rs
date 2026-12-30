@@ -1,5 +1,6 @@
 use super::policy::{OutboundTcpPolicy, split_endpoint};
 use super::{HostcallError, OnceLock, TlsConnector, failed};
+use crate::host::io_buf::{IoBuf, write_iobuf_chunked, write_iobuf_vectored};
 use std::future::poll_fn;
 use std::io;
 use std::net::SocketAddr;
@@ -7,7 +8,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+#[cfg(test)]
+use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{
@@ -130,6 +133,7 @@ impl Transport {
         .await
     }
 
+    #[cfg(test)]
     pub(super) async fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         match self {
             Self::Plain(stream) => stream.write_all(bytes).await,
@@ -137,6 +141,16 @@ impl Transport {
                 stream.write_all(bytes).await?;
                 stream.flush().await
             }
+        }
+    }
+
+    pub(super) async fn send_buf(&mut self, buf: &IoBuf) -> io::Result<()> {
+        if buf.is_empty() {
+            return Ok(());
+        }
+        match self {
+            Self::Plain(stream) => write_iobuf_vectored(stream, buf).await,
+            Self::Secure(stream) => write_iobuf_chunked(stream, buf).await,
         }
     }
 

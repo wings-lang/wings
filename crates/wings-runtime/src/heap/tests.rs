@@ -580,7 +580,7 @@ fn shared_large_bytes_reuse_backing_storage_across_heaps_and_refund_cleanly() {
 
     let shared1 = heap_a.share_bytes(ref_a, false).unwrap().unwrap();
     let shared2 = heap_a.share_bytes(ref_a, false).unwrap().unwrap();
-    assert!(Arc::ptr_eq(&shared1, &shared2));
+    assert!(shared1.ptr_eq(&shared2));
 
     let shared_buf = heap_b.prepare_shared_bytes(shared1).unwrap();
     let mut pending_b = Some(shared_buf);

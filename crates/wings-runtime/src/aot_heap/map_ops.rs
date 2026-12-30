@@ -229,6 +229,7 @@ pub(super) fn commit_prepared_map(
             }
         }
         if !ctx.collect_for_retry(&mut gc)? {
+            ctx.record_slot_or_byte_exhausted("commit_map", 0);
             return Err(STATUS_HEAP_EXHAUSTED);
         }
     }
@@ -462,7 +463,10 @@ fn prepare_map_with_gc(
         match build(&account, &mut eq) {
             Ok(prepared) => return Ok(prepared),
             Err(STATUS_HEAP_EXHAUSTED) => {
-                if gc == GcEscalation::None && ctx.heap().heap.has_spare_buffers() {
+                if gc == GcEscalation::None
+                    && (ctx.heap().heap.has_deferred_maps() || ctx.heap().heap.has_spare_buffers())
+                {
+                    ctx.drain_deferred_maps()?;
                     ctx.heap_mut().heap.drop_spare_buffer();
                     let mut eq2 = |left: u64, right: u64| keys_equal(ctx, left, right, key_is_str);
                     if let Ok(prepared) = build(&account, &mut eq2) {
@@ -470,6 +474,25 @@ fn prepare_map_with_gc(
                     }
                 }
                 if !ctx.collect_for_retry(&mut gc)? {
+                    if base.len() >= crate::heap::map::MAX_MAP_ENTRIES {
+                        ctx.record_limit(
+                            "map_set",
+                            crate::LimitKind::MapEntries,
+                            (base.len() + 1) as u64,
+                            crate::heap::map::MAX_MAP_ENTRIES as u64,
+                            Some(base.len() as u64),
+                        );
+                    } else if base.subtree_bytes() >= crate::heap::map::MAX_MAP_BYTES {
+                        ctx.record_limit(
+                            "map_set",
+                            crate::LimitKind::MapBytes,
+                            base.subtree_bytes().saturating_add(64),
+                            crate::heap::map::MAX_MAP_BYTES,
+                            Some(base.subtree_bytes()),
+                        );
+                    } else {
+                        ctx.record_slot_or_byte_exhausted("map_update", 64);
+                    }
                     return Err(STATUS_HEAP_EXHAUSTED);
                 }
             }

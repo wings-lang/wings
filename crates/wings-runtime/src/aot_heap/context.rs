@@ -11,9 +11,11 @@ use wings_abi::{STATUS_HEAP_EXHAUSTED, STATUS_INVALID_CONTROL, ScalarContext, Sh
 use super::collect::{GcEscalation, collect_for_retry_recycling};
 use super::{AotHeap, RecordLayout, RecordValue};
 use crate::heap::ByteBuffer;
+use crate::{LimitDiagnostic, LimitKind, LimitStage, RuntimeError};
 
 pub(super) struct HeapContext<'a> {
     context: &'a mut ScalarContext,
+    stage: LimitStage,
 }
 
 impl<'a> HeapContext<'a> {
@@ -28,7 +30,77 @@ impl<'a> HeapContext<'a> {
         if context.heap_data.is_null() {
             return Err(STATUS_INVALID_CONTROL);
         }
-        Ok(Self { context })
+        Ok(Self {
+            context,
+            stage: LimitStage::LocalConstruct,
+        })
+    }
+
+    #[inline]
+    pub(super) fn with_stage(mut self, stage: LimitStage) -> Self {
+        self.stage = stage;
+        self
+    }
+
+    #[inline]
+    pub(super) fn stage(&self) -> LimitStage {
+        self.stage
+    }
+
+    #[inline]
+    pub(super) fn record_limit(
+        &mut self,
+        operation: &'static str,
+        kind: LimitKind,
+        requested: u64,
+        limit: u64,
+        used: Option<u64>,
+    ) {
+        let diag = LimitDiagnostic::new(operation, self.stage, kind, requested, limit, used);
+        self.heap_mut().set_limit_diagnostic(diag);
+    }
+
+    #[inline]
+    pub(super) fn record_runtime_error(&mut self, operation: &'static str, err: RuntimeError) {
+        if let RuntimeError::ResourceExhausted(detail) = err {
+            let diag = LimitDiagnostic::from_exhaustion(operation, self.stage, detail);
+            self.heap_mut().set_limit_diagnostic(diag);
+        }
+    }
+
+    /// Classifies a `STATUS_HEAP_EXHAUSTED` failure into either `HeapSlots`
+    /// exhaustion or the exact `Process -> Tenant -> Runtime` byte admission
+    /// level that rejected the allocation.
+    pub(super) fn record_slot_or_byte_exhausted(
+        &mut self,
+        operation: &'static str,
+        requested_bytes: u64,
+    ) {
+        let (has_slot_cap, allocated, max_cap, grow_bytes, account) = {
+            let heap = self.heap();
+            let stats = heap.heap.stats();
+            (
+                heap.heap.has_slot_capacity(),
+                stats.allocated as u64,
+                heap.heap.max_capacity() as u64,
+                heap.heap.next_grow_bytes(),
+                heap.account().clone(),
+            )
+        };
+        if !has_slot_cap {
+            self.record_limit(operation, LimitKind::HeapSlots, 1, max_cap, Some(allocated));
+            return;
+        }
+        let probe_bytes = requested_bytes.max(grow_bytes).max(1);
+        let stage = self.stage;
+        if let Some(detail) = account.diagnose_bytes_exhaustion(probe_bytes) {
+            self.heap_mut()
+                .set_limit_diagnostic(LimitDiagnostic::from_exhaustion(operation, stage, detail));
+            return;
+        }
+        if allocated >= max_cap {
+            self.record_limit(operation, LimitKind::HeapSlots, 1, max_cap, Some(allocated));
+        }
     }
 
     #[inline(always)]
@@ -53,6 +125,28 @@ impl<'a> HeapContext<'a> {
     #[inline]
     pub(super) fn checkpoint_batch(&mut self, max_steps: usize) -> Result<usize, u32> {
         crate::execution::runtime_checkpoint_batch(self.context, max_steps)
+    }
+
+    /// Grants at most `BYTE_WORK_CHUNK_STEPS` (8 KiB) worth of 256-byte byte
+    /// work steps before re-checking preemption and cancellation.
+    #[inline]
+    pub(super) fn checkpoint_byte_batch(&mut self, remaining_bytes: usize) -> Result<usize, u32> {
+        let steps = remaining_bytes
+            .div_ceil(256)
+            .min(crate::heap::BYTE_WORK_CHUNK_STEPS);
+        self.checkpoint_batch(steps)
+    }
+
+    /// Drains any deferred HAMT nodes queued on this actor's heap in bounded
+    /// chunks so freeing old map versions yields and respects cancellation.
+    pub(super) fn drain_deferred_maps(&mut self) -> Result<(), u32> {
+        while self.heap().heap.has_deferred_maps() {
+            self.checkpoint(true)?;
+            self.heap_mut()
+                .heap
+                .drain_deferred_maps_chunk(crate::heap::map::MAP_RELEASE_CHUNK);
+        }
+        Ok(())
     }
 
     #[inline]
@@ -102,6 +196,7 @@ impl<'a> HeapContext<'a> {
                 }
             }
             if !self.collect_for_retry(&mut gc)? {
+                self.record_slot_or_byte_exhausted("allocate_record", 0);
                 return Err(STATUS_HEAP_EXHAUSTED);
             }
         }
@@ -116,6 +211,12 @@ impl<'a> HeapContext<'a> {
             }
             if let Ok(buffer) = self.heap().heap.prepare_bytes(length) {
                 return Ok(buffer);
+            }
+            if self.heap().heap.has_deferred_maps() {
+                self.drain_deferred_maps()?;
+                if let Ok(buffer) = self.heap().heap.prepare_bytes(length) {
+                    return Ok(buffer);
+                }
             }
             let heap = self.heap_mut();
             if heap.heap.has_spare_buffers() {
@@ -134,6 +235,7 @@ impl<'a> HeapContext<'a> {
                 return Ok(buffer);
             }
         }
+        self.record_slot_or_byte_exhausted("allocate_buffer", length as u64);
         Err(STATUS_HEAP_EXHAUSTED)
     }
 
@@ -157,6 +259,7 @@ impl<'a> HeapContext<'a> {
                 }
             }
             if !self.collect_for_retry(&mut gc)? {
+                self.record_slot_or_byte_exhausted("commit_bytes", 0);
                 return Err(STATUS_HEAP_EXHAUSTED);
             }
         }
@@ -186,6 +289,7 @@ impl<'a> HeapContext<'a> {
                 }
             }
             if !self.collect_for_retry(&mut gc)? {
+                self.record_slot_or_byte_exhausted("commit_string", 0);
                 return Err(STATUS_HEAP_EXHAUSTED);
             }
         }
@@ -196,13 +300,20 @@ impl<'a> HeapContext<'a> {
     pub(super) fn allocate_string_slice(&mut self, data: &[u8]) -> Result<u64, u32> {
         let length = data.len();
         if length > crate::heap::MAX_BYTES {
+            self.record_limit(
+                "allocate_string",
+                LimitKind::ValueBytes,
+                length as u64,
+                crate::heap::MAX_BYTES as u64,
+                None,
+            );
             return Err(wings_abi::STATUS_INVALID_STRING);
         }
         let mut buffer = self.acquire_buffer(length)?;
         let mut offset = 0;
         let mut char_len = 0usize;
         while offset < length {
-            let batch_chunks = self.checkpoint_batch((length - offset).div_ceil(256))?;
+            let batch_chunks = self.checkpoint_byte_batch(length - offset)?;
             let end = offset
                 .saturating_add(batch_chunks.saturating_mul(256))
                 .min(length);

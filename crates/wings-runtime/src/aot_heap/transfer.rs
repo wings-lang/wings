@@ -1,13 +1,52 @@
+mod buffers;
+#[cfg(test)]
+pub(crate) use buffers::export_bytes;
+pub(crate) use buffers::{export_buffers, export_buffers_with_stage};
+pub(super) use buffers::{export_heap_buffers, message_buffer_meta};
+
 use super::context::HeapContext;
 use super::hibernate::root_incoming;
-use crate::message_values::SharedSegment;
+use crate::heap::BYTE_WORK_CHUNK_STEPS;
+use crate::message_values::{SharedSegment, TypedListEntry};
 
 use super::*;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ExportTarget<'a> {
+    Params {
+        params: &'a [(String, wings_abi::ValueType)],
+        schemas: wings_abi::SchemaSet<'a>,
+    },
+    Single {
+        ty: wings_abi::ValueType,
+        schemas: wings_abi::SchemaSet<'a>,
+    },
+}
+
+impl<'a> ExportTarget<'a> {
+    #[inline]
+    fn type_at(self, index: usize) -> Option<(wings_abi::ValueType, wings_abi::SchemaSet<'a>)> {
+        match self {
+            Self::Params { params, schemas } => params.get(index).map(|(_, ty)| (*ty, schemas)),
+            Self::Single { ty, schemas } => (index == 0).then_some((ty, schemas)),
+        }
+    }
+}
 
 pub(crate) unsafe fn export_lists(
     context: &mut ScalarContext,
     arguments: &mut [i64],
     mask: u64,
+) -> Result<ListPayload, u32> {
+    // SAFETY: Caller preconditions match `export_lists_with_target`.
+    unsafe { export_lists_with_target(context, arguments, mask, None) }
+}
+
+pub(crate) unsafe fn export_lists_with_target(
+    context: &mut ScalarContext,
+    arguments: &mut [i64],
+    mask: u64,
+    target: Option<ExportTarget<'_>>,
 ) -> Result<ListPayload, u32> {
     let mut payload = ListPayload {
         mask,
@@ -22,13 +61,16 @@ pub(crate) unsafe fn export_lists(
         return Ok(payload);
     }
     // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
-    let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
-    let mut typed_entries: Vec<(u8, crate::message_values::TypedValue)> = Vec::new();
+    let mut ctx = unsafe { HeapContext::new(context) }
+        .map_err(|_| STATUS_INVALID_ROOT)?
+        .with_stage(crate::LimitStage::Send);
+    let mut typed_entries: Vec<TypedListEntry> = Vec::new();
     let mut prepaid = None;
     for (index, argument) in arguments.iter_mut().enumerate() {
         if mask & (1u64 << index) == 0 {
             continue;
         }
+        let expected = target.and_then(|t| t.type_at(index));
         let is_map = {
             let heap = ctx.heap();
             heap.heap
@@ -37,13 +79,19 @@ pub(crate) unsafe fn export_lists(
                 .is_some_and(|r| heap.heap.is_map(r))
         };
         if is_map {
-            let exported = super::typed_map::export_typed_map_root_ctx(
+            let (exported, stats) = super::typed_map::export_typed_map_root_ctx(
                 &mut ctx,
                 *argument,
                 wings_abi::STATUS_SEND_REJECTED,
                 &mut prepaid,
+                expected,
             )?;
-            typed_entries.push((index as u8, exported));
+            typed_entries.push(TypedListEntry {
+                arg_index: index as u8,
+                value: exported,
+                stats,
+                origin: None,
+            });
             *argument = ListPayload::encode(0, 0);
             continue;
         }
@@ -63,13 +111,19 @@ pub(crate) unsafe fn export_lists(
             }
         };
         if head_layout == 2 {
-            let exported = super::typed_transfer::export_typed_list_root_ctx(
+            let (exported, stats) = super::typed_transfer::export_typed_list_root_ctx(
                 &mut ctx,
                 *argument,
                 wings_abi::STATUS_SEND_REJECTED,
                 &mut prepaid,
+                expected,
             )?;
-            typed_entries.push((index as u8, exported));
+            typed_entries.push(TypedListEntry {
+                arg_index: index as u8,
+                value: exported,
+                stats,
+                origin: None,
+            });
             *argument = ListPayload::encode(0, 0);
             continue;
         }
@@ -79,7 +133,7 @@ pub(crate) unsafe fn export_lists(
         {
             let mut rem = slice_len.div_ceil(16);
             while rem > 0 {
-                rem -= ctx.checkpoint_batch(rem)?;
+                rem -= ctx.checkpoint_batch(rem.min(BYTE_WORK_CHUNK_STEPS))?;
             }
             payload.shared_ints = Some(crate::message_values::SharedIntList {
                 data,
@@ -99,6 +153,13 @@ pub(crate) unsafe fn export_lists(
             let heap = ctx.heap();
             if let Some(copied) = heap.list_int_slice_copy(current, &mut scratch[scratch_len..])? {
                 if start + scratch_len + copied > crate::message_values::MAX_LIST_ELEMENTS {
+                    ctx.record_limit(
+                        "export_int_list",
+                        crate::LimitKind::MessageNodes,
+                        (start + scratch_len + copied) as u64,
+                        crate::message_values::MAX_LIST_ELEMENTS as u64,
+                        None,
+                    );
                     return Err(wings_abi::STATUS_SEND_REJECTED);
                 }
                 scratch_len += copied;
@@ -108,6 +169,13 @@ pub(crate) unsafe fn export_lists(
                 break;
             };
             if start + scratch_len >= crate::message_values::MAX_LIST_ELEMENTS {
+                ctx.record_limit(
+                    "export_int_list",
+                    crate::LimitKind::MessageNodes,
+                    (start + scratch_len + 1) as u64,
+                    crate::message_values::MAX_LIST_ELEMENTS as u64,
+                    None,
+                );
                 return Err(wings_abi::STATUS_SEND_REJECTED);
             }
             scratch[scratch_len] = value;
@@ -126,7 +194,7 @@ pub(crate) unsafe fn export_lists(
             // with zero copy and zero allocation!
             let _ = ctx.heap_mut().heap.try_promote_cons_to_int_slice(
                 *argument as u64,
-                std::sync::Arc::clone(&data),
+                data.clone(),
                 scratch_len,
             );
             payload.shared_ints = Some(crate::message_values::SharedIntList {
@@ -148,7 +216,7 @@ pub(crate) unsafe fn export_lists(
     }
     if !typed_entries.is_empty() {
         let account = ctx.heap().account().clone();
-        let typed = crate::message_values::TypedListPayload::from_entries_charged(
+        let typed = crate::message_values::TypedListPayload::from_entries_with_stats(
             &account,
             typed_entries,
             prepaid,
@@ -159,300 +227,11 @@ pub(crate) unsafe fn export_lists(
     Ok(payload)
 }
 
-#[cfg(test)]
-pub(crate) unsafe fn export_bytes(
-    context: &mut ScalarContext,
-    arguments: &mut [i64],
-    mask: u64,
-) -> Result<BytePayload, u32> {
-    // SAFETY: Caller preconditions match `export_buffers`.
-    unsafe { export_buffers(context, arguments, mask, 0) }
-}
-
-pub(super) fn message_buffer_meta(
-    heap: &AotHeap,
-    reference: HeapRef,
-    is_string: bool,
-) -> Result<(&[u8], Option<u32>), u32> {
-    if is_string {
-        let (bytes, chars) = heap
-            .heap
-            .string_view(reference)
-            .map_err(|_| STATUS_INVALID_ROOT)?;
-        Ok((bytes, Some(chars as u32)))
-    } else {
-        let bytes = heap
-            .heap
-            .bytes(reference)
-            .map_err(|_| STATUS_INVALID_ROOT)?;
-        Ok((bytes, None))
-    }
-}
-
-pub(super) fn export_heap_buffers(
-    ctx: &mut HeapContext<'_>,
-    arguments: &mut [i64],
-    refs: &[Option<HeapRef>],
-    bytes_mask: u64,
-    string_mask: u64,
-    max_bytes: usize,
-    overflow_status: u32,
-) -> Result<BytePayload, u32> {
-    let mask = bytes_mask | string_mask;
-    if mask == 0 {
-        return Ok(BytePayload::default());
-    }
-    let mut lengths = [0usize; 64];
-    let mut char_lens = [None; 64];
-    let mut total_bytes = 0usize;
-
-    for (index, slot_ref) in refs.iter().enumerate() {
-        if (mask & (1u64 << index)) == 0 {
-            continue;
-        }
-        ctx.checkpoint(true)?;
-        let reference = slot_ref.ok_or(STATUS_INVALID_ROOT)?;
-        let is_string = (string_mask & (1u64 << index)) != 0;
-        let (slice, chars) = message_buffer_meta(ctx.heap(), reference, is_string)?;
-        total_bytes = total_bytes
-            .checked_add(slice.len())
-            .filter(|&sum| sum <= max_bytes)
-            .ok_or(overflow_status)?;
-        lengths[index] = slice.len();
-        char_lens[index] = chars;
-    }
-
-    let mut shared_mask = 0u64;
-    let mut single = None;
-    let mut shared_segs: Vec<SharedSegment> = Vec::new();
-    let mut inline_length = 0usize;
-
-    for (index, slot_ref) in refs.iter().enumerate() {
-        let bit = 1u64 << index;
-        if (mask & bit) == 0 {
-            continue;
-        }
-        let len = lengths[index];
-        let is_string = (string_mask & bit) != 0;
-        if len >= crate::heap::SHARED_BYTES_THRESHOLD || (is_string && len > 0 && mask == bit) {
-            let reference = slot_ref.expect("validated buffer ref");
-            let promoted = ctx
-                .heap_mut()
-                .share_bytes_for_transfer(reference, is_string)?;
-            if let Some(shared) = promoted {
-                let mut rem = shared.len().div_ceil(256);
-                while rem > 0 {
-                    let granted = ctx.checkpoint_batch(rem)?;
-                    rem = rem.saturating_sub(granted);
-                }
-                let segment = SharedSegment {
-                    data: shared,
-                    char_len: char_lens[index],
-                };
-                if total_bytes == len {
-                    single = Some(segment);
-                } else {
-                    shared_segs
-                        .try_reserve(1)
-                        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
-                    shared_segs.push(segment);
-                }
-                shared_mask |= bit;
-                continue;
-            }
-        }
-        inline_length += len;
-    }
-
-    let account = ctx.heap().account().clone();
-    if let Some(seg) = single {
-        let shared_len = seg.data.len();
-        let payload = match BytePayload::from_shared_with_meta_bounded(
-            &account,
-            mask,
-            string_mask,
-            shared_mask,
-            std::sync::Arc::clone(&seg.data),
-            seg.char_len,
-            max_bytes,
-        ) {
-            Ok(p) => p,
-            Err(_) => {
-                ctx.heap_mut().heap.drop_spare_buffer();
-                BytePayload::from_shared_with_meta_bounded(
-                    &account,
-                    mask,
-                    string_mask,
-                    shared_mask,
-                    seg.data,
-                    seg.char_len,
-                    max_bytes,
-                )
-                .map_err(|_| STATUS_HEAP_EXHAUSTED)?
-            }
-        };
-        for (index, argument) in arguments.iter_mut().enumerate() {
-            let bit = 1u64 << index;
-            if (mask & bit) != 0 {
-                *argument = ListPayload::encode(
-                    0,
-                    if (shared_mask & bit) != 0 {
-                        shared_len
-                    } else {
-                        0
-                    },
-                );
-            }
-        }
-        return Ok(payload);
-    }
-
-    let mut payload = if shared_mask != 0 {
-        let boxed = shared_segs.into_boxed_slice();
-        match BytePayload::try_from_mixed_segments_bounded(
-            &account,
-            mask,
-            string_mask,
-            shared_mask,
-            inline_length,
-            boxed,
-            max_bytes,
-        ) {
-            Ok(p) => p,
-            Err((_, boxed)) => {
-                ctx.heap_mut().heap.drop_spare_buffer();
-                BytePayload::from_mixed_segments_bounded(
-                    &account,
-                    mask,
-                    string_mask,
-                    shared_mask,
-                    inline_length,
-                    boxed,
-                    max_bytes,
-                )
-                .map_err(|_| STATUS_HEAP_EXHAUSTED)?
-            }
-        }
-    } else {
-        let mut p = match BytePayload::new_bounded(&account, mask, inline_length, max_bytes) {
-            Ok(p) => p,
-            Err(_) => {
-                ctx.heap_mut().heap.drop_spare_buffer();
-                BytePayload::new_bounded(&account, mask, inline_length, max_bytes)
-                    .map_err(|_| STATUS_HEAP_EXHAUSTED)?
-            }
-        };
-        p.string_mask = string_mask;
-        p.validated_utf8_mask = string_mask;
-        // Single-field inline strings keep their export-time character count
-        // so receivers over any channel — direct messages, `ask` replies, or
-        // record fields — never rescan UTF-8 after copying the bytes.
-        if mask.count_ones() == 1 {
-            let index = mask.trailing_zeros() as usize;
-            p.char_len = char_lens[index];
-        }
-        p
-    };
-
-    for (index, argument) in arguments.iter_mut().enumerate() {
-        let bit = 1u64 << index;
-        if (mask & bit) == 0 {
-            continue;
-        }
-        let len = lengths[index];
-        if (shared_mask & bit) != 0 {
-            *argument = ListPayload::encode(0, len);
-            continue;
-        }
-        let reference = refs[index].expect("validated inline ref");
-        let is_string = (string_mask & bit) != 0;
-        let start = payload.data.len();
-        let mut offset = 0;
-        while offset < len {
-            let batch_chunks = ctx.checkpoint_batch((len - offset).div_ceil(256))?;
-            let end = offset
-                .saturating_add(batch_chunks.saturating_mul(256))
-                .min(len);
-            let (bytes, _) = message_buffer_meta(ctx.heap(), reference, is_string)?;
-            payload.data.extend_from_slice(&bytes[offset..end]);
-            offset = end;
-        }
-        *argument = ListPayload::encode(start, len);
-        #[cfg(feature = "transfer-probe")]
-        crate::allocator::record_payload_copy(len);
-    }
-    Ok(payload)
-}
-
-pub(crate) unsafe fn export_buffers(
-    context: &mut ScalarContext,
-    arguments: &mut [i64],
-    bytes_mask: u64,
-    string_mask: u64,
-) -> Result<BytePayload, u32> {
-    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
-    unsafe {
-        export_buffers_with_limit(
-            context,
-            arguments,
-            bytes_mask,
-            string_mask,
-            None,
-            wings_abi::STATUS_SEND_REJECTED,
-        )
-    }
-}
-
-pub(crate) unsafe fn export_buffers_with_limit(
-    context: &mut ScalarContext,
-    arguments: &mut [i64],
-    bytes_mask: u64,
-    string_mask: u64,
-    max_bytes_override: Option<usize>,
-    overflow_status: u32,
-) -> Result<BytePayload, u32> {
-    let mask = bytes_mask | string_mask;
-    if arguments.len() > 64
-        || (bytes_mask & string_mask) != 0
-        || (arguments.len() < 64 && (mask >> arguments.len()) != 0)
-    {
-        return Err(STATUS_INVALID_CONTROL);
-    }
-    if mask == 0 {
-        return Ok(BytePayload::default());
-    }
-    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
-    let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
-    let max_bytes = max_bytes_override.unwrap_or_else(|| ctx.heap().transfer_budget().max_bytes);
-    let mut refs = [None; 64];
-    {
-        let heap = ctx.heap();
-        for (index, &arg) in arguments.iter().enumerate() {
-            if (mask & (1u64 << index)) != 0 {
-                let reference = heap
-                    .heap
-                    .import_reference(arg as u64)
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                refs[index] = Some(reference);
-            }
-        }
-    }
-    export_heap_buffers(
-        &mut ctx,
-        arguments,
-        &refs[..arguments.len()],
-        bytes_mask,
-        string_mask,
-        max_bytes,
-        overflow_status,
-    )
-}
-
 pub(super) fn import_bytes(ctx: &mut HeapContext<'_>, data: &[u8]) -> Result<u64, u32> {
     let mut buffer = ctx.acquire_buffer(data.len())?;
     let mut offset = 0;
     while offset < data.len() {
-        let batch_chunks = ctx.checkpoint_batch((data.len() - offset).div_ceil(256))?;
+        let batch_chunks = ctx.checkpoint_byte_batch(data.len() - offset)?;
         let end = offset
             .saturating_add(batch_chunks.saturating_mul(256))
             .min(data.len());
@@ -517,7 +296,7 @@ pub(crate) unsafe fn import_arguments_typed(
         return Err(STATUS_HEAP_EXHAUSTED);
     }
     // SAFETY: `context.heap_data` was checked non-null above; caller upholds lifetime/exclusivity.
-    let mut ctx = unsafe { HeapContext::new(context)? };
+    let mut ctx = unsafe { HeapContext::new(context)? }.with_stage(crate::LimitStage::Receive);
     for (index, argument) in arguments.iter_mut().enumerate() {
         let bit = 1u64 << index;
         if (lists.mask | bytes.mask) & bit == 0 {
@@ -527,12 +306,7 @@ pub(crate) unsafe fn import_arguments_typed(
         if bytes.mask & bit != 0 {
             let is_string = bytes.string_mask & bit != 0;
             let encoded = if let Some((shared, cached_chars)) = bytes.shared_entry_at(index) {
-                import_shared_bytes(
-                    &mut ctx,
-                    std::sync::Arc::clone(shared),
-                    is_string,
-                    cached_chars,
-                )?
+                import_shared_bytes(&mut ctx, shared.clone(), is_string, cached_chars)?
             } else {
                 let data = bytes.segment_slice(index, *argument);
                 #[cfg(feature = "transfer-probe")]
@@ -570,7 +344,7 @@ pub(crate) unsafe fn import_arguments_typed(
         {
             let encoded = import_shared_int_slice_ctx(
                 &mut ctx,
-                std::sync::Arc::clone(&shared.data),
+                shared.data.clone(),
                 shared.start as usize,
                 shared.len as usize,
             )?;

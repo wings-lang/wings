@@ -1,13 +1,12 @@
-use std::sync::Arc;
-
 use super::ListPayload;
 #[cfg(test)]
 use super::MAX_MESSAGE_BYTES;
+use crate::heap::SharedBytes;
 use crate::{Reservation, ResourceAccount, Resources};
 
 #[derive(Clone)]
 pub(crate) struct SharedSegment {
-    pub(crate) data: Arc<[u8]>,
+    pub(crate) data: SharedBytes,
     pub(crate) char_len: Option<u32>,
 }
 
@@ -18,7 +17,7 @@ pub(crate) struct BytePayload {
     pub(crate) shared_mask: u64,
     pub(crate) validated_utf8_mask: u64,
     pub data: Vec<u8>,
-    pub shared: Option<Arc<[u8]>>,
+    pub shared: Option<SharedBytes>,
     /// Cached UTF-8 character count for the payload's string bytes. For a
     /// single-shared layout this describes the shared segment itself and is
     /// valid regardless of how many fields the mask carries (the segment is
@@ -116,7 +115,7 @@ impl BytePayload {
         mask: u64,
         string_mask: u64,
         shared_mask: u64,
-        shared: Arc<[u8]>,
+        shared: SharedBytes,
         char_len: Option<u32>,
         max_bytes: usize,
     ) -> Result<Self, String> {
@@ -304,7 +303,7 @@ impl BytePayload {
     }
 
     #[inline]
-    pub(crate) fn shared_entry_at(&self, index: usize) -> Option<(&Arc<[u8]>, Option<usize>)> {
+    pub(crate) fn shared_entry_at(&self, index: usize) -> Option<(&SharedBytes, Option<usize>)> {
         if let Some(ctx) = &self.context {
             let offset = usize::from(self.context_offset);
             if index >= offset {
@@ -385,7 +384,7 @@ impl BytePayload {
         mask: u64,
         string_mask: u64,
         shared_mask: u64,
-        shared: Arc<[u8]>,
+        shared: SharedBytes,
         char_len: Option<u32>,
         charge: Option<Reservation>,
     ) -> Self {
@@ -422,7 +421,7 @@ impl BytePayload {
     #[allow(clippy::result_large_err, clippy::type_complexity)]
     pub(crate) fn into_single_shared(
         mut self,
-    ) -> Result<(u64, u64, u64, Arc<[u8]>, Option<u32>, Option<Reservation>), Self> {
+    ) -> Result<(u64, u64, u64, SharedBytes, Option<u32>, Option<Reservation>), Self> {
         if !self.is_single_shared_only() {
             return Err(self);
         }
@@ -459,7 +458,7 @@ impl BytePayload {
         mask: u64,
         string_mask: u64,
         shared_mask: u64,
-        shared: Arc<[u8]>,
+        shared: SharedBytes,
         char_len: Option<u32>,
     ) -> Result<Self, String> {
         Self::from_shared_with_meta_bounded(

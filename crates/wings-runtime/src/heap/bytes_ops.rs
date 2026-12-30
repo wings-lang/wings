@@ -1,5 +1,12 @@
 use super::*;
 
+pub(crate) enum ShareBufferState {
+    NotShareable,
+    AlreadyShared(SharedBytes),
+    CanReuseExact { len: usize },
+    NeedsChunkedCopy { len: usize },
+}
+
 impl RecordHeap {
     pub(crate) fn take_spare_bytes(&mut self, length: usize) -> Option<ByteBuffer> {
         if length == 0 {
@@ -40,7 +47,7 @@ impl RecordHeap {
         })
     }
 
-    pub(crate) fn prepare_shared_bytes(&self, shared: Arc<[u8]>) -> Result<ByteBuffer, String> {
+    pub(crate) fn prepare_shared_bytes(&self, shared: SharedBytes) -> Result<ByteBuffer, String> {
         let length = shared.len();
         if length > MAX_BYTES {
             return Err(crate::RuntimeError::ByteBufferTooLarge.into());
@@ -56,11 +63,12 @@ impl RecordHeap {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn share_bytes(
         &mut self,
         reference: HeapRef,
         is_string: bool,
-    ) -> Result<Option<Arc<[u8]>>, String> {
+    ) -> Result<Option<SharedBytes>, String> {
         self.share_buffer(reference, is_string, None)
     }
 
@@ -84,12 +92,15 @@ impl RecordHeap {
         })
     }
 
-    pub(crate) fn share_buffer(
-        &mut self,
+    /// Inspects a managed buffer without mutating it to decide whether it is
+    /// already shared, can reuse its exact-capacity `Vec<u8>` in O(1), or needs
+    /// a peak-reserved chunked copy.
+    pub(crate) fn prepare_share_buffer(
+        &self,
         reference: HeapRef,
         is_string: bool,
         committed: Option<HeapRef>,
-    ) -> Result<Option<Arc<[u8]>>, String> {
+    ) -> Result<ShareBufferState, String> {
         let slot = self.validate(reference)?;
         let expected = if is_string {
             STRING_LAYOUT
@@ -118,15 +129,53 @@ impl RecordHeap {
                         || self.state_holds_buffer(state, reference)
                 }))
         {
-            return Ok(None);
+            return Ok(ShareBufferState::NotShareable);
         }
+        match &buffer.storage {
+            ByteStorage::Shared(shared) => Ok(ShareBufferState::AlreadyShared(shared.clone())),
+            ByteStorage::View(..) => Ok(ShareBufferState::NotShareable),
+            ByteStorage::Owned(vec) => {
+                if vec.capacity() == vec.len() {
+                    Ok(ShareBufferState::CanReuseExact { len: vec.len() })
+                } else {
+                    Ok(ShareBufferState::NeedsChunkedCopy { len: vec.len() })
+                }
+            }
+        }
+    }
+
+    /// Promotes an exact-capacity owned buffer into `SharedBytes` in O(1)
+    /// without copying its payload.
+    pub(crate) fn promote_exact_shared(
+        &mut self,
+        reference: HeapRef,
+        is_string: bool,
+    ) -> Result<SharedBytes, String> {
+        let slot = self.validate(reference)?;
+        let expected = if is_string {
+            STRING_LAYOUT
+        } else {
+            BYTES_LAYOUT
+        };
+        if slot.layout != expected {
+            return Err(if is_string {
+                "expected a UTF-8 string".into()
+            } else {
+                "expected a byte buffer".into()
+            });
+        }
+        let buf_idx = slot
+            .extra
+            .buffer_index()
+            .ok_or_else(|| "missing occupied byte buffer".to_string())?;
         let (shared, excess) = {
             let buffer = self
                 .buffers
                 .get_mut(buf_idx)
                 .ok_or_else(|| "missing occupied byte buffer".to_string())?;
-            let Some(shared) = buffer.promote_shared() else {
-                return Ok(None);
+            let shared = match buffer.try_reuse_shared() {
+                Ok(Some(shared)) => shared,
+                _ => return Err("buffer is no longer exact-capacity owned".into()),
             };
             let excess = u64::from(buffer.charged_bytes).saturating_sub(shared.len() as u64);
             if excess > 0 {
@@ -140,7 +189,94 @@ impl RecordHeap {
         }
         self.slots[reference.slot as usize].inline_fields[0] = shared.as_ptr() as usize as u64;
         self.slots[reference.slot as usize].unique = 0;
-        Ok(Some(shared))
+        Ok(shared)
+    }
+
+    /// Commits a chunk-copied `SharedBytes` into `reference`, freeing the prior
+    /// owned storage and refunding any slack quota.
+    pub(crate) fn commit_shared_copy(
+        &mut self,
+        reference: HeapRef,
+        is_string: bool,
+        shared: SharedBytes,
+    ) -> Result<SharedBytes, String> {
+        let slot = self.validate(reference)?;
+        let expected = if is_string {
+            STRING_LAYOUT
+        } else {
+            BYTES_LAYOUT
+        };
+        if slot.layout != expected {
+            return Err(if is_string {
+                "expected a UTF-8 string".into()
+            } else {
+                "expected a byte buffer".into()
+            });
+        }
+        let buf_idx = slot
+            .extra
+            .buffer_index()
+            .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+        let excess = {
+            let buffer = self
+                .buffers
+                .get_mut(buf_idx)
+                .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+            buffer.install_shared_copy(shared.clone())
+        };
+        if excess > 0 {
+            self.buffer_bytes -= excess as u32;
+            self.account.refund_bytes(excess);
+        }
+        self.slots[reference.slot as usize].inline_fields[0] = shared.as_ptr() as usize as u64;
+        self.slots[reference.slot as usize].unique = 0;
+        Ok(shared)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn share_buffer(
+        &mut self,
+        reference: HeapRef,
+        is_string: bool,
+        committed: Option<HeapRef>,
+    ) -> Result<Option<SharedBytes>, String> {
+        match self.prepare_share_buffer(reference, is_string, committed)? {
+            ShareBufferState::NotShareable => Ok(None),
+            ShareBufferState::AlreadyShared(shared) => Ok(Some(shared)),
+            ShareBufferState::CanReuseExact { .. } => {
+                self.promote_exact_shared(reference, is_string).map(Some)
+            }
+            ShareBufferState::NeedsChunkedCopy { .. } => {
+                let slot = self.validate(reference)?;
+                let buf_idx = slot
+                    .extra
+                    .buffer_index()
+                    .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+                let (shared, excess) = {
+                    let buffer = self
+                        .buffers
+                        .get_mut(buf_idx)
+                        .ok_or_else(|| "missing occupied byte buffer".to_string())?;
+                    let Some(shared) = buffer.promote_shared() else {
+                        return Ok(None);
+                    };
+                    let excess =
+                        u64::from(buffer.charged_bytes).saturating_sub(shared.len() as u64);
+                    if excess > 0 {
+                        buffer.charged_bytes = shared.len() as u32;
+                    }
+                    (shared, excess)
+                };
+                if excess > 0 {
+                    self.buffer_bytes -= excess as u32;
+                    self.account.refund_bytes(excess);
+                }
+                self.slots[reference.slot as usize].inline_fields[0] =
+                    shared.as_ptr() as usize as u64;
+                self.slots[reference.slot as usize].unique = 0;
+                Ok(Some(shared))
+            }
+        }
     }
 
     pub(crate) fn try_replace_bytes_in_place(
@@ -212,7 +348,7 @@ impl RecordHeap {
     pub(crate) fn try_promote_cons_to_int_slice(
         &mut self,
         encoded: u64,
-        shared: Arc<[u8]>,
+        shared: SharedBytes,
         len: usize,
     ) -> bool {
         let Ok(reference) = self.import_reference(encoded) else {
@@ -364,7 +500,7 @@ impl RecordHeap {
     pub(crate) fn int_slice_shared(
         &self,
         reference: HeapRef,
-    ) -> Result<Option<(Arc<[u8]>, usize, usize)>, String> {
+    ) -> Result<Option<(SharedBytes, usize, usize)>, String> {
         let slot = self.validate(reference)?;
         if slot.layout != INT_SLICE_LAYOUT {
             return Ok(None);
@@ -374,13 +510,13 @@ impl RecordHeap {
             .buffers
             .get(buf_idx)
             .ok_or_else(|| "missing occupied int slice buffer".to_string())?;
-        let ByteStorage::Shared(arc) = &stored.storage else {
+        let ByteStorage::Shared(shared) = &stored.storage else {
             return Ok(None);
         };
         let meta = slot.inline_fields[1];
         let start = (meta >> 32) as usize;
         let len = (meta as u32) as usize;
-        Ok(Some((Arc::clone(arc), start, len)))
+        Ok(Some((shared.clone(), start, len)))
     }
 
     #[inline]

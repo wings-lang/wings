@@ -1,41 +1,23 @@
 use super::map::{
     FLAT_MAP_MAX_ENTRIES, HAMT_WIDTH, HamtNodeRef, MapEntry, NodeKind, bucket, next_shift,
 };
-use crate::{Reservation, ResourceAccount, Resources};
-
-pub(super) fn reserve_node_bytes(
-    account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
-    bytes: u64,
-) -> Result<(), u32> {
-    let res = account
-        .reserve(Resources {
-            bytes,
-            ..Resources::default()
-        })
-        .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
-    match charge {
-        Some(existing) => existing.merge(res),
-        None => *charge = Some(res),
-    }
-    Ok(())
-}
+use crate::ResourceAccount;
 
 fn merge_two_entries(
     first: MapEntry,
     second: MapEntry,
     shift: u32,
     account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
+    new_bytes: &mut u64,
 ) -> Result<HamtNodeRef, u32> {
     if shift >= 64 {
-        return HamtNodeRef::new_collision(first.hash, &[first, second], account, charge);
+        return HamtNodeRef::new_collision(first.hash, &[first, second], account, new_bytes);
     }
     let b1 = bucket(first.hash, shift);
     let b2 = bucket(second.hash, shift);
     if b1 == b2 {
-        let sub = merge_two_entries(first, second, next_shift(shift), account, charge)?;
-        HamtNodeRef::new_branch_from_init(1u32 << b1, 0, 0, 1, account, charge, |_, children| {
+        let sub = merge_two_entries(first, second, next_shift(shift), account, new_bytes)?;
+        HamtNodeRef::new_branch_from_init(1u32 << b1, 0, 0, 1, account, new_bytes, |_, children| {
             children[0].write(sub);
         })
     } else {
@@ -45,7 +27,7 @@ fn merge_two_entries(
         } else {
             (second, first)
         };
-        HamtNodeRef::new_branch_from_init(bitmap, bitmap, 2, 0, account, charge, |entries, _| {
+        HamtNodeRef::new_branch_from_init(bitmap, bitmap, 2, 0, account, new_bytes, |entries, _| {
             entries[0].write(low);
             entries[1].write(high);
         })
@@ -55,19 +37,25 @@ fn merge_two_entries(
 /// Builds an immutable HAMT node directly from a deduplicated slice of
 /// `MapEntry` values in place via radix partitioning (zero temporary heap
 /// allocations) while checking preemption budgets periodically.
+///
+/// On failure (budget exhausted, cancelled, or quota exhausted), already-built
+/// subtrees are moved into `rollback_roots` so the top-level caller can release
+/// at most one chunk synchronously and offload the remainder to the bounded
+/// `HamtReaper` without recursive stack-drop stalls.
 pub(super) fn build_hamt_bulk(
     entries: &mut [MapEntry],
     shift: u32,
     account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
+    new_bytes: &mut u64,
+    rollback_roots: &mut Vec<HamtNodeRef>,
     checkpoint: &mut dyn FnMut() -> Result<(), u32>,
 ) -> Result<HamtNodeRef, u32> {
     checkpoint()?;
     if entries.len() <= FLAT_MAP_MAX_ENTRIES {
-        return HamtNodeRef::new_flat(entries, account, charge);
+        return HamtNodeRef::new_flat(entries, account, new_bytes);
     }
     if shift >= 64 {
-        return HamtNodeRef::new_collision(entries[0].hash, entries, account, charge);
+        return HamtNodeRef::new_collision(entries[0].hash, entries, account, new_bytes);
     }
     let mut bucket_counts = [0u32; HAMT_WIDTH];
     for (index, entry) in entries.iter().enumerate() {
@@ -134,24 +122,36 @@ pub(super) fn build_hamt_bulk(
             staged_entries[entry_idx] = entries[start];
             entry_idx += 1;
         } else {
-            let sub = build_hamt_bulk(
+            match build_hamt_bulk(
                 &mut entries[start..end],
                 next_shift(shift),
                 account,
-                charge,
+                new_bytes,
+                rollback_roots,
                 checkpoint,
-            )?;
-            staged_children[child_idx] = Some(sub);
-            child_idx += 1;
+            ) {
+                Ok(sub) => {
+                    staged_children[child_idx] = Some(sub);
+                    child_idx += 1;
+                }
+                Err(status) => {
+                    for child in &mut staged_children[..child_idx] {
+                        if let Some(node) = child.take() {
+                            rollback_roots.push(node);
+                        }
+                    }
+                    return Err(status);
+                }
+            }
         }
     }
-    HamtNodeRef::new_branch_from_init(
+    let built = HamtNodeRef::new_branch_from_init(
         bitmap,
         entry_bitmap,
         entry_count,
         child_count,
         account,
-        charge,
+        new_bytes,
         |dst_entries, dst_children| {
             for (target, entry) in dst_entries.iter_mut().zip(&staged_entries[..entry_count]) {
                 target.write(*entry);
@@ -163,17 +163,25 @@ pub(super) fn build_hamt_bulk(
                 target.write(child.take().expect("staged child"));
             }
         },
-    )
+    );
+    if built.is_err() {
+        for child in &mut staged_children[..child_idx] {
+            if let Some(node) = child.take() {
+                rollback_roots.push(node);
+            }
+        }
+    }
+    built
 }
 
 fn build_branch_from_entries(
     entries: &[MapEntry],
     shift: u32,
     account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
+    new_bytes: &mut u64,
 ) -> Result<HamtNodeRef, u32> {
     if shift >= 64 {
-        return HamtNodeRef::new_collision(entries[0].hash, entries, account, charge);
+        return HamtNodeRef::new_collision(entries[0].hash, entries, account, new_bytes);
     }
     let mut bucket_counts = [0u8; HAMT_WIDTH];
     for &entry in entries {
@@ -223,7 +231,8 @@ fn build_branch_from_entries(
             staged_entries[entry_idx] = tmp[0];
             entry_idx += 1;
         } else {
-            let sub = build_branch_from_entries(&tmp[..len], next_shift(shift), account, charge)?;
+            let sub =
+                build_branch_from_entries(&tmp[..len], next_shift(shift), account, new_bytes)?;
             staged_children[child_idx] = Some(sub);
             child_idx += 1;
         }
@@ -234,7 +243,7 @@ fn build_branch_from_entries(
         entry_count,
         child_count,
         account,
-        charge,
+        new_bytes,
         |dst_entries, dst_children| {
             for (target, entry) in dst_entries.iter_mut().zip(&staged_entries[..entry_count]) {
                 target.write(*entry);
@@ -254,7 +263,7 @@ pub(super) fn insert_into_node(
     entry: MapEntry,
     shift: u32,
     account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
+    new_bytes: &mut u64,
     eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
 ) -> Result<(HamtNodeRef, bool), u32> {
     match node.kind() {
@@ -270,16 +279,16 @@ pub(super) fn insert_into_node(
             for slot in &mut buf[..len] {
                 if slot.hash == entry.hash && eq(slot.key, entry.key)? {
                     *slot = entry;
-                    let built = HamtNodeRef::new_flat(&buf[..len], account, charge)?;
+                    let built = HamtNodeRef::new_flat(&buf[..len], account, new_bytes)?;
                     return Ok((built, false));
                 }
             }
             buf[len] = entry;
             let new_len = len + 1;
             let built = if new_len <= FLAT_MAP_MAX_ENTRIES {
-                HamtNodeRef::new_flat(&buf[..new_len], account, charge)?
+                HamtNodeRef::new_flat(&buf[..new_len], account, new_bytes)?
             } else {
-                build_branch_from_entries(&buf[..new_len], shift, account, charge)?
+                build_branch_from_entries(&buf[..new_len], shift, account, new_bytes)?
             };
             Ok((built, true))
         }
@@ -298,7 +307,7 @@ pub(super) fn insert_into_node(
                     entries.len() + 1,
                     children.len(),
                     account,
-                    charge,
+                    new_bytes,
                     |dst_entries, dst_children| {
                         for i in 0..entry_idx {
                             dst_entries[i].write(entries[i]);
@@ -324,7 +333,7 @@ pub(super) fn insert_into_node(
                         entries.len(),
                         children.len(),
                         account,
-                        charge,
+                        new_bytes,
                         |dst_entries, dst_children| {
                             for (i, &slot) in entries.iter().enumerate() {
                                 dst_entries[i].write(if i == idx { entry } else { slot });
@@ -336,7 +345,8 @@ pub(super) fn insert_into_node(
                     )?;
                     return Ok((built, false));
                 }
-                let sub = merge_two_entries(existing, entry, next_shift(shift), account, charge)?;
+                let sub =
+                    merge_two_entries(existing, entry, next_shift(shift), account, new_bytes)?;
                 let child_idx = (child_bitmap & (bit - 1)).count_ones() as usize;
                 let built = HamtNodeRef::new_branch_from_init(
                     bitmap,
@@ -344,7 +354,7 @@ pub(super) fn insert_into_node(
                     entries.len() - 1,
                     children.len() + 1,
                     account,
-                    charge,
+                    new_bytes,
                     |dst_entries, dst_children| {
                         let mut e = 0;
                         for (i, &slot) in entries.iter().enumerate() {
@@ -370,7 +380,7 @@ pub(super) fn insert_into_node(
                 entry,
                 next_shift(shift),
                 account,
-                charge,
+                new_bytes,
                 eq,
             )?;
             let mut replacement = Some(new_sub);
@@ -380,7 +390,7 @@ pub(super) fn insert_into_node(
                 entries.len(),
                 children.len(),
                 account,
-                charge,
+                new_bytes,
                 |dst_entries, dst_children| {
                     for (target, &slot) in dst_entries.iter_mut().zip(entries) {
                         target.write(slot);
@@ -409,12 +419,12 @@ pub(super) fn insert_into_node(
             for slot in &mut next {
                 if eq(slot.key, entry.key)? {
                     *slot = entry;
-                    let built = HamtNodeRef::new_collision(node_hash, &next, account, charge)?;
+                    let built = HamtNodeRef::new_collision(node_hash, &next, account, new_bytes)?;
                     return Ok((built, false));
                 }
             }
             next.push(entry);
-            let built = HamtNodeRef::new_collision(node_hash, &next, account, charge)?;
+            let built = HamtNodeRef::new_collision(node_hash, &next, account, new_bytes)?;
             Ok((built, true))
         }
     }
@@ -429,7 +439,7 @@ pub(super) fn replace_shared_path(
     replacement: MapEntry,
     shift: u32,
     account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
+    new_bytes: &mut u64,
     eq: &mut impl FnMut(u64, u64) -> bool,
 ) -> Result<Option<(HamtNodeRef, u32)>, u32> {
     match node.kind() {
@@ -448,7 +458,7 @@ pub(super) fn replace_shared_path(
             }; FLAT_MAP_MAX_ENTRIES + 1];
             buf[..entries.len()].copy_from_slice(entries);
             buf[index].value = replacement.value;
-            let built = HamtNodeRef::new_flat(&buf[..entries.len()], account, charge)?;
+            let built = HamtNodeRef::new_flat(&buf[..entries.len()], account, new_bytes)?;
             Ok(Some((built, 1)))
         }
         NodeKind::Collision => {
@@ -464,7 +474,8 @@ pub(super) fn replace_shared_path(
                 .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
             next.extend_from_slice(entries);
             next[index].value = replacement.value;
-            let built = HamtNodeRef::new_collision(node.collision_hash(), &next, account, charge)?;
+            let built =
+                HamtNodeRef::new_collision(node.collision_hash(), &next, account, new_bytes)?;
             Ok(Some((built, 1)))
         }
         NodeKind::Branch => {
@@ -493,7 +504,7 @@ pub(super) fn replace_shared_path(
                     entries.len(),
                     children.len(),
                     account,
-                    charge,
+                    new_bytes,
                     |dst_entries, dst_children| {
                         for (i, &slot) in entries.iter().enumerate() {
                             dst_entries[i].write(if i == index { updated } else { slot });
@@ -511,7 +522,7 @@ pub(super) fn replace_shared_path(
                     replacement,
                     next_shift(shift),
                     account,
-                    charge,
+                    new_bytes,
                     eq,
                 )?
                 else {
@@ -524,7 +535,7 @@ pub(super) fn replace_shared_path(
                     entries.len(),
                     children.len(),
                     account,
-                    charge,
+                    new_bytes,
                     |dst_entries, dst_children| {
                         for (target, &slot) in dst_entries.iter_mut().zip(entries) {
                             target.write(slot);

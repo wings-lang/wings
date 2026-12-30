@@ -360,7 +360,7 @@ impl RecordHeap {
         }
         let (has_map, map_flags) = match &self.maps {
             MapStorage::Empty => (false, 0),
-            MapStorage::One(map) if map.root.is_none() => (true, map.flags),
+            MapStorage::One(map) if map.root.is_none() => (true, map.ref_flags()),
             _ => return None,
         };
         let empty_text = match &self.buffers {

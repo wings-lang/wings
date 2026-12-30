@@ -120,6 +120,7 @@ impl Shared {
             callback_handler,
             capability,
             payload,
+            shared_payload,
             timeout,
             max_steps,
             completion_ctx,
@@ -330,12 +331,13 @@ impl Shared {
                 shared.complete_async_io(req_index, req_gen, outcome);
             });
         let submitted = match io_cancel {
-            Some(requests::RequestCancel::Tcp(request)) => request.submit(
+            Some(requests::RequestCancel::Tcp(request)) => request.submit_shared(
                 &self.async_driver,
                 &account,
                 deadline,
                 grant.max_response_bytes(),
                 payload,
+                shared_payload,
                 callback,
             ),
             other => self.async_driver.submit(
@@ -420,6 +422,10 @@ impl Shared {
         }
         let cap_raw = effect.bytes.segment_slice(0, args[0]);
         let payload = effect.bytes.segment_slice(1, args[1]);
+        let shared_payload = effect
+            .bytes
+            .shared_entry_at(1)
+            .map(|(shared, _)| shared.clone());
         let Ok(capability) = std::str::from_utf8(cap_raw) else {
             return (wings_abi::STATUS_INVALID_STRING, 0);
         };
@@ -431,6 +437,7 @@ impl Shared {
                 callback_handler: effect.callback,
                 capability,
                 payload,
+                shared_payload,
                 timeout,
                 max_steps,
                 completion_ctx: effect.context,
@@ -462,6 +469,7 @@ pub(super) struct AsyncIoSubmission<'a> {
     pub callback_handler: usize,
     pub capability: &'a str,
     pub payload: &'a [u8],
+    pub shared_payload: Option<crate::heap::SharedBytes>,
     pub timeout: Duration,
     pub max_steps: u64,
     pub completion_ctx: Option<Box<crate::message_values::CompletionContext>>,

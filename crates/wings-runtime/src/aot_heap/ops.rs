@@ -41,10 +41,17 @@ fn byte_call(
         1
     };
     let (length, source, index, value) = if operation == HeapOp::FillBytes {
-        let length = usize::try_from(arguments[0])
-            .ok()
-            .filter(|length| *length <= crate::heap::MAX_BYTES)
-            .ok_or(STATUS_INVALID_BYTES)?;
+        let length = usize::try_from(arguments[0]).map_err(|_| STATUS_INVALID_BYTES)?;
+        if length > crate::heap::MAX_BYTES {
+            ctx.record_limit(
+                "fill_bytes",
+                crate::LimitKind::ValueBytes,
+                length as u64,
+                crate::heap::MAX_BYTES as u64,
+                None,
+            );
+            return Err(STATUS_INVALID_BYTES);
+        }
         let value = u8::try_from(arguments[1]).map_err(|_| STATUS_INVALID_BYTES)?;
         (length, None, 0, u64::from(value))
     } else {
@@ -109,51 +116,23 @@ fn byte_call(
         }
     }
     let mut buffer = ctx.acquire_buffer(length)?;
-    let total_chunks = length.div_ceil(256);
-    if total_chunks > 0 {
-        let first_batch = ctx.checkpoint_batch(total_chunks)?;
-        if first_batch >= total_chunks {
-            if let Some(source) = source {
-                let bytes = ctx
-                    .heap()
-                    .heap
-                    .bytes(source)
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                buffer.as_mut_vec().extend_from_slice(bytes);
-            } else {
-                buffer.as_mut_vec().resize(length, value as u8);
-            }
+    let mut start = 0usize;
+    while start < length {
+        let batch_chunks = ctx.checkpoint_byte_batch(length - start)?;
+        let end = start
+            .saturating_add(batch_chunks.saturating_mul(256))
+            .min(length);
+        if let Some(source) = source {
+            let bytes = ctx
+                .heap()
+                .heap
+                .bytes(source)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            buffer.as_mut_vec().extend_from_slice(&bytes[start..end]);
         } else {
-            let mut end = first_batch.saturating_mul(256).min(length);
-            if let Some(source) = source {
-                let bytes = ctx
-                    .heap()
-                    .heap
-                    .bytes(source)
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                buffer.as_mut_vec().extend_from_slice(&bytes[..end]);
-            } else {
-                buffer.as_mut_vec().resize(end, value as u8);
-            }
-            let mut start = end;
-            while start < length {
-                let batch_chunks = ctx.checkpoint_batch((length - start).div_ceil(256))?;
-                end = start
-                    .saturating_add(batch_chunks.saturating_mul(256))
-                    .min(length);
-                if let Some(source) = source {
-                    let bytes = ctx
-                        .heap()
-                        .heap
-                        .bytes(source)
-                        .map_err(|_| STATUS_INVALID_ROOT)?;
-                    buffer.as_mut_vec().extend_from_slice(&bytes[start..end]);
-                } else {
-                    buffer.as_mut_vec().resize(end, value as u8);
-                }
-                start = end;
-            }
+            buffer.as_mut_vec().resize(end, value as u8);
         }
+        start = end;
     }
     if source.is_some() {
         let data = buffer.as_mut_vec();

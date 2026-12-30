@@ -64,6 +64,7 @@ pub(super) fn new_coroutine(
         let mut control = InvocationControl {
             yielder,
             preemption: &preemption,
+            module: module.as_ref(),
         };
         let mut context = ScalarContext {
             control: &combined_control,
@@ -202,6 +203,9 @@ pub(super) fn new_coroutine(
                 count: 1 + usize::from(output_types[0].is_reference()),
             };
             context.roots = &frame;
+            let expected = module
+                .as_ref()
+                .map(|m| (output_types[1], m.manifest().schema_set()));
             let exported = if output_types[1].is_map() {
                 // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
                 unsafe {
@@ -209,6 +213,7 @@ pub(super) fn new_coroutine(
                         &mut context,
                         output.reply,
                         wings_abi::STATUS_REPLY_REJECTED,
+                        expected,
                     )
                 }
             } else {
@@ -218,21 +223,54 @@ pub(super) fn new_coroutine(
                         &mut context,
                         output.reply,
                         wings_abi::STATUS_REPLY_REJECTED,
+                        expected,
                     )
                 }
             };
             match exported {
-                Ok((typed_val, prepaid)) => {
-                    let copied = heap
-                        .as_ref()
-                        .ok_or(wings_abi::STATUS_INVALID_ROOT)
-                        .and_then(|heap| {
-                            crate::TypedListReply::new_charged(heap.account(), typed_val, prepaid)
+                Ok((typed_val, stats, prepaid)) => {
+                    let schema_ok = match expected {
+                        Some((ty, schemas)) => {
+                            let mut v_nodes = 0usize;
+                            let mut v_bytes = 0usize;
+                            let budget = heap
+                                .as_ref()
+                                .map_or_else(crate::MessageTransferBudget::default, |h| {
+                                    h.transfer_budget()
+                                });
+                            typed_val
+                                .validate_against_budget(
+                                    ty,
+                                    schemas,
+                                    0,
+                                    &mut v_nodes,
+                                    &mut v_bytes,
+                                    budget,
+                                )
+                                .is_ok()
+                        }
+                        None => true,
+                    };
+                    if !schema_ok {
+                        status = wings_abi::STATUS_REPLY_REJECTED;
+                    } else {
+                        let copied = heap
+                            .as_ref()
+                            .ok_or(wings_abi::STATUS_INVALID_ROOT)
+                            .and_then(|heap| {
+                                crate::TypedListReply::new_with_stats(
+                                    heap.account(),
+                                    typed_val,
+                                    stats,
+                                    None,
+                                    prepaid,
+                                )
                                 .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)
-                        });
-                    match copied {
-                        Ok(value) => list = Some(ListReply::Typed(value)),
-                        Err(error) => status = error,
+                            });
+                        match copied {
+                            Ok(value) => list = Some(ListReply::Typed(value)),
+                            Err(error) => status = error,
+                        }
                     }
                 }
                 Err(error) => status = error,
@@ -524,7 +562,7 @@ pub(super) fn resume_invocation(
 }
 
 pub(crate) use super::callbacks::{
-    copy_effect_payload, runtime_checkpoint, runtime_checkpoint_batch,
+    copy_effect_payload_with_target, runtime_checkpoint, runtime_checkpoint_batch,
 };
 pub(super) use super::callbacks::{
     send_self, send_self_reusable, suspend_reusable, suspend_scalar,

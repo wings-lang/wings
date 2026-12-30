@@ -15,6 +15,9 @@ mod map_insert;
 mod map_node;
 #[cfg(feature = "transfer-probe")]
 pub(crate) mod map_probe;
+mod map_reaper;
+pub(crate) use map::HamtNodeRef;
+pub(crate) use map_reaper::{HamtReaper, ReaperScope};
 mod map_remove;
 mod map_storage;
 mod map_traverse;
@@ -22,6 +25,10 @@ mod nursery;
 mod oom_reserve;
 mod ops;
 mod roots;
+mod shared_bytes;
+#[cfg(test)]
+pub(crate) use shared_bytes::BYTE_WORK_CHUNK_BYTES;
+pub(crate) use shared_bytes::{BYTE_WORK_CHUNK_STEPS, SharedBytes};
 mod storage;
 pub use storage::OverflowSnapshot;
 pub(crate) use storage::try_box;
@@ -68,8 +75,8 @@ use buffer_storage::BufferStorage;
 pub(crate) use byte_view::{
     ByteStorage, decode_int_slice_all, decode_int_slice_at, encode_int_slice,
 };
+pub(crate) use bytes_ops::ShareBufferState;
 use free_bits::{FreeBits, StoredBuffer};
-use map::release_map_nodes;
 #[cfg(any(test, feature = "transfer-probe"))]
 pub(crate) use map_storage::InplaceOutcome;
 use map_storage::MapStorage;
@@ -294,9 +301,18 @@ impl Drop for RecordHeap {
         self.drop_worklist();
         self.free_bits.release(cap);
         self.nursery.release(cap);
-        let total = self.charge_breakdown().total_bytes();
+        let breakdown = self.charge_breakdown();
+        let non_map_total = breakdown.table_charged_bytes
+            + breakdown.overflow_charged_bytes
+            + breakdown.buffer_charged_bytes
+            + breakdown.spare_buffer_charged_bytes;
         self.overflow = OverflowStorage::EMPTY;
-        self.account.refund_bytes(total);
+        self.account.refund_bytes(non_map_total);
+        let map_roots = self.maps.take_all_roots_for_drop();
+        if !map_roots.is_empty() {
+            map::release_nodes_bounded_for_drop(map_roots, map::MAP_RELEASE_CHUNK);
+        }
+        self.map_bytes = 0;
     }
 }
 

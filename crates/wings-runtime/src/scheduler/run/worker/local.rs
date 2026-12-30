@@ -39,6 +39,7 @@ impl SchedulerSupervisor {
                     // SAFETY: `shared` outlives `_gc_scope` in this thread closure.
                     let _gc_scope =
                         unsafe { crate::latency::GcPauseScope::enter(&shared.latency.gc_pause) };
+                    let _reaper = crate::heap::ReaperScope::enter(&shared.hamt_reaper);
                     let _cpu = shared
                         .lock_observations
                         .first()
@@ -124,6 +125,7 @@ impl LocalWorker {
                 // SAFETY: `shared` outlives `_gc_scope` in this peer thread closure.
                 let _gc_scope =
                     unsafe { crate::latency::GcPauseScope::enter(&shared.latency.gc_pause) };
+                let _reaper = crate::heap::ReaperScope::enter(&shared.hamt_reaper);
                 let _cpu = shared
                     .lock_observations
                     .get(index)
@@ -379,6 +381,7 @@ impl LocalWorker {
             || queues.has_stealable(worker.index)
             || queues.closed.load(Ordering::SeqCst)
             || worker.shared.has_stealable_suspended()
+            || worker.shared.hamt_reaper.has_pending_seqcst()
         {
             Duration::ZERO
         } else {

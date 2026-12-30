@@ -1,6 +1,5 @@
 use super::tests::fixture;
 use super::*;
-use std::sync::Arc;
 
 fn process_fixture(capacity: usize, layouts: usize) -> (ResourceAccount, RecordHeap) {
     let limit = Resources {
@@ -347,10 +346,16 @@ fn string_meta_layout_checks_and_cross_kind_access_errors() {
     assert_eq!(heap.bytes(raw).unwrap(), [0; 4]);
 
     assert!(
-        heap.prepare_shared_bytes(Arc::from(vec![0u8; MAX_BYTES + 1].into_boxed_slice()))
-            .is_err()
+        heap.prepare_shared_bytes(crate::heap::SharedBytes::from_exact_vec(vec![
+            0u8;
+            MAX_BYTES + 1
+        ]))
+        .is_err()
     );
-    assert!(heap.prepare_shared_bytes(Arc::from(&b"ok"[..])).is_ok());
+    assert!(
+        heap.prepare_shared_bytes(crate::heap::SharedBytes::from_slice(b"ok"))
+            .is_ok()
+    );
 
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());

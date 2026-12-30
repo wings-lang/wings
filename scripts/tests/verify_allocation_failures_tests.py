@@ -11,7 +11,7 @@ class AllocationFailureReportTests(unittest.TestCase):
             "aot_heap_failures": 4, "invocation_failures": 1, "managed_recovered_failures": 1,
             "managed_terminal_failures": 2,
             "host_payload_failures": 1, "reply_payload_failures": 2,
-            "map_allocation_sequence": [72, 88, 176],
+            "map_allocation_sequence": [80, 96, 184],
             "map_recovered_failures": 3, "map_terminal_failures": 3,
             "total_injected_failures": 28, "healthy_replies": 2, "invocation_retry_value": 8,
             "resources_released": True, "bootstrap_bytes": 232, "remaining_bytes": 232,

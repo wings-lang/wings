@@ -101,6 +101,12 @@ impl Shared {
                 if !Arc::ptr_eq(&mailbox.inner.module.inner, &handler.module.inner) {
                     return Err(wings_abi::SUBMIT_REJECT_OTHER);
                 }
+                if lists
+                    .check_receiver_admission(&mailbox.inner.account)
+                    .is_err()
+                {
+                    return Err(wings_abi::SUBMIT_REJECT_TARGET_FULL);
+                }
                 if !self.timers.try_reserve_slot(self.config.max_timers) {
                     return Err(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
                 }

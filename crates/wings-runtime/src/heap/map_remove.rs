@@ -1,5 +1,5 @@
 use super::map::{HamtNodeRef, MapEntry, NodeKind, bucket, next_shift};
-use crate::{Reservation, ResourceAccount};
+use crate::ResourceAccount;
 
 pub(super) enum RemoveOutcome {
     Unchanged,
@@ -17,7 +17,7 @@ fn drop_branch_slot(
     node: &HamtNodeRef,
     bit: u32,
     account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
+    new_bytes: &mut u64,
 ) -> Result<RemoveOutcome, u32> {
     let bitmap = node.bitmap();
     let entry_bitmap = node.entry_bitmap();
@@ -49,7 +49,7 @@ fn drop_branch_slot(
         entries.len() - usize::from(removed_entry),
         children.len() - usize::from(!removed_entry),
         account,
-        charge,
+        new_bytes,
         |dst_entries, dst_children| {
             let mut e = 0;
             for (i, &entry) in entries.iter().enumerate() {
@@ -75,7 +75,7 @@ fn replace_branch_slot(
     bit: u32,
     replacement: SlotReplacement,
     account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
+    new_bytes: &mut u64,
 ) -> Result<RemoveOutcome, u32> {
     let bitmap = node.bitmap();
     let entry_bitmap = node.entry_bitmap();
@@ -92,7 +92,7 @@ fn replace_branch_slot(
                 entries.len() + 1,
                 children.len() - 1,
                 account,
-                charge,
+                new_bytes,
                 |dst_entries, dst_children| {
                     for i in 0..entry_index {
                         dst_entries[i].write(entries[i]);
@@ -120,7 +120,7 @@ fn replace_branch_slot(
                 entries.len(),
                 children.len(),
                 account,
-                charge,
+                new_bytes,
                 |dst_entries, dst_children| {
                     for (target, &entry) in dst_entries.iter_mut().zip(entries) {
                         target.write(entry);
@@ -145,7 +145,7 @@ pub(super) fn remove_from_node(
     key: u64,
     shift: u32,
     account: &ResourceAccount,
-    charge: &mut Option<Reservation>,
+    new_bytes: &mut u64,
     eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
 ) -> Result<RemoveOutcome, u32> {
     match node.kind() {
@@ -172,7 +172,7 @@ pub(super) fn remove_from_node(
             let new_len = entries.len() - 1;
             buf[..pos].copy_from_slice(&entries[..pos]);
             buf[pos..new_len].copy_from_slice(&entries[pos + 1..]);
-            let built = HamtNodeRef::new_flat(&buf[..new_len], account, charge)?;
+            let built = HamtNodeRef::new_flat(&buf[..new_len], account, new_bytes)?;
             Ok(RemoveOutcome::Updated(built))
         }
         NodeKind::Branch => {
@@ -188,14 +188,14 @@ pub(super) fn remove_from_node(
                 if existing.hash != hash || !eq(existing.key, key)? {
                     return Ok(RemoveOutcome::Unchanged);
                 }
-                drop_branch_slot(node, bit, account, charge)
+                drop_branch_slot(node, bit, account, new_bytes)
             } else {
                 let child_bitmap = bitmap & !entry_bitmap;
                 let idx = (child_bitmap & (bit - 1)).count_ones() as usize;
                 let sub = &node.branch_children()[idx];
-                match remove_from_node(sub, hash, key, next_shift(shift), account, charge, eq)? {
+                match remove_from_node(sub, hash, key, next_shift(shift), account, new_bytes, eq)? {
                     RemoveOutcome::Unchanged => Ok(RemoveOutcome::Unchanged),
-                    RemoveOutcome::RemovedEmpty => drop_branch_slot(node, bit, account, charge),
+                    RemoveOutcome::RemovedEmpty => drop_branch_slot(node, bit, account, new_bytes),
                     RemoveOutcome::SingleEntry(sole) if bitmap.count_ones() == 1 => {
                         Ok(RemoveOutcome::SingleEntry(sole))
                     }
@@ -204,14 +204,14 @@ pub(super) fn remove_from_node(
                         bit,
                         SlotReplacement::Entry(sole),
                         account,
-                        charge,
+                        new_bytes,
                     ),
                     RemoveOutcome::Updated(new_sub) => replace_branch_slot(
                         node,
                         bit,
                         SlotReplacement::Sub(new_sub),
                         account,
-                        charge,
+                        new_bytes,
                     ),
                 }
             }
@@ -243,25 +243,32 @@ pub(super) fn remove_from_node(
                 .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
             next.extend_from_slice(&entries[..pos]);
             next.extend_from_slice(&entries[pos + 1..]);
-            let built = HamtNodeRef::new_collision(node_hash, &next, account, charge)?;
+            let built = HamtNodeRef::new_collision(node_hash, &next, account, new_bytes)?;
             Ok(RemoveOutcome::Updated(built))
         }
     }
 }
 
-/// Releases unreachable map nodes using a fixed inline stack buffer so dropping
-/// a map during GC sweep performs zero heap allocations in the common case.
-pub(super) fn release_map_nodes(root: Option<HamtNodeRef>) -> u64 {
+/// Releases unreachable map nodes synchronously, refunding each freed node's
+/// physical owner strictly after deallocation. Returns the bytes refunded to
+/// `local_account` (if provided).
+pub(super) fn release_map_nodes(
+    root: Option<HamtNodeRef>,
+    local_account: Option<&ResourceAccount>,
+) -> u64 {
     let mut deferred = Vec::new();
-    release_map_nodes_chunk(root, usize::MAX, &mut deferred)
+    release_map_nodes_chunk(root, usize::MAX, local_account, &mut deferred)
 }
 
 /// Releases up to `limit` unreachable HAMT nodes starting from `root`, pushing
-/// any remaining frontier nodes onto `deferred` for incremental GC cleanup.
+/// any remaining frontier nodes onto `deferred` for incremental cleanup.
 /// Small trees (`<= limit` nodes) complete on the stack with zero heap allocation.
+/// Each freed node refunds its physical owner immediately after deallocation;
+/// the return value counts bytes refunded to `local_account` for `RecordHeap::map_bytes`.
 pub(super) fn release_map_nodes_chunk(
     root: Option<HamtNodeRef>,
     limit: usize,
+    local_account: Option<&ResourceAccount>,
     deferred: &mut Vec<HamtNodeRef>,
 ) -> u64 {
     let Some(root) = root else {
@@ -272,9 +279,9 @@ pub(super) fn release_map_nodes_chunk(
             deferred.push(root);
             return 0;
         }
-        return release_map_nodes(Some(root));
+        return release_map_nodes(Some(root), local_account);
     }
-    let mut refunded = 0u64;
+    let mut local_refunded = 0u64;
     let mut inline_stack: [Option<HamtNodeRef>; 64] = [const { None }; 64];
     inline_stack[0] = Some(root);
     let mut inline_len = 1usize;
@@ -291,7 +298,7 @@ pub(super) fn release_map_nodes_chunk(
         };
         let Some(node) = next else { break };
         released += 1;
-        refunded += node.try_release_one(&mut |child| {
+        local_refunded += node.try_release_one_refunding(local_account, &mut |child| {
             if inline_len < inline_stack.len() {
                 inline_stack[inline_len] = Some(child);
                 inline_len += 1;
@@ -302,7 +309,7 @@ pub(super) fn release_map_nodes_chunk(
     }
     let remaining = inline_len + overflow.len();
     if remaining == 0 {
-        return refunded;
+        return local_refunded;
     }
     if deferred.try_reserve(remaining).is_ok() {
         for slot in &mut inline_stack[..inline_len] {
@@ -311,7 +318,7 @@ pub(super) fn release_map_nodes_chunk(
             }
         }
         deferred.append(&mut overflow);
-        return refunded;
+        return local_refunded;
     }
     // Native OOM fallback: finish synchronously so bytes are never stranded.
     loop {
@@ -324,7 +331,7 @@ pub(super) fn release_map_nodes_chunk(
             None
         };
         let Some(node) = next else { break };
-        refunded += node.try_release_one(&mut |child| {
+        local_refunded += node.try_release_one_refunding(local_account, &mut |child| {
             if inline_len < inline_stack.len() {
                 inline_stack[inline_len] = Some(child);
                 inline_len += 1;
@@ -333,13 +340,18 @@ pub(super) fn release_map_nodes_chunk(
             }
         });
     }
-    refunded
+    local_refunded
 }
 
 /// Drains up to `limit` deferred HAMT nodes, returning the total charged bytes
-/// freed by nodes whose strong reference count reached zero.
-pub(super) fn drain_map_nodes_chunk(deferred: &mut Vec<HamtNodeRef>, limit: usize) -> u64 {
-    let mut refunded = 0u64;
+/// freed for `local_account` (each freed node refunds its own physical owner
+/// strictly after deallocation).
+pub(super) fn drain_map_nodes_chunk(
+    deferred: &mut Vec<HamtNodeRef>,
+    limit: usize,
+    local_account: Option<&ResourceAccount>,
+) -> u64 {
+    let mut local_refunded = 0u64;
     let mut released = 0usize;
     let mut sync_fallback = 0u64;
     while released < limit {
@@ -347,13 +359,35 @@ pub(super) fn drain_map_nodes_chunk(deferred: &mut Vec<HamtNodeRef>, limit: usiz
             break;
         };
         released += 1;
-        refunded += node.try_release_one(&mut |child| {
+        local_refunded += node.try_release_one_refunding(local_account, &mut |child| {
             if deferred.try_reserve(1).is_ok() {
                 deferred.push(child);
             } else {
-                sync_fallback += release_map_nodes(Some(child));
+                sync_fallback += release_map_nodes(Some(child), local_account);
             }
         });
     }
-    refunded + sync_fallback
+    local_refunded + sync_fallback
+}
+
+/// Releases up to `limit` nodes synchronously during a non-suspendable drop or
+/// bulk-build rollback, handing any remaining frontier to the active bounded
+/// `HamtReaper` (or releasing synchronously when no scheduler reaper is bound).
+pub(crate) fn release_nodes_bounded_for_drop(mut stack: Vec<HamtNodeRef>, limit: usize) {
+    let mut released = 0usize;
+    while released < limit {
+        let Some(node) = stack.pop() else {
+            return;
+        };
+        released += 1;
+        let _ = node.try_release_one_refunding(None, &mut |child| {
+            stack.push(child);
+        });
+    }
+    if stack.is_empty() {
+        return;
+    }
+    if let Err(unhandled) = super::map_reaper::try_enqueue_active_reaper(stack) {
+        super::map_reaper::release_frontier_sync(unhandled);
+    }
 }

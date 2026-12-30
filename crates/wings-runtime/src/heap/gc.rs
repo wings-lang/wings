@@ -347,11 +347,10 @@ impl RecordHeap {
             }
             CollectionPhase::Sweep => {
                 if self.maps.has_deferred() {
-                    let freed = self.maps.drain_deferred(super::map::MAP_RELEASE_CHUNK);
-                    if freed > 0 {
-                        self.map_bytes -= freed as u32;
-                        self.account.refund_bytes(freed);
-                    }
+                    let local_freed = self
+                        .maps
+                        .drain_deferred(super::map::MAP_RELEASE_CHUNK, &self.account);
+                    self.map_bytes = self.map_bytes.saturating_sub(local_freed as u32);
                     return None;
                 }
                 let mut word_index = collection.cursor;
@@ -417,11 +416,12 @@ impl RecordHeap {
                         } else if let Some(map_idx) = extra.map_index()
                             && let Some(stored) = self.maps.remove(map_idx)
                         {
-                            let freed = self
-                                .maps
-                                .release_root_chunked(stored.root, super::map::MAP_RELEASE_CHUNK);
-                            self.map_bytes -= freed as u32;
-                            reclaimed_bytes += freed;
+                            let local_freed = self.maps.release_root_chunked(
+                                stored.root,
+                                super::map::MAP_RELEASE_CHUNK,
+                                &self.account,
+                            );
+                            self.map_bytes = self.map_bytes.saturating_sub(local_freed as u32);
                         }
                         slot.occupied = false;
                         slot.unique = 0;

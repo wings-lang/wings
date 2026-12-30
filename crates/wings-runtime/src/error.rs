@@ -1,3 +1,6 @@
+mod limits;
+pub use limits::{LimitDiagnostic, LimitKind, LimitStage};
+
 use std::fmt;
 
 use crate::{ResourceExhaustion, ResourceLevel};
@@ -196,10 +199,9 @@ pub(crate) fn check_status(status: u32) -> Result<(), String> {
         StatusCode::StackExhausted => Err("managed execution stack exhausted".into()),
         StatusCode::HeapExhausted => Err("managed record heap exhausted".into()),
         StatusCode::InvalidRoot => Err("managed invalid record reference or shadow roots".into()),
-        StatusCode::ReplyRejected => Err(
-            "managed reply exceeds 64 nodes/integers or 65536 bytes, or its schema is invalid"
-                .into(),
-        ),
+        StatusCode::ReplyRejected => {
+            Err("managed reply rejected by message budget, schema or quota".into())
+        }
         StatusCode::EmptyList => Err("managed empty IntList access".into()),
         StatusCode::InvalidBytes => {
             Err("managed invalid byte buffer length, value or index".into())

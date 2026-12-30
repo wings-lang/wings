@@ -231,6 +231,29 @@ impl AccountNode {
     }
 }
 
+impl ResourceAccount {
+    /// Walks `Process -> Tenant -> Runtime` to identify the first account level
+    /// whose byte ceiling would be exceeded by reserving `requested` bytes.
+    pub(crate) fn diagnose_bytes_exhaustion(&self, requested: u64) -> Option<ResourceExhaustion> {
+        let mut cursor = Some(self);
+        while let Some(account) = cursor {
+            let used = account.used().bytes;
+            let limit = account.limit().bytes;
+            if used.saturating_add(requested) > limit {
+                return Some(ResourceExhaustion::new(
+                    account.level(),
+                    ResourceDimension::Bytes,
+                    requested,
+                    limit,
+                    Some(used),
+                ));
+            }
+            cursor = account.node.parent.as_ref();
+        }
+        None
+    }
+}
+
 const _: () = assert!(std::mem::size_of::<AccountNode>() == 64);
 const _: () = assert!(arc_inner_bytes::<AccountNode>() == 80);
 
@@ -572,24 +595,6 @@ impl ResourceAccount {
                 root.sub_level(bytes, messages, requests, shard);
             }
         }
-    }
-}
-
-impl Reservation {
-    pub fn resize_bytes(&mut self, target_bytes: u64) -> Result<(), String> {
-        debug_assert!(
-            self.amount.processes == 0 && self.amount.messages == 0 && self.amount.requests == 0
-        );
-        if target_bytes > self.amount.bytes {
-            let extra = self.account.reserve(Resources {
-                bytes: target_bytes - self.amount.bytes,
-                ..Resources::default()
-            })?;
-            self.merge(extra);
-        } else if target_bytes < self.amount.bytes {
-            self.shrink_bytes(target_bytes);
-        }
-        Ok(())
     }
 }
 

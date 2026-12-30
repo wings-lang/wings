@@ -8,7 +8,9 @@ pub(crate) unsafe fn export_record_reply(
     schemas: Arc<wings_abi::TypeSchemas>,
 ) -> Result<RecordReply, u32> {
     // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
-    let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
+    let mut ctx = unsafe { HeapContext::new(context) }
+        .map_err(|_| STATUS_INVALID_ROOT)?
+        .with_stage(crate::LimitStage::Send);
     let account = {
         let heap = ctx.heap();
         heap.typed_reference(wings_abi::ValueType::RecordRef(root), encoded)?;
@@ -17,6 +19,7 @@ pub(crate) unsafe fn export_record_reply(
     let lease = match RecordReply::reserve_shared(&account, root, Arc::clone(&schemas)) {
         Ok(lease) => lease,
         Err(STATUS_HEAP_EXHAUSTED) => {
+            ctx.drain_deferred_maps()?;
             ctx.heap_mut().heap.drop_spare_buffer();
             RecordReply::reserve_shared(&account, root, Arc::clone(&schemas))?
         }
@@ -41,7 +44,8 @@ pub(crate) unsafe fn export_record_reply(
         return Err(STATUS_INVALID_ROOT);
     }
 
-    let mut typed_entries: Vec<(u8, crate::message_values::TypedValue)> = Vec::new();
+    let schema_set = wings_abi::SchemaSet::new(&schemas.records, &schemas.lists, &schemas.maps);
+    let mut typed_entries: Vec<crate::message_values::TypedListEntry> = Vec::new();
     let mut prepaid = None;
     for (index, ty) in expansion.fields[..count].iter().enumerate() {
         if !ty.uses_list_payload() {
@@ -49,13 +53,19 @@ pub(crate) unsafe fn export_record_reply(
         }
         lists.mask |= 1u64 << index;
         if ty.is_map() {
-            let exported = super::typed_map::export_typed_map_root_ctx(
+            let (exported, stats) = super::typed_map::export_typed_map_root_ctx(
                 &mut ctx,
                 references[index] as i64,
                 STATUS_REPLY_REJECTED,
                 &mut prepaid,
+                Some((*ty, schema_set)),
             )?;
-            typed_entries.push((index as u8, exported));
+            typed_entries.push(crate::message_values::TypedListEntry {
+                arg_index: index as u8,
+                value: exported,
+                stats,
+                origin: None,
+            });
             arguments[index] = ListPayload::encode(0, 0);
             continue;
         }
@@ -69,13 +79,19 @@ pub(crate) unsafe fn export_record_reply(
                 .map_err(|_| STATUS_INVALID_ROOT)?
         };
         if is_ref_cons {
-            let exported = super::typed_transfer::export_typed_list_root_ctx(
+            let (exported, stats) = super::typed_transfer::export_typed_list_root_ctx(
                 &mut ctx,
                 references[index] as i64,
                 STATUS_REPLY_REJECTED,
                 &mut prepaid,
+                Some((*ty, schema_set)),
             )?;
-            typed_entries.push((index as u8, exported));
+            typed_entries.push(crate::message_values::TypedListEntry {
+                arg_index: index as u8,
+                value: exported,
+                stats,
+                origin: None,
+            });
             arguments[index] = ListPayload::encode(0, 0);
             continue;
         }
@@ -113,7 +129,7 @@ pub(crate) unsafe fn export_record_reply(
         arguments[index] = ListPayload::encode(start, scratch_len);
     }
     if !typed_entries.is_empty() {
-        let typed = crate::message_values::TypedListPayload::from_entries_charged(
+        let typed = crate::message_values::TypedListPayload::from_entries_with_stats(
             &account,
             typed_entries,
             prepaid,

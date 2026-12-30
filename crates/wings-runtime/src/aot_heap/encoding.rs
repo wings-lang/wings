@@ -152,7 +152,7 @@ fn bytes_try_to_str(ctx: &mut HeapContext<'_>, source: HeapRef, schema: i64) -> 
     let mut buffer = ctx.acquire_buffer(total_len)?;
     let mut copied = 0usize;
     while copied < total_len {
-        let batch_chunks = ctx.checkpoint_batch((total_len - copied).div_ceil(256))?;
+        let batch_chunks = ctx.checkpoint_byte_batch(total_len - copied)?;
         let end = copied
             .saturating_add(batch_chunks.saturating_mul(256))
             .min(total_len);

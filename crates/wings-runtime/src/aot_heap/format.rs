@@ -72,7 +72,8 @@ pub(super) fn try_concat_in_place(
     let append_slice: &[u8] = if right_len <= stack_tmp.len() {
         let mut rem_chunks = right_len.div_ceil(256);
         while rem_chunks > 0 {
-            let granted = ctx.checkpoint_batch(rem_chunks)?;
+            let granted =
+                ctx.checkpoint_batch(rem_chunks.min(crate::heap::BYTE_WORK_CHUNK_STEPS))?;
             rem_chunks = rem_chunks.saturating_sub(granted);
         }
         let right_bytes = ctx
@@ -93,7 +94,7 @@ pub(super) fn try_concat_in_place(
         _heap_tmp_charge = Some(charge);
         let mut copied = 0usize;
         while copied < right_len {
-            let granted = ctx.checkpoint_batch((right_len - copied).div_ceil(256))?;
+            let granted = ctx.checkpoint_byte_batch(right_len - copied)?;
             let end = copied
                 .saturating_add(granted.saturating_mul(256))
                 .min(right_len);
@@ -288,7 +289,8 @@ fn format_string_pieces(
             if append_len <= 1024 {
                 let mut rem_chunks = append_len.div_ceil(256);
                 while rem_chunks > 0 {
-                    let granted = ctx.checkpoint_batch(rem_chunks)?;
+                    let granted =
+                        ctx.checkpoint_batch(rem_chunks.min(crate::heap::BYTE_WORK_CHUNK_STEPS))?;
                     rem_chunks = rem_chunks.saturating_sub(granted);
                 }
                 let mut tail_buf = [0u8; 1024];
@@ -343,7 +345,7 @@ fn format_string_pieces(
                 // resolution above, so copy validated chunks directly.
                 let mut pos = 0;
                 while pos < byte_len {
-                    let granted = ctx.checkpoint_batch((byte_len - pos).div_ceil(256))?;
+                    let granted = ctx.checkpoint_byte_batch(byte_len - pos)?;
                     let end = pos
                         .saturating_add(granted.saturating_mul(256))
                         .min(byte_len);
@@ -360,7 +362,7 @@ fn format_string_pieces(
             } => {
                 let mut pos = 0;
                 while pos < byte_len {
-                    let granted = ctx.checkpoint_batch((byte_len - pos).div_ceil(256))?;
+                    let granted = ctx.checkpoint_byte_batch(byte_len - pos)?;
                     let end = pos
                         .saturating_add(granted.saturating_mul(256))
                         .min(byte_len);

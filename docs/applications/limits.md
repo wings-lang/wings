@@ -17,10 +17,27 @@ The following flags configure `wings-runtime serve`. Actor slots, sockets and re
 | `--messages` | 256 | 1–16,384 |
 | `--requests` | 1,024 | 1–16,384 |
 | `--entry-instances` | 1 | 1–min(reactors, actors) |
-| `--heap-records` | 256 | 1–1,024 |
-| `--spawn-heap Actor=count` | unset | 1–1,024 records per actor type |
+| `--heap-records` | 256 | 1–65,536 |
+| `--spawn-heap Actor=count` | unset | 1–65,536 records per actor type |
+| `--message-nodes` | 1,024 | 1–262,144 typed nodes per cross-actor message, reply, or `spawn` |
+| `--message-bytes` | 65,536 (64 KiB) | 1–4,194,304 (4 MiB) payload bytes per cross-actor message, reply, or `spawn` |
 
 `--spawn-heap LiveView=1024` changes heap capacity only for instances of `LiveView` created by `spawn`. Use the bundle's `process` name, not a route alias. Repeat for distinct types; duplicate and unknown names are rejected. Entry instances still use `--heap-records`. Ordinary heap-using children inherit up to 64 records from their parent or use 64 if it has no heap. An explicit capacity does not raise message, request or byte quotas.
+
+## Value, message, and host I/O limits
+
+Wings separates local value limits, cross-actor message budgets, host I/O frames, and three-level memory quotas (`Process -> Tenant -> Runtime`):
+
+| Layer | Limit | Notes |
+|---|---|---|
+| Local values | `bytes` / `str` / `json`: `4 MiB` (`json` depth `32`); `map<K, V>`: `65,536` entries / `8 MiB`; heap slots: `1–65,536` | Govern values constructed inside one actor (`local_construct` stage) |
+| Cross-actor messages | Default `1,024` typed nodes / `64 KiB` / depth `16`; configurable up to `262,144` nodes / `4 MiB` | Applies to `tell`, `ask`, replies, and parameterized `spawn` (`send` / `receive` stages) |
+| Host I/O and ingress | `hostcall` payload: `64 KiB`; HTTP body and JSON-RPC line: `64 KiB` | Independent of `--message-nodes` and `--message-bytes` (`host_io` stage) |
+| Three-level accounts | `Process -> Tenant -> Runtime` bytes, messages, requests, processes | Every growable allocation and transfer buffer is admitted before allocation |
+
+A top-level `map<K, V>` counts as `1 + 2 * entries` typed nodes (one map root plus one key node and one value node per entry). Under the default `1,024`-node budget, a `map<int, int>` carries up to `511` entries (`1,023` nodes); sending `512` entries requires `1,025` nodes and fails with a diagnostic naming the `send` stage, `message_nodes`, requested `1025`, and limit `1024`. Setting `--message-nodes 1025` allows all `512` entries across while keeping `hostcall` payloads capped at `64 KiB`.
+
+A single-value cap is not the actor's usable memory budget. For example, constructing or sending a `4 MiB` byte buffer stays within the `4 MiB` local `value_bytes` cap, yet the actor still needs additional headroom in its `Process` (and parent `Tenant` / `Runtime`) byte accounts for heap slot tables, its coroutine stack, mailbox envelopes, and temporary copy or serialization buffers. If a process byte limit is set to exactly `4 MiB`, constructing a `4 MiB` buffer fails with a `process_bytes` admission error rather than `value_bytes`, and heap-slot exhaustion is reported separately as `heap_slots`.
 
 ## Network limits
 
@@ -33,6 +50,8 @@ The connection limit is an admission ceiling, not reserved capacity. Connection 
 Each reactor stores sockets in pages of up to 1,024 slots. Its first socket reserves a page directory sized for the connection limit. Empty pages return their slot storage except for the first page, which stays available for reuse. The directory retains generation counters. New sockets share the charged table; a readable socket needs a separate resource account with a 2 MiB ceiling, not a 2 MiB allocation. If admission fails the reactor attempts to send `resource_exhausted` (HTTP 503) and closes that socket. [Measure keep-alive capacity](../benchmarks/profiling.md) separately from concurrent request throughput.
 
 HTTP bodies and JSON lines are limited to 64 KiB. Multiple entries have separate state. [Keyed HTTP routing](serve.md) selects an entry per request without multiplying the shared actor, request or connection limits.
+
+Outbound `io.tcp` writes wrap request payloads in owned, read-only segmented `IoBuf` buffers (up to 16 segments) that reuse immutable `SharedBytes` backings instead of copying them into per-job vectors, compacting tiny slices of oversized backings and bounding driver-wide inflight write bytes (16 MiB by default). Plain TCP uses vectored writes (`write_vectored`) across segments; TLS uses bounded 4 KiB chunked writes. Write buffers and inflight write quotas release immediately after the write completes and on timeout, cancellation, disconnect, or actor exit.
 
 ## Scheduler limits
 
