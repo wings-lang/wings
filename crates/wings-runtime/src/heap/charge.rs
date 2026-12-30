@@ -99,9 +99,10 @@ impl RecordHeap {
             SchemaTable::Shared(_) => 0,
         };
         let schema_bytes = (owned_schema_cap * std::mem::size_of::<Schema>()) as u64;
-        let bitmap_bytes = Self::external_bitmap_bytes(cap) as u64;
+        let bitmap_budget_bytes = Self::external_bitmap_budget_bytes(cap) as u64;
+        let bitmap_materialized_bytes = Self::external_bitmap_materialized_bytes(cap) as u64;
         let worklist_materialized_bytes = if self.worklist.is_some() {
-            (cap * std::mem::size_of::<u16>()) as u64
+            (cap * std::mem::size_of::<u32>()) as u64
         } else {
             0
         };
@@ -109,9 +110,9 @@ impl RecordHeap {
             slot_capacity: cap,
             struct_bytes: std::mem::size_of::<Self>() as u64,
             slot_table_bytes: (cap * std::mem::size_of::<Slot>()) as u64,
-            bitmap_budget_bytes: bitmap_bytes,
-            bitmap_materialized_bytes: bitmap_bytes,
-            worklist_budget_bytes: (cap * std::mem::size_of::<u16>()) as u64,
+            bitmap_budget_bytes,
+            bitmap_materialized_bytes,
+            worklist_budget_bytes: (cap * std::mem::size_of::<u32>()) as u64,
             worklist_materialized_bytes,
             schema_budget_bytes: schema_bytes,
             schema_materialized_bytes: schema_bytes,

@@ -375,7 +375,7 @@ impl RecordHeap {
     pub(super) fn trace_map_window(
         &mut self,
         window: super::map::MapTraceWindow,
-        state: super::map::MarkState<'_>,
+        state: &mut super::map::MarkState<'_>,
     ) -> (usize, bool) {
         let Some(stored) = self.maps.get(window.map_index) else {
             return (0, false);
@@ -388,23 +388,23 @@ impl RecordHeap {
         }
         let remaining = stored.len().saturating_sub(window.start);
         let count = window.limit.min(WORK_CHUNK).min(remaining);
-        let mut targets = [0u16; WORK_CHUNK * 2];
+        let mut targets = [0u32; WORK_CHUNK * 2];
         let mut used = 0;
         root.visit_window(window.start, count, &mut |entry| {
             if stored.key_is_str() {
-                targets[used] = self.decode_reference(entry.key).slot as u16;
+                targets[used] = self.decode_reference(entry.key).slot;
                 used += 1;
             }
             if stored.val_is_ref() {
-                targets[used] = self.decode_reference(entry.value).slot as u16;
+                targets[used] = self.decode_reference(entry.value).slot;
                 used += 1;
             }
         });
         let cap = self.slots.len();
         for &target in &targets[..used] {
-            let index = usize::from(target);
+            let index = target as usize;
             if !window.young_only || !self.nursery.is_old(cap, index) {
-                self.mark(index, state.marks, state.pending, state.worklist);
+                self.mark(index, state);
             }
         }
         (count, count < remaining)
@@ -549,7 +549,7 @@ impl RecordHeap {
             None => {
                 *cursor = end;
                 if end == self.slots.len() {
-                    if self.slots.len() < usize::from(self.max_capacity) {
+                    if self.slots.len() < self.max_capacity() {
                         self.grow()?;
                         self.find_free_slot(0, self.slots.len())
                             .ok_or(crate::RuntimeError::HeapCapacityExhausted)?
@@ -586,7 +586,7 @@ impl RecordHeap {
         self.allocated += 1;
         #[cfg(feature = "transfer-probe")]
         super::slot_probe::record_slow_new_slot(MAP_LAYOUT);
-        self.free_hint = (index + 1) as u16;
+        self.free_hint = (index + 1) as u32;
         Ok(Some(HeapRef {
             heap: self.identity,
             slot: index as u32,

@@ -561,3 +561,113 @@ fn repeated_actor_spawn_and_exit_keeps_accounts_handles_and_ledger_bounded() {
     drop((handle, scheduler, module, tenant));
     assert_eq!(root.used(), Resources::default());
 }
+
+#[test]
+fn child_heap_records_policy_allows_large_heaps_and_isolates_default_children() {
+    let limits = Resources {
+        bytes: 64 << 20,
+        processes: 32,
+        messages: 512,
+        requests: 256,
+    };
+    let root = ResourceAccount::runtime(limits);
+    let tenant = root.tenant_accounted(limits).unwrap();
+    let scheduler = Scheduler::new(
+        &tenant,
+        SchedulerConfig {
+            workers: 1,
+            capacity: 16,
+            requests: 64,
+            ..SchedulerConfig::default()
+        },
+    )
+    .unwrap();
+    let handle = scheduler.handle();
+
+    let mut manifest = module().manifest().clone();
+    manifest.uses_heap = true;
+    let heap_module = ScalarModule {
+        inner: Arc::new(crate::module::ModuleData {
+            routes: Default::default(),
+            manifest,
+            initializer: entry,
+            entries: vec![entry as wings_abi::ScalarEntry].into_boxed_slice(),
+            direct_entries: Box::new([]),
+            direct_meta: Box::new([]),
+            aot_layouts: std::sync::OnceLock::new(),
+            type_schemas: std::sync::OnceLock::new(),
+            _image: None,
+            lease: None,
+        }),
+    };
+
+    // Policy rejects 0 and MAX_HEAP_RECORDS + 1.
+    for invalid in [0usize, crate::MAX_HEAP_RECORDS + 1] {
+        assert!(
+            handle
+                .set_actor_policy(
+                    &heap_module,
+                    ActorSpawnPolicy {
+                        heap_records: Some(invalid),
+                        limits: None,
+                        outbound_tcp_policy: None,
+                    },
+                )
+                .is_err(),
+            "heap_records={invalid} must be rejected"
+        );
+    }
+
+    // Spawn a parent with 4,096 heap records (> 1,024); unconfigured children
+    // still clamp down to CHILD_HEAP_RECORDS (64) rather than inheriting 4,096.
+    let parent_pid = handle.spawn_with_heap(&heap_module, limits, 4_096).unwrap();
+    let parent_mailbox = {
+        let state = handle.shared.lock();
+        let actor = state.actor(handle.shared.identity, parent_pid).unwrap();
+        assert_eq!(
+            actor.mailbox.inner.heap_records().map(|n| n.get()),
+            Some(4_096)
+        );
+        actor.mailbox.clone()
+    };
+
+    let (default_child, _) = handle
+        .shared
+        .spawn_child(&heap_module, &parent_mailbox)
+        .unwrap();
+    {
+        let state = handle.shared.lock();
+        let child = state.actor(handle.shared.identity, default_child).unwrap();
+        assert_eq!(
+            child.mailbox.inner.heap_records().map(|n| n.get()),
+            Some(CHILD_HEAP_RECORDS as u32)
+        );
+    }
+
+    // Explicit per-actor policy grants a child up to MAX_HEAP_RECORDS (65,536).
+    handle
+        .set_actor_policy(
+            &heap_module,
+            ActorSpawnPolicy {
+                heap_records: Some(crate::MAX_HEAP_RECORDS),
+                limits: None,
+                outbound_tcp_policy: None,
+            },
+        )
+        .unwrap();
+    let (large_child, _) = handle
+        .shared
+        .spawn_child(&heap_module, &parent_mailbox)
+        .unwrap();
+    {
+        let state = handle.shared.lock();
+        let child = state.actor(handle.shared.identity, large_child).unwrap();
+        assert_eq!(
+            child.mailbox.inner.heap_records().map(|n| n.get()),
+            Some(crate::MAX_HEAP_RECORDS as u32)
+        );
+    }
+
+    drop((parent_mailbox, handle, scheduler, heap_module, tenant));
+    assert_eq!(root.used(), Resources::default());
+}

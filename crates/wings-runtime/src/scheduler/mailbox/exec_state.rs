@@ -339,7 +339,7 @@ impl ActorExecState {
         self.take_claimed_image(
             &inner.account,
             &inner.module,
-            inner.heap_records,
+            inner.heap_records(),
             inner.shared.transfer_budget,
         )
     }
@@ -349,7 +349,7 @@ impl ActorExecState {
         &mut self,
         account: &ResourceAccount,
         module: &ScalarModule,
-        heap_records: Option<std::num::NonZeroU16>,
+        heap_records: Option<std::num::NonZeroU32>,
         transfer_budget: crate::MessageTransferBudget,
     ) -> Option<ClaimedImage> {
         if (self.flags & EXEC_FLAG_HAS_IMAGE) == 0 {
@@ -365,7 +365,7 @@ impl ActorExecState {
                 .and_then(|layouts| {
                     let template = layouts.init_template().ok_or("missing init template")?;
                     let max_cap =
-                        heap_records.map_or(crate::DEFAULT_HEAP_RECORDS, |n| usize::from(n.get()));
+                        heap_records.map_or(crate::DEFAULT_HEAP_RECORDS, |n| n.get() as usize);
                     let mut h =
                         AotHeap::materialize_template(template, account, &layouts, max_cap)?;
                     h.set_transfer_budget(transfer_budget)?;
@@ -496,5 +496,37 @@ impl std::ops::DerefMut for ActorExecGuard<'_> {
 impl Drop for ActorExecGuard<'_> {
     fn drop(&mut self) {
         self.inner.exec_locked.unlock();
+    }
+}
+
+impl SharedMailboxInner {
+    #[inline]
+    pub(in crate::scheduler) fn heap_records(&self) -> Option<std::num::NonZeroU32> {
+        self.has_heap_records.then(|| {
+            std::num::NonZeroU32::new(u32::from(self.heap_records_m1) + 1)
+                .expect("heap_records_m1 + 1 is non-zero")
+        })
+    }
+}
+
+impl SharedMailbox {
+    pub(in crate::scheduler) fn keep_active_if_nonempty(&self) -> bool {
+        if self.inner.stopping.load(Ordering::Acquire) {
+            self.inner.active_or_queued.store(false, Ordering::Release);
+            return false;
+        }
+        // Dekker pair with `try_push_fast` (which publishes `tail` then
+        // `fence(SeqCst)` then loads `active_or_queued`): clear
+        // `active_or_queued` with `SeqCst` before reading `tail` with `SeqCst`
+        // so a concurrent producer cannot miss both the active flag and our
+        // emptiness check.
+        self.inner.active_or_queued.store(false, Ordering::SeqCst);
+        let tail = self.inner.tail_pos_seqcst();
+        let keep = tail != self.inner.queue().popped.load(Ordering::Relaxed)
+            && !self.inner.stopping.load(Ordering::Acquire);
+        if keep {
+            self.inner.active_or_queued.store(true, Ordering::Release);
+        }
+        keep
     }
 }

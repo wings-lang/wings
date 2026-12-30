@@ -5,7 +5,7 @@ pub(in crate::scheduler) struct MailboxInit {
     pub template_state: Option<i64>,
     pub committed_state: Option<i64>,
     pub prefetch_limit: usize,
-    pub heap_records: Option<std::num::NonZeroU16>,
+    pub heap_records: Option<std::num::NonZeroU32>,
     pub actor_charge_bytes: u32,
 }
 

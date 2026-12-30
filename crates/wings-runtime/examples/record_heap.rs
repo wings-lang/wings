@@ -27,7 +27,12 @@ fn assert_usage(accounts: &[ResourceAccount; 3], expected: u64) {
 
 fn verify_validation() {
     let accounts = accounts(1 << 20, 1 << 20, 1 << 20);
-    for (slots, layouts) in [(0, 1), (1025, 1), (1, 0), (1, 129)] {
+    for (slots, layouts) in [
+        (0, 1),
+        (wings_runtime::MAX_HEAP_RECORDS + 1, 1),
+        (1, 0),
+        (1, 129),
+    ] {
         assert!(RecordHeap::new(&accounts[2], slots, layouts).is_err());
         assert_usage(&accounts, 0);
     }

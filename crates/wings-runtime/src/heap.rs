@@ -40,6 +40,8 @@ mod charge_tests;
 #[cfg(test)]
 mod free_hint_tests;
 #[cfg(test)]
+mod large_heap_tests;
+#[cfg(test)]
 mod map_layout_tests;
 #[cfg(test)]
 #[cfg(feature = "transfer-probe")]
@@ -78,7 +80,7 @@ use storage::{OverflowStorage, SlotExtraHandle, allocate_array};
 
 const MAX_FIELDS: usize = wings_abi::MAX_RECORD_FIELDS;
 const INLINE_RECORD_FIELDS: usize = 2;
-pub(crate) const MAX_RECORDS: usize = 1024;
+pub const MAX_RECORDS: usize = 65_536;
 const MAX_LAYOUTS: usize = 128;
 const MAX_ROOTS: usize = 64;
 const WORK_CHUNK: usize = 16;
@@ -255,7 +257,7 @@ pub struct RecordHeap {
     nursery: nursery::Nursery,
     schemas: SchemaTable,
     /// Compact worklist pointer (`len == slots.len()`, allocated lazily on GC).
-    worklist: Option<std::ptr::NonNull<u16>>,
+    worklist: Option<std::ptr::NonNull<u32>>,
     overflow: OverflowStorage,
     buffers: BufferStorage,
     #[allow(clippy::box_collection)]
@@ -267,17 +269,15 @@ pub struct RecordHeap {
     map_bytes: u32,
     collections: u32,
     minor_collections: u32,
-    layout_count: u16,
-    min_capacity: u16,
-    max_capacity: u16,
-    allocated: u16,
-    retired: u16,
-    free_hint: u16,
-    hibernate_needed: bool,
-    wrap_generations: bool,
+    min_capacity_m1: u16,
+    max_capacity_m1: u16,
+    allocated: u32,
+    retired: u32,
+    free_hint: u32,
+    layout_count: u8,
     shrink_deferrals: u8,
     shrink_backoff: u8,
-    shrink_flags: u8,
+    flags: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<RecordHeap>() <= 184);
@@ -331,7 +331,6 @@ pub struct RootFrame<'roots> {
     base: usize,
 }
 
-const MARK_BITMAP_WORDS: usize = MAX_RECORDS.div_ceil(64);
 const INLINE_WORKLIST_CAP: usize = 64;
 
 pub(crate) struct Collection {
@@ -342,9 +341,11 @@ pub(crate) struct Collection {
     before: usize,
     retained: usize,
     reclaimed: usize,
-    mark_bits: [u64; MARK_BITMAP_WORDS],
-    inline_worklist: [u16; INLINE_WORKLIST_CAP],
+    mark_bits: oom_reserve::MarkBits,
+    inline_worklist: [u32; INLINE_WORKLIST_CAP],
     emergency_worklist: Option<oom_reserve::EmergencyWorklistGuard>,
+    worklist_overflowed: bool,
+    rescan_found: bool,
     map_trace: Option<(u32, usize)>,
 }
 
@@ -352,6 +353,7 @@ pub(crate) struct Collection {
 impl Collection {
     pub(super) fn marked_count(&self) -> usize {
         self.mark_bits
+            .as_slice()
             .iter()
             .map(|word| word.count_ones() as usize)
             .sum()
@@ -362,6 +364,7 @@ impl Collection {
 enum CollectionPhase {
     Roots,
     Trace,
+    Rescan,
     Sweep,
 }
 
@@ -371,20 +374,35 @@ impl RecordHeap {
         self.validate(reference)?;
         Ok(reference)
     }
-    fn external_bitmap_bytes(capacity: usize) -> usize {
+
+    fn external_bitmap_budget_bytes(capacity: usize) -> usize {
         if capacity <= 64 {
             0
         } else {
-            // Both `free_bits` and `nursery.old_bits` spill to heap allocations
-            // of `ceil(capacity / 64)` u64 words once capacity exceeds 64.
+            // `free_bits` and `nursery.old_bits` spill to heap allocations once
+            // capacity > 64; heaps above `INLINE_MARK_SLOTS` also pre-account for
+            // the GC mark bitmap so collection never escapes admission.
+            let bitmaps = if capacity > oom_reserve::INLINE_MARK_SLOTS {
+                3
+            } else {
+                2
+            };
+            bitmaps * capacity.div_ceil(64) * std::mem::size_of::<u64>()
+        }
+    }
+
+    fn external_bitmap_materialized_bytes(capacity: usize) -> usize {
+        if capacity <= 64 {
+            0
+        } else {
             2 * capacity.div_ceil(64) * std::mem::size_of::<u64>()
         }
     }
 
     fn table_bytes(capacity: usize, layout_capacity: usize) -> usize {
         std::mem::size_of::<Self>()
-            + capacity * (std::mem::size_of::<Slot>() + std::mem::size_of::<u16>())
-            + Self::external_bitmap_bytes(capacity)
+            + capacity * (std::mem::size_of::<Slot>() + std::mem::size_of::<u32>())
+            + Self::external_bitmap_budget_bytes(capacity)
             + layout_capacity * std::mem::size_of::<Schema>()
     }
 
@@ -409,7 +427,9 @@ impl RecordHeap {
             || !(initial_capacity..=MAX_RECORDS).contains(&max_capacity)
             || !(1..=MAX_LAYOUTS).contains(&layout_capacity)
         {
-            return Err("record heap requires 1..=1024 records and 1..=128 layouts".into());
+            return Err(format!(
+                "record heap requires 1..={MAX_RECORDS} records and 1..={MAX_LAYOUTS} layouts"
+            ));
         }
         let capacity = initial_capacity;
         let bytes = Self::table_bytes(capacity, layout_capacity);
@@ -465,17 +485,15 @@ impl RecordHeap {
             map_bytes: 0,
             collections: 0,
             minor_collections: 0,
-            layout_count: 0,
-            min_capacity: initial_capacity as u16,
-            max_capacity: max_capacity as u16,
+            min_capacity_m1: (initial_capacity - 1) as u16,
+            max_capacity_m1: (max_capacity - 1) as u16,
             allocated: 0,
             retired: 0,
             free_hint: 0,
-            hibernate_needed: false,
-            wrap_generations: false,
+            layout_count: 0,
             shrink_deferrals: 0,
             shrink_backoff: Self::ACTIVE_SHRINK_BASE_DEFERRALS,
-            shrink_flags: 0,
+            flags: 0,
         })
     }
 
@@ -507,7 +525,9 @@ impl RecordHeap {
             || !(initial_capacity..=MAX_RECORDS).contains(&max_capacity)
             || !(1..=MAX_LAYOUTS).contains(&layouts.schemas.len())
         {
-            return Err("record heap requires 1..=1024 records and 1..=128 layouts".into());
+            return Err(format!(
+                "record heap requires 1..={MAX_RECORDS} records and 1..={MAX_LAYOUTS} layouts"
+            ));
         }
         let capacity = initial_capacity;
         let bytes = Self::table_bytes(capacity, 0);
@@ -532,7 +552,7 @@ impl RecordHeap {
                 return Err(err);
             }
         };
-        let layout_count = layouts.schemas.len() as u16;
+        let layout_count = layouts.schemas.len() as u8;
         Ok(Self {
             identity,
             slots: slots.into_boxed_slice(),
@@ -551,17 +571,15 @@ impl RecordHeap {
             map_bytes: 0,
             collections: 0,
             minor_collections: 0,
-            layout_count,
-            min_capacity: initial_capacity as u16,
-            max_capacity: max_capacity as u16,
+            min_capacity_m1: (initial_capacity - 1) as u16,
+            max_capacity_m1: (max_capacity - 1) as u16,
             allocated: 0,
             retired: 0,
             free_hint: 0,
-            hibernate_needed: false,
-            wrap_generations: true,
+            layout_count,
             shrink_deferrals: 0,
             shrink_backoff: Self::ACTIVE_SHRINK_BASE_DEFERRALS,
-            shrink_flags: 0,
+            flags: Self::FLAG_WRAP_GENERATIONS,
         })
     }
 

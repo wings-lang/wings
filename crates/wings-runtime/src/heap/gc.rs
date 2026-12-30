@@ -41,17 +41,20 @@ impl RecordHeap {
                 self.import_reference(encoded)?;
             }
         }
+        let mark_bits = oom_reserve::MarkBits::new(self.slots.len());
         Ok(Collection {
             minor,
             phase: CollectionPhase::Roots,
             cursor: 0,
             pending: 0,
-            before: usize::from(self.allocated),
+            before: self.allocated as usize,
             retained: 0,
             reclaimed: 0,
-            mark_bits: [0; MARK_BITMAP_WORDS],
+            mark_bits,
             inline_worklist: [0; INLINE_WORKLIST_CAP],
             emergency_worklist: None,
+            worklist_overflowed: false,
+            rescan_found: false,
             map_trace: None,
         })
     }
@@ -64,6 +67,24 @@ impl RecordHeap {
         self.collect_chunk_recycling_slice(roots.active_slice(), collection, 0, &mut None)
     }
 
+    #[inline]
+    fn active_worklist(
+        worklist: Option<std::ptr::NonNull<u32>>,
+        cap: usize,
+        collection: &mut Collection,
+    ) -> (*mut u32, usize) {
+        if cap <= INLINE_WORKLIST_CAP {
+            (collection.inline_worklist.as_mut_ptr(), INLINE_WORKLIST_CAP)
+        } else if let Some(emergency) = collection.emergency_worklist.as_mut() {
+            (emergency.as_mut_ptr(), oom_reserve::EMERGENCY_WORKLIST_CAP)
+        } else {
+            (
+                worklist.map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr),
+                cap,
+            )
+        }
+    }
+
     pub(crate) fn collect_chunk_recycling_slice(
         &mut self,
         active_roots: &[u64],
@@ -71,6 +92,13 @@ impl RecordHeap {
         recycle_len: usize,
         recycled: &mut Option<ByteBuffer>,
     ) -> Option<CollectionStats> {
+        if collection.mark_bits.is_unavailable() {
+            return Some(CollectionStats {
+                before: collection.before,
+                retained: collection.before,
+                reclaimed: 0,
+            });
+        }
         match collection.phase {
             CollectionPhase::Roots => {
                 let root_count = active_roots.len();
@@ -87,11 +115,6 @@ impl RecordHeap {
                         spare.clear_if_owned();
                         *recycled = Some(spare.into_byte_buffer(self.identity, &self.account));
                     }
-                    // Secure the worklist before draining spare buffers: the
-                    // worklist is a native allocation unaffected by account
-                    // refunds, so draining first cannot help it succeed, and
-                    // an abort would otherwise throw away the recycled buffers
-                    // for a collection that never ran.
                     if collection.minor && !self.has_young() {
                         self.minor_collections = self.minor_collections.saturating_add(1);
                         return Some(CollectionStats {
@@ -101,10 +124,14 @@ impl RecordHeap {
                         });
                     }
                     let cap = self.slots.len();
-                    if root_count > 0 && cap > INLINE_WORKLIST_CAP && self.worklist.is_none() {
-                        match allocate_array(cap, 0u16) {
+                    if root_count > 0
+                        && cap > INLINE_WORKLIST_CAP
+                        && self.worklist.is_none()
+                        && collection.emergency_worklist.is_none()
+                    {
+                        match allocate_array(cap, 0u32) {
                             Ok(worklist) => {
-                                let ptr = Box::into_raw(worklist) as *mut u16;
+                                let ptr = Box::into_raw(worklist) as *mut u32;
                                 self.worklist = std::ptr::NonNull::new(ptr);
                             }
                             Err(_) => {
@@ -132,25 +159,23 @@ impl RecordHeap {
                         self.account.refund_bytes(spare_bytes);
                     }
                 }
-                let wl_ptr = if self.slots.len() <= INLINE_WORKLIST_CAP {
-                    collection.inline_worklist.as_mut_ptr()
-                } else if let Some(emergency) = collection.emergency_worklist.as_mut() {
-                    emergency.as_mut_ptr()
-                } else {
-                    self.worklist
-                        .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)
-                };
                 let cap = self.slots.len();
+                let (wl_ptr, wl_cap) = Self::active_worklist(self.worklist, cap, collection);
                 let end = (collection.cursor + WORK_CHUNK).min(root_count);
+                let marks = collection.mark_bits.as_mut_slice();
                 for &encoded in &active_roots[collection.cursor..end] {
                     if encoded != 0 {
                         let index = encoded as u32 as usize;
                         if !collection.minor || !self.nursery.is_old(cap, index) {
                             self.mark(
                                 index,
-                                &mut collection.mark_bits,
-                                &mut collection.pending,
-                                wl_ptr,
+                                &mut super::map::MarkState {
+                                    marks,
+                                    pending: &mut collection.pending,
+                                    worklist: wl_ptr,
+                                    worklist_cap: wl_cap,
+                                    overflowed: &mut collection.worklist_overflowed,
+                                },
                             );
                         }
                     }
@@ -162,15 +187,9 @@ impl RecordHeap {
                 }
             }
             CollectionPhase::Trace => {
-                let wl_ptr = if self.slots.len() <= INLINE_WORKLIST_CAP {
-                    collection.inline_worklist.as_mut_ptr()
-                } else if let Some(emergency) = collection.emergency_worklist.as_mut() {
-                    emergency.as_mut_ptr()
-                } else {
-                    self.worklist
-                        .map_or(std::ptr::null_mut(), std::ptr::NonNull::as_ptr)
-                };
                 let cap = self.slots.len();
+                let (wl_ptr, wl_cap) = Self::active_worklist(self.worklist, cap, collection);
+                let marks = collection.mark_bits.as_mut_slice();
                 let mut steps = 0usize;
                 while steps < WORK_CHUNK {
                     if let Some((map_idx, entry_idx)) = collection.map_trace {
@@ -181,10 +200,12 @@ impl RecordHeap {
                                 limit: WORK_CHUNK - steps,
                                 young_only: collection.minor,
                             },
-                            super::map::MarkState {
-                                marks: &mut collection.mark_bits,
+                            &mut super::map::MarkState {
+                                marks,
                                 pending: &mut collection.pending,
                                 worklist: wl_ptr,
+                                worklist_cap: wl_cap,
+                                overflowed: &mut collection.worklist_overflowed,
                             },
                         );
                         collection.map_trace = more.then_some((map_idx, entry_idx + count));
@@ -196,47 +217,132 @@ impl RecordHeap {
                     }
                     collection.pending -= 1;
                     steps += 1;
-                    // SAFETY: `pending` was pushed by `mark` onto a non-null worklist of len `>= slots.len()`.
-                    let slot_index = usize::from(unsafe { *wl_ptr.add(collection.pending) });
-                    let slot = &self.slots[slot_index];
-                    if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT) {
-                        continue;
-                    }
-                    if slot.layout == INT_SLICE_LAYOUT {
-                        if slot.extra.is_none() {
-                            let target = self.decode_reference(slot.inline_fields[0]).slot as usize;
-                            if !collection.minor || !self.nursery.is_old(cap, target) {
-                                self.mark(
-                                    target,
-                                    &mut collection.mark_bits,
-                                    &mut collection.pending,
-                                    wl_ptr,
-                                );
-                            }
-                        }
-                        continue;
-                    }
-                    if slot.layout == MAP_LAYOUT {
-                        if let Some(map_idx) = slot.extra.map_index()
-                            && let Some(stored) = self.maps.get(map_idx)
-                            && stored.len() > 0
-                            && (stored.key_is_str() || stored.val_is_ref())
-                        {
-                            collection.map_trace = Some((map_idx, 0));
-                        }
-                        continue;
-                    }
-                    self.trace_record_refs(
+                    // SAFETY: `pending` was pushed by `mark` onto a non-null worklist of len `wl_cap`.
+                    let slot_index = unsafe { *wl_ptr.add(collection.pending) } as usize;
+                    self.trace_marked_slot(
                         slot_index,
                         collection.minor,
-                        &mut collection.mark_bits,
-                        &mut collection.pending,
-                        wl_ptr,
+                        &mut collection.map_trace,
+                        &mut super::map::MarkState {
+                            marks,
+                            pending: &mut collection.pending,
+                            worklist: wl_ptr,
+                            worklist_cap: wl_cap,
+                            overflowed: &mut collection.worklist_overflowed,
+                        },
                     );
                 }
                 if collection.pending == 0 && collection.map_trace.is_none() {
-                    collection.phase = CollectionPhase::Sweep;
-                    collection.cursor = 0;
+                    if collection.worklist_overflowed {
+                        collection.worklist_overflowed = false;
+                        collection.rescan_found = false;
+                        collection.phase = CollectionPhase::Rescan;
+                        collection.cursor = 0;
+                    } else {
+                        collection.phase = CollectionPhase::Sweep;
+                        collection.cursor = 0;
+                    }
+                }
+            }
+            CollectionPhase::Rescan => {
+                // Bounded fallback when the emergency OOM worklist filled up:
+                // scan marked slots (and any in-flight map entries) in chunks,
+                // pushing newly discovered descendants onto the worklist until
+                // a full pass finds nothing new.
+                let cap = self.slots.len();
+                let total_words = FreeBits::len(cap);
+                let (wl_ptr, wl_cap) = Self::active_worklist(self.worklist, cap, collection);
+                let marks = collection.mark_bits.as_mut_slice();
+                if let Some((map_idx, entry_idx)) = collection.map_trace {
+                    let prev_pending = collection.pending;
+                    let prev_overflow = collection.worklist_overflowed;
+                    let (count, more) = self.trace_map_window(
+                        super::map::MapTraceWindow {
+                            map_index: map_idx,
+                            start: entry_idx,
+                            limit: WORK_CHUNK,
+                            young_only: collection.minor,
+                        },
+                        &mut super::map::MarkState {
+                            marks,
+                            pending: &mut collection.pending,
+                            worklist: wl_ptr,
+                            worklist_cap: wl_cap,
+                            overflowed: &mut collection.worklist_overflowed,
+                        },
+                    );
+                    collection.map_trace = more.then_some((map_idx, entry_idx + count));
+                    if collection.pending > prev_pending
+                        || (collection.worklist_overflowed && !prev_overflow)
+                    {
+                        collection.rescan_found = true;
+                    }
+                    if collection.pending >= wl_cap {
+                        collection.worklist_overflowed = true;
+                        collection.phase = CollectionPhase::Trace;
+                    }
+                    return None;
+                }
+                let mut steps = 0usize;
+                while collection.cursor < cap && steps < WORK_CHUNK {
+                    let word_idx = collection.cursor >> 6;
+                    if word_idx >= total_words {
+                        collection.cursor = cap;
+                        break;
+                    }
+                    let bit_off = collection.cursor & 63;
+                    let remaining_word = marks[word_idx] >> bit_off;
+                    if remaining_word == 0 {
+                        collection.cursor = ((word_idx + 1) << 6).min(cap);
+                        steps += 1;
+                        continue;
+                    }
+                    let slot_index = collection.cursor + remaining_word.trailing_zeros() as usize;
+                    collection.cursor = slot_index + 1;
+                    if slot_index >= cap {
+                        break;
+                    }
+                    steps += 1;
+                    let prev_pending = collection.pending;
+                    let prev_overflow = collection.worklist_overflowed;
+                    self.trace_marked_slot(
+                        slot_index,
+                        collection.minor,
+                        &mut collection.map_trace,
+                        &mut super::map::MarkState {
+                            marks,
+                            pending: &mut collection.pending,
+                            worklist: wl_ptr,
+                            worklist_cap: wl_cap,
+                            overflowed: &mut collection.worklist_overflowed,
+                        },
+                    );
+                    if collection.pending > prev_pending
+                        || (collection.worklist_overflowed && !prev_overflow)
+                    {
+                        collection.rescan_found = true;
+                    }
+                    if collection.pending >= wl_cap {
+                        // Worklist filled again: drain it in `Trace` then resume rescan.
+                        collection.worklist_overflowed = true;
+                        collection.phase = CollectionPhase::Trace;
+                        return None;
+                    }
+                    if collection.map_trace.is_some() {
+                        return None;
+                    }
+                }
+                if collection.cursor >= cap {
+                    if collection.pending > 0 {
+                        collection.phase = CollectionPhase::Trace;
+                    } else if collection.worklist_overflowed || collection.rescan_found {
+                        collection.worklist_overflowed = false;
+                        collection.rescan_found = false;
+                        collection.cursor = 0;
+                    } else {
+                        collection.phase = CollectionPhase::Sweep;
+                        collection.cursor = 0;
+                    }
                 }
             }
             CollectionPhase::Sweep => {
@@ -252,8 +358,6 @@ impl RecordHeap {
                 let cap = self.slots.len();
                 let total_words = FreeBits::len(cap);
                 let mut reclaimed_bytes = 0u64;
-                // Skip up to 8 completely empty words per chunk to avoid
-                // redundant checkpoint round-trips on sparse heaps.
                 let mut skipped_empty = 0usize;
                 while word_index < total_words && skipped_empty < 8 {
                     let base = word_index * 64;
@@ -274,12 +378,13 @@ impl RecordHeap {
                         skipped_empty += 1;
                         continue;
                     }
-                    let marked = collection.mark_bits[word_index];
+                    let marked = collection.mark_bits.as_slice()[word_index];
                     let survived = candidates & marked;
                     if !collection.minor {
                         collection.retained += survived.count_ones() as usize;
                     }
                     self.nursery.promote_word(cap, word_index, survived);
+                    let wrap = self.wrap_generations();
                     let mut dead = candidates & !marked;
                     while dead != 0 {
                         let bit = dead.trailing_zeros() as usize;
@@ -323,15 +428,14 @@ impl RecordHeap {
                         if !collection.minor {
                             self.nursery.clear_old(cap, word_index, bit);
                         }
-                        slot.generation =
-                            advance_generation(slot.generation, self.wrap_generations);
+                        slot.generation = advance_generation(slot.generation, wrap);
                         self.allocated -= 1;
                         collection.reclaimed += 1;
                         if slot.generation == 0 {
                             self.retired += 1;
                         } else {
                             self.free_bits.as_mut_slice(cap)[word_index] |= 1u64 << bit;
-                            self.free_hint = self.free_hint.min(slot_index as u16);
+                            self.free_hint = self.free_hint.min(slot_index as u32);
                         }
                     }
                     word_index += 1;
@@ -375,10 +479,10 @@ impl RecordHeap {
                     let reclaimed = collection.before - collection.retained;
                     if reclaimed > 0
                         && self.is_expanded()
-                        && usize::from(self.allocated)
-                            <= (self.slots.len() / 2).max(usize::from(self.min_capacity))
+                        && (self.allocated as usize)
+                            <= (self.slots.len() / 2).max(self.min_capacity())
                     {
-                        self.hibernate_needed = true;
+                        self.set_hibernate_needed(true);
                     }
                     self.collections = self.collections.saturating_add(1);
                     #[cfg(feature = "transfer-probe")]
@@ -399,45 +503,65 @@ impl RecordHeap {
         None
     }
 
-    pub(super) fn trace_record_refs(
+    fn trace_marked_slot(
         &mut self,
-        index: usize,
+        slot_index: usize,
         young_only: bool,
-        mark_bits: &mut [u64; MARK_BITMAP_WORDS],
-        pending: &mut usize,
-        worklist: *mut u16,
+        map_trace: &mut Option<(u32, usize)>,
+        state: &mut super::map::MarkState<'_>,
     ) {
         let cap = self.slots.len();
-        let schema = self.schemas[usize::from(self.slots[index].layout)];
+        let slot = &self.slots[slot_index];
+        if matches!(slot.layout, BYTES_LAYOUT | STRING_LAYOUT) {
+            return;
+        }
+        if slot.layout == INT_SLICE_LAYOUT {
+            if slot.extra.is_none() {
+                let target = self.decode_reference(slot.inline_fields[0]).slot as usize;
+                if !young_only || !self.nursery.is_old(cap, target) {
+                    self.mark(target, state);
+                }
+            }
+            return;
+        }
+        if slot.layout == MAP_LAYOUT {
+            if let Some(map_idx) = slot.extra.map_index()
+                && let Some(stored) = self.maps.get(map_idx)
+                && stored.len() > 0
+                && (stored.key_is_str() || stored.val_is_ref())
+            {
+                *map_trace = Some((map_idx, 0));
+            }
+            return;
+        }
+        let schema = self.schemas[usize::from(slot.layout)];
         for (field, ty) in schema.fields[..schema.count].iter().enumerate() {
             if *ty == FieldType::Ref {
-                let encoded = self.slot_field(&self.slots[index], field);
+                let encoded = self.slot_field(&self.slots[slot_index], field);
                 let target = self.decode_reference(encoded).slot as usize;
                 if !young_only || !self.nursery.is_old(cap, target) {
-                    self.mark(target, mark_bits, pending, worklist);
+                    self.mark(target, state);
                 }
             }
         }
     }
 
-    pub(super) fn mark(
-        &mut self,
-        index: usize,
-        mark_bits: &mut [u64; MARK_BITMAP_WORDS],
-        pending: &mut usize,
-        worklist: *mut u16,
-    ) {
+    pub(super) fn mark(&mut self, index: usize, state: &mut super::map::MarkState<'_>) {
         let word = index >> 6;
         let bit = 1u64 << (index & 63);
-        if (mark_bits[word] & bit) == 0 {
-            mark_bits[word] |= bit;
+        if (state.marks[word] & bit) == 0 {
+            state.marks[word] |= bit;
             self.slots[index].unique = 0;
-            if !worklist.is_null() {
-                // SAFETY: Each slot `< slots.len()` is marked at most once and `worklist` holds `>= slots.len()` entries.
-                unsafe {
-                    *worklist.add(*pending) = index as u16;
+            if !state.worklist.is_null() {
+                if *state.pending < state.worklist_cap {
+                    // SAFETY: `*state.pending < state.worklist_cap` and `worklist` has `worklist_cap` slots.
+                    unsafe {
+                        *state.worklist.add(*state.pending) = index as u32;
+                    }
+                    *state.pending += 1;
+                } else {
+                    *state.overflowed = true;
                 }
-                *pending += 1;
             }
         }
     }
@@ -450,92 +574,9 @@ impl RecordHeap {
     #[inline]
     pub(crate) fn drop_worklist(&mut self) {
         if let Some(ptr) = self.worklist.take() {
-            let layout = std::alloc::Layout::array::<u16>(self.slots.len()).expect("worklist");
-            // SAFETY: `worklist` was allocated via `allocate_array(self.slots.len(), 0u16)` and cleared before any resize.
+            let layout = std::alloc::Layout::array::<u32>(self.slots.len()).expect("worklist");
+            // SAFETY: `worklist` was allocated via `allocate_array(self.slots.len(), 0u32)` and cleared before any resize.
             unsafe { std::alloc::dealloc(ptr.as_ptr().cast::<u8>(), layout) };
-        }
-    }
-
-    pub(super) fn layout_is_leaf(&self, layout: u16) -> bool {
-        if matches!(layout, BYTES_LAYOUT | STRING_LAYOUT) {
-            return true;
-        }
-        let index = usize::from(layout);
-        index < usize::from(self.layout_count)
-            && !self.schemas[index].fields[..self.schemas[index].count].contains(&FieldType::Ref)
-    }
-
-    /// Sweeps every occupied slot other than `keep` when `keep` is the sole
-    /// live leaf root (no outgoing `Ref` fields), reclaiming dead temporaries
-    /// in O(slots.len()) without a full GC cycle.
-    pub(crate) fn sweep_except_sole_leaf(&mut self, keep: HeapRef) {
-        if self.allocated <= 1 {
-            return;
-        }
-        let keep_idx = keep.slot as usize;
-        let is_leaf = self
-            .slots
-            .get(keep_idx)
-            .filter(|s| s.occupied && s.generation == keep.generation)
-            .is_some_and(|s| self.layout_is_leaf(s.layout));
-        if !is_leaf {
-            return;
-        }
-        let total_slots = self.slots.len();
-        let total_words = FreeBits::len(total_slots);
-        for word_index in 0..total_words {
-            let base = word_index * 64;
-            let count = total_slots.saturating_sub(base).min(64);
-            let valid_mask = if count == 64 {
-                u64::MAX
-            } else {
-                (1u64 << count) - 1
-            };
-            let mut occupied = (!self.free_bits.as_slice(total_slots)[word_index]) & valid_mask;
-            while occupied != 0 {
-                let bit = occupied.trailing_zeros() as usize;
-                occupied &= occupied - 1;
-                let idx = base + bit;
-                if idx != keep_idx && self.slots[idx].occupied {
-                    self.reclaim_slot_to_spares(idx);
-                    if self.allocated <= 1 {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    pub(super) fn reclaim_slot_to_spares(&mut self, idx: usize) {
-        let extra = std::mem::replace(&mut self.slots[idx].extra, SlotExtraHandle::NONE);
-        if let Some(overflow_idx) = extra.overflow_index() {
-            self.overflow.free_entry(&self.account, overflow_idx);
-        } else if let Some(buf_idx) = extra.buffer_index() {
-            if let Some(buffer) = self.buffers.remove(buf_idx) {
-                self.buffer_bytes -= buffer.charged_bytes;
-                self.push_spare_buffer(buffer);
-            }
-        } else if let Some(map_idx) = extra.map_index()
-            && let Some(stored) = self.maps.remove(map_idx)
-        {
-            let freed = release_map_nodes(stored.root);
-            self.map_bytes -= freed as u32;
-            self.account.refund_bytes(freed);
-        }
-        let wrap = self.wrap_generations;
-        let retired = {
-            let slot = &mut self.slots[idx];
-            slot.occupied = false;
-            slot.unique = 0;
-            slot.generation = advance_generation(slot.generation, wrap);
-            slot.generation == 0
-        };
-        self.allocated -= 1;
-        if retired {
-            self.retired += 1;
-        } else {
-            self.mark_slot_free(idx);
-            self.free_hint = self.free_hint.min(idx as u16);
         }
     }
 }

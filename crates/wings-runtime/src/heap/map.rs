@@ -65,9 +65,11 @@ pub(super) struct MapTraceWindow {
 }
 
 pub(super) struct MarkState<'a> {
-    pub marks: &'a mut [u64; super::MARK_BITMAP_WORDS],
+    pub marks: &'a mut [u64],
     pub pending: &'a mut usize,
-    pub worklist: *mut u16,
+    pub worklist: *mut u32,
+    pub worklist_cap: usize,
+    pub overflowed: &'a mut bool,
 }
 
 pub(super) use super::map_insert::{build_hamt_bulk, insert_into_node};

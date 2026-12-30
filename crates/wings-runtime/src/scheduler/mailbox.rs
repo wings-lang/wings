@@ -143,7 +143,10 @@ pub(super) struct SharedMailboxInner {
     pub(super) live_execution_locked: locks::WordLock,
     /// Envelopes the owner may stage in its private stash per ring pop.
     pub(super) prefetch_limit: u8,
-    pub(super) heap_records: Option<std::num::NonZeroU16>,
+    /// Encoded `Option<NonZeroU32>` in `1..=65_536` packed into 3 bytes (align 2)
+    /// so `SharedMailboxInner` stays within its 96-byte budget.
+    heap_records_m1: u16,
+    has_heap_records: bool,
     pub(super) exec: UnsafeCell<ActorExecState>,
 }
 
@@ -352,7 +355,10 @@ impl SharedMailbox {
                 live_execution_locked: locks::WordLock::new(),
                 prefetch_limit: u8::try_from(init.prefetch_limit)
                     .expect("prefetch limit fits in u8"),
-                heap_records: init.heap_records,
+                heap_records_m1: init.heap_records.map_or(0, |n| {
+                    u16::try_from(n.get() - 1).expect("heap_records fits in 1..=MAX_HEAP_RECORDS")
+                }),
+                has_heap_records: init.heap_records.is_some(),
                 exec: UnsafeCell::new(exec),
             }),
         }
@@ -570,26 +576,6 @@ impl SharedMailbox {
             return true;
         }
         false
-    }
-
-    pub(super) fn keep_active_if_nonempty(&self) -> bool {
-        if self.inner.stopping.load(Ordering::Acquire) {
-            self.inner.active_or_queued.store(false, Ordering::Release);
-            return false;
-        }
-        // Dekker pair with `try_push_fast` (which publishes `tail` then
-        // `fence(SeqCst)` then loads `active_or_queued`): clear
-        // `active_or_queued` with `SeqCst` before reading `tail` with `SeqCst`
-        // so a concurrent producer cannot miss both the active flag and our
-        // emptiness check.
-        self.inner.active_or_queued.store(false, Ordering::SeqCst);
-        let tail = self.inner.tail_pos_seqcst();
-        let keep = tail != self.inner.queue().popped.load(Ordering::Relaxed)
-            && !self.inner.stopping.load(Ordering::Acquire);
-        if keep {
-            self.inner.active_or_queued.store(true, Ordering::Release);
-        }
-        keep
     }
 }
 

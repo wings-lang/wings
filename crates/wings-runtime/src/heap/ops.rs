@@ -3,12 +3,10 @@ use super::*;
 impl RecordHeap {
     pub(super) const ACTIVE_SHRINK_BASE_DEFERRALS: u8 = 2;
     const ACTIVE_SHRINK_MAX_DEFERRALS: u8 = 64;
-    const SHRINK_PENDING_GROW: u8 = 1;
-    const SHRINK_PRESSURE: u8 = 2;
 
     pub fn grow(&mut self) -> Result<usize, String> {
         let old_cap = self.slots.len();
-        if old_cap >= usize::from(self.max_capacity) {
+        if old_cap >= self.max_capacity() {
             return Err(crate::RuntimeError::HeapCapacityExhausted.into());
         }
         let next_pow2 = old_cap
@@ -17,7 +15,7 @@ impl RecordHeap {
             .unwrap_or_else(|| old_cap.saturating_mul(2));
         let new_cap = next_pow2
             .max(old_cap.saturating_add(1))
-            .min(usize::from(self.max_capacity));
+            .min(self.max_capacity());
         let old_bytes = Self::table_bytes(old_cap, self.schemas.owned_len());
         let new_bytes = Self::table_bytes(new_cap, self.schemas.owned_len());
         let delta_bytes = new_bytes.saturating_sub(old_bytes) as u64;
@@ -29,7 +27,7 @@ impl RecordHeap {
             Err(err) => {
                 // Remember quota pressure so the allocation retry's collection
                 // can reclaim table bytes immediately instead of deferring.
-                self.shrink_flags |= Self::SHRINK_PRESSURE;
+                self.flags |= Self::FLAG_SHRINK_PRESSURE;
                 return Err(err.into());
             }
         };
@@ -76,16 +74,16 @@ impl RecordHeap {
         self.nursery.replace_bits(old_cap, new_old_bits);
         self.table_charged_bytes +=
             u32::try_from(delta_charge.into_raw_bytes()).expect("record heap table delta fits");
-        self.free_hint = self.free_hint.min(old_cap as u16);
-        self.hibernate_needed = true;
-        if self.shrink_flags & Self::SHRINK_PENDING_GROW != 0 {
+        self.free_hint = self.free_hint.min(old_cap as u32);
+        self.set_hibernate_needed(true);
+        if self.flags & Self::FLAG_SHRINK_PENDING_GROW != 0 {
             self.shrink_backoff = self
                 .shrink_backoff
                 .saturating_mul(2)
                 .min(Self::ACTIVE_SHRINK_MAX_DEFERRALS);
-            self.shrink_flags &= !Self::SHRINK_PENDING_GROW;
+            self.flags &= !Self::FLAG_SHRINK_PENDING_GROW;
         }
-        self.shrink_flags &= !Self::SHRINK_PRESSURE;
+        self.flags &= !Self::FLAG_SHRINK_PRESSURE;
         self.shrink_deferrals = self.shrink_backoff;
         Ok(new_cap)
     }
@@ -102,19 +100,19 @@ impl RecordHeap {
     /// is followed by a grow, and let quota pressure or idle hibernation bypass
     /// the lag so memory can still be reclaimed promptly.
     pub(crate) fn shrink_after_active_gc(&mut self) -> Result<bool, String> {
-        let pressure = self.shrink_flags & Self::SHRINK_PRESSURE != 0;
+        let pressure = self.flags & Self::FLAG_SHRINK_PRESSURE != 0;
         if self.should_defer_small_hibernation() && !pressure {
             return Ok(false);
         }
         if pressure {
             let shrunk = self.shrink_unused_tail(false)?;
             if shrunk {
-                self.shrink_flags &= !(Self::SHRINK_PRESSURE | Self::SHRINK_PENDING_GROW);
+                self.flags &= !(Self::FLAG_SHRINK_PRESSURE | Self::FLAG_SHRINK_PENDING_GROW);
                 self.shrink_deferrals = self.shrink_backoff;
             }
             return Ok(shrunk);
         }
-        if usize::from(self.allocated) > self.slots.len() / 2 {
+        if (self.allocated as usize) > self.slots.len() / 2 {
             return Ok(false);
         }
         if self.shrink_deferrals > 0 {
@@ -123,11 +121,11 @@ impl RecordHeap {
         }
         let shrunk = self.shrink_unused_tail(false)?;
         if shrunk {
-            if self.shrink_flags & Self::SHRINK_PENDING_GROW != 0 {
+            if self.flags & Self::FLAG_SHRINK_PENDING_GROW != 0 {
                 self.shrink_backoff =
                     (self.shrink_backoff / 2).max(Self::ACTIVE_SHRINK_BASE_DEFERRALS);
             }
-            self.shrink_flags |= Self::SHRINK_PENDING_GROW;
+            self.flags |= Self::FLAG_SHRINK_PENDING_GROW;
             self.shrink_deferrals = self.shrink_backoff;
         }
         Ok(shrunk)
@@ -135,7 +133,7 @@ impl RecordHeap {
 
     pub(super) fn shrink_unused_tail(&mut self, idle: bool) -> Result<bool, String> {
         let old_cap = self.slots.len();
-        let min_cap = usize::from(self.min_capacity);
+        let min_cap = self.min_capacity();
         let mut target_cap = old_cap;
         while target_cap > min_cap {
             let next = (target_cap / 2).max(min_cap);
@@ -199,7 +197,7 @@ impl RecordHeap {
         self.free_bits.release(old_cap);
         self.free_bits = new_free_bits;
         self.nursery.replace_bits(old_cap, new_old_bits);
-        self.free_hint = self.free_hint.min(target_cap as u16);
+        self.free_hint = self.free_hint.min(target_cap as u32);
         self.drop_spare_buffer();
 
         // Refund excess capacity atomically without releasing-and-reacquiring quota.
@@ -279,7 +277,7 @@ impl RecordHeap {
         let cap = self.slots.len();
         let bits = self.free_bits.as_slice(cap);
         if start == 0 {
-            let hint = usize::from(self.free_hint);
+            let hint = self.free_hint as usize;
             if hint < cap && (bits[hint >> 6] & (1u64 << (hint & 63))) != 0 {
                 return Some(hint);
             }
@@ -338,7 +336,7 @@ impl RecordHeap {
             None => {
                 *cursor = end;
                 if end == self.slots.len() {
-                    if self.slots.len() < usize::from(self.max_capacity) {
+                    if self.slots.len() < self.max_capacity() {
                         self.grow()?;
                         self.find_free_slot(0, self.slots.len())
                             .ok_or(crate::RuntimeError::HeapCapacityExhausted)?
@@ -385,7 +383,7 @@ impl RecordHeap {
         self.allocated += 1;
         #[cfg(feature = "transfer-probe")]
         super::slot_probe::record_slow_new_slot(layout.index);
-        self.free_hint = (index + 1) as u16;
+        self.free_hint = (index + 1) as u32;
         Ok(Some(HeapRef {
             heap: self.identity,
             slot: index as u32,
@@ -430,25 +428,25 @@ impl RecordHeap {
             self.slots.as_mut_ptr().cast::<u8>(),
             self.free_bits.as_mut_ptr(cap),
             cap as u32,
-            u32::from(self.free_hint),
+            self.free_hint,
         )
     }
 
     #[inline]
     pub(crate) fn commit_inline_allocs(&mut self, free_hint: u32, inline_allocs: u32) {
-        let cap = self.slots.len() as u16;
+        let cap = self.slots.len() as u32;
         #[cfg(feature = "transfer-probe")]
         super::slot_probe::record_inline_commit(&self.slots, free_hint, inline_allocs);
-        self.free_hint = (free_hint as u16).min(cap);
-        self.allocated = self.allocated.saturating_add(inline_allocs as u16).min(cap);
+        self.free_hint = free_hint.min(cap);
+        self.allocated = self.allocated.saturating_add(inline_allocs).min(cap);
     }
 
     pub fn stats(&self) -> HeapStats {
         let charges = self.charge_breakdown();
         HeapStats {
             capacity: self.slots.len(),
-            allocated: usize::from(self.allocated),
-            retired: usize::from(self.retired),
+            allocated: self.allocated as usize,
+            retired: self.retired as usize,
             layouts: usize::from(self.layout_count),
             collections: u64::from(self.collections),
             charged_bytes: charges.total_bytes(),
@@ -456,23 +454,23 @@ impl RecordHeap {
     }
 
     pub(crate) fn has_free_slot(&self) -> bool {
-        usize::from(self.allocated) + usize::from(self.retired) < self.slots.len()
+        (self.allocated as usize) + (self.retired as usize) < self.slots.len()
     }
 
     /// A record can be allocated without collecting: a slot is free, or the
     /// elastic slot table has not reached its ceiling and `grow` can add more.
     pub(crate) fn has_slot_capacity(&self) -> bool {
-        self.has_free_slot() || self.slots.len() < usize::from(self.max_capacity)
+        self.has_free_slot() || self.slots.len() < self.max_capacity()
     }
 
     #[inline]
     pub(crate) fn is_expanded(&self) -> bool {
-        self.slots.len() > usize::from(self.min_capacity)
+        self.slots.len() > self.min_capacity()
     }
 
     #[inline]
     pub(crate) fn needs_hibernation(&self) -> bool {
-        self.hibernate_needed && self.is_expanded()
+        self.hibernate_needed() && self.is_expanded()
     }
 
     /// Returns `true` when the heap is at a small steady working size (`<= 16`
@@ -486,20 +484,20 @@ impl RecordHeap {
         if cap > 16 {
             return false;
         }
-        let old_count = usize::from(self.allocated).saturating_sub(self.young_count());
+        let old_count = (self.allocated as usize).saturating_sub(self.young_count());
         old_count >= 6
     }
 
     #[inline]
     pub(crate) fn mark_hibernate_needed(&mut self) {
         if self.is_expanded() {
-            self.hibernate_needed = true;
+            self.set_hibernate_needed(true);
         }
     }
 
     #[inline]
     pub(crate) fn clear_hibernate_needed(&mut self) {
-        self.hibernate_needed = false;
+        self.set_hibernate_needed(false);
     }
 
     #[inline]
@@ -522,11 +520,8 @@ impl RecordHeap {
 
     fn allocate_overflow_entry(&mut self, overflow_fields: usize) -> Result<u32, String> {
         let attempt = |heap: &mut Self| -> Result<u32, String> {
-            heap.overflow.allocate(
-                &heap.account,
-                usize::from(heap.max_capacity),
-                overflow_fields,
-            )
+            heap.overflow
+                .allocate(&heap.account, heap.max_capacity(), overflow_fields)
         };
         match attempt(self) {
             Ok(index) => Ok(index),
@@ -539,7 +534,7 @@ impl RecordHeap {
     }
 
     pub(super) fn schema(&self, layout: RecordLayout) -> Result<&Schema, String> {
-        if layout.heap != self.identity || layout.index >= self.layout_count {
+        if layout.heap != self.identity || layout.index >= u16::from(self.layout_count) {
             return Err("record layout belongs to a different heap".into());
         }
         Ok(&self.schemas[usize::from(layout.index)])

@@ -173,9 +173,9 @@ impl Shared {
                 .unwrap_or_else(|| {
                     parent
                         .inner
-                        .heap_records
+                        .heap_records()
                         .map_or(CHILD_HEAP_RECORDS, |records| {
-                            usize::from(records.get()).min(CHILD_HEAP_RECORDS)
+                            (records.get() as usize).min(CHILD_HEAP_RECORDS)
                         })
                 })
         });
@@ -330,8 +330,8 @@ impl Shared {
             let capability = wings_abi::encode_capability(self.identity, pid.slot, pid.generation)
                 .ok_or("scheduler actor capabilities exhausted")?;
             let heap_records_nz = heap_records
-                .and_then(|n| u16::try_from(n).ok())
-                .and_then(std::num::NonZeroU16::new);
+                .and_then(|n| u32::try_from(n).ok())
+                .and_then(std::num::NonZeroU32::new);
             let charge_bytes =
                 u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
             if let Some(reservation) = template_charge {

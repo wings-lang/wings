@@ -76,8 +76,8 @@ pub use host::drivers::{HostDrivers, SchedulerDrivers};
 pub const SLOT_PROBE_LAYOUT_BUCKETS: usize = 136; // heap slot probe layout buckets
 pub use heap::{
     ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,
-    HeapTableBreakdown, OverflowSnapshot, RecordHeap, RecordLayout, RecordValue, RootFrame,
-    ShadowRoots,
+    HeapTableBreakdown, MAX_RECORDS as MAX_HEAP_RECORDS, OverflowSnapshot, RecordHeap,
+    RecordLayout, RecordValue, RootFrame, ShadowRoots,
 };
 pub use host::hostcall::{
     CapabilityGrant, ClockCapability, HostCapability, HostCapabilityRegistry, HostcallContext,

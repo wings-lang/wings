@@ -17,8 +17,8 @@ macro_rules! serve_usage {
     ($prefix:literal) => {
         concat!(
             $prefix,
-            " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
-            " [--spawn-heap <Actor=1..=1024>]",
+            " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=65536>]",
+            " [--spawn-heap <Actor=1..=65536>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
             " [--message-nodes <1..=262144>] [--message-bytes <1..=4194304>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
@@ -34,7 +34,7 @@ macro_rules! serve_usage {
 }
 
 pub const USAGE: &str = serve_usage!(
-    "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime inspect <ip:port> [--token <token>] [--json]\n       wings-runtime serve --trusted <bundle-or-artifact>"
+    "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=65536>]\n       wings-runtime inspect <ip:port> [--token <token>] [--json]\n       wings-runtime serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
@@ -251,7 +251,11 @@ impl ParsedOptions {
                 );
             }
             b"--heap-records" if self.heap_records.is_none() => {
-                self.heap_records = Some(parse_bounded(value, 1..=1024, "--heap-records")?);
+                self.heap_records = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_HEAP_RECORDS,
+                    "--heap-records",
+                )?);
             }
             b"--spawn-heap" if is_serve => {
                 let (actor, raw) = std::str::from_utf8(value)
@@ -262,7 +266,11 @@ impl ParsedOptions {
                 if self.spawn_heaps.iter().any(|(name, _)| name == actor) {
                     return Err(format!("duplicate --spawn-heap for {actor}"));
                 }
-                let records = parse_bounded(raw.as_bytes(), 1..=1024, "--spawn-heap")?;
+                let records = parse_bounded(
+                    raw.as_bytes(),
+                    1..=wings_runtime::MAX_HEAP_RECORDS,
+                    "--spawn-heap",
+                )?;
                 self.spawn_heaps.push((actor.to_owned(), records));
             }
             b"--workers" if is_serve && self.workers.is_none() => {
@@ -686,7 +694,7 @@ mod tests {
                 b"--max-steps",
                 b"18446744073709551615",
                 b"--heap-records",
-                b"1024",
+                b"65536",
             ],
             vec![
                 b"run",
@@ -715,7 +723,7 @@ mod tests {
                 }
                 _ if values[3] == b"--max-steps" => {
                     assert_eq!(*max_steps, u64::MAX);
-                    assert_eq!(*heap_records, Some(1024));
+                    assert_eq!(*heap_records, Some(65536));
                 }
                 _ => {
                     assert_eq!(*max_steps, 0);
@@ -769,7 +777,7 @@ mod tests {
             ),
             (
                 b"--heap-records",
-                vec![b"0".as_slice(), b"1025", b"-1", b"", b"\xff"],
+                vec![b"0".as_slice(), b"65537", b"-1", b"", b"\xff"],
             ),
         ] {
             for value in values {

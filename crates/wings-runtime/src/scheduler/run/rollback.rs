@@ -281,7 +281,7 @@ mod tests {
             exec.take_claimed_image(
                 &owner_account,
                 &module,
-                owner_mailbox.inner.heap_records,
+                owner_mailbox.inner.heap_records(),
                 owner_mailbox.inner.shared.transfer_budget,
             )
             .expect("idle actor has image")
@@ -447,7 +447,7 @@ mod tests {
             exec.take_claimed_image(
                 &owner_account,
                 &module,
-                owner_mailbox.inner.heap_records,
+                owner_mailbox.inner.heap_records(),
                 owner_mailbox.inner.shared.transfer_budget,
             )
             .expect("idle actor has image")

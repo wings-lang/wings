@@ -701,4 +701,268 @@ mod tests {
         drop(heap);
         assert_eq!(runtime.used(), Resources::default());
     }
+
+    #[test]
+    fn large_heap_hibernate_remap_park_and_resume_preserve_capacity_and_quotas() {
+        use crate::heap::map::{
+            FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, fnv1a_finish, fnv1a_update,
+        };
+        use crate::heap::{MAX_RECORDS, PreparedMap, StoredMap};
+
+        let limits = Resources {
+            bytes: 32 << 20,
+            processes: 4,
+            messages: 32,
+            requests: 8,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant(limits).unwrap();
+        let process = tenant.process(limits).unwrap();
+        let shared = SharedAotLayouts::build(wings_abi::SchemaSet::new(
+            &[
+                wings_abi::RecordSchema {
+                    name: "$State".into(),
+                    fields: vec![
+                        ("label".into(), wings_abi::ValueType::StringRef),
+                        ("items".into(), wings_abi::ValueType::ListRef(0)),
+                        ("snap_a".into(), wings_abi::ValueType::MapRef(0)),
+                        ("snap_b".into(), wings_abi::ValueType::MapRef(0)),
+                    ],
+                },
+                wings_abi::RecordSchema {
+                    name: "Entry".into(),
+                    fields: vec![("v".into(), wings_abi::ValueType::Int)],
+                },
+            ],
+            &[wings_abi::ValueType::Int],
+            &[wings_abi::MapSchema {
+                key: wings_abi::ValueType::StringRef,
+                value: wings_abi::ValueType::RecordRef(1),
+            }],
+        ))
+        .unwrap();
+
+        let alloc_str = |h: &mut RecordHeap, text: &str| -> HeapRef {
+            let mut buf = h.prepare_bytes(text.len()).unwrap();
+            buf.as_mut_vec().extend_from_slice(text.as_bytes());
+            let mut pending = Some(buf);
+            let mut cursor = 0;
+            loop {
+                if let Some(r) = h
+                    .allocate_string_chunk(&mut pending, text.chars().count(), &mut cursor)
+                    .unwrap()
+                {
+                    return r;
+                }
+            }
+        };
+        let insert_map = |h: &mut RecordHeap,
+                          current: Option<HeapRef>,
+                          k_ref: HeapRef,
+                          k_text: &str,
+                          v_ref: HeapRef|
+         -> HeapRef {
+            let hash = fnv1a_finish(fnv1a_update(FNV_OFFSET, k_text.as_bytes()));
+            let prepared = {
+                let empty = StoredMap::empty(MAP_FLAG_KEY_STR | MAP_FLAG_VAL_REF);
+                let base = current.map(|r| h.map(r).unwrap()).unwrap_or(&empty);
+                let mut eq = |a: u64, b: u64| -> Result<bool, u32> {
+                    let ar = h.import_reference(a).map_err(|_| 1u32)?;
+                    let br = h.import_reference(b).map_err(|_| 1u32)?;
+                    Ok(h.string_view(ar).map_err(|_| 1u32)?.0
+                        == h.string_view(br).map_err(|_| 1u32)?.0)
+                };
+                PreparedMap::from_insert(
+                    base,
+                    MapEntry {
+                        hash,
+                        key: k_ref.encoded(),
+                        value: v_ref.encoded(),
+                    },
+                    &process,
+                    &mut eq,
+                )
+                .unwrap()
+            };
+            let mut pending = Some(prepared);
+            let mut cursor = 0;
+            loop {
+                if let Some(r) = h.allocate_map_chunk(&mut pending, &mut cursor).unwrap() {
+                    return r;
+                }
+            }
+        };
+        let lookup_map = |h: &RecordHeap, m_ref: HeapRef, k_text: &str| -> Option<i64> {
+            let hash = fnv1a_finish(fnv1a_update(FNV_OFFSET, k_text.as_bytes()));
+            let mut eq = |existing: u64, _probe: u64| -> Result<bool, u32> {
+                let er = h.import_reference(existing).map_err(|_| 1u32)?;
+                Ok(h.string_view(er).map_err(|_| 1u32)?.0 == k_text.as_bytes())
+            };
+            let enc = h.map(m_ref).unwrap().lookup(hash, 0, &mut eq).unwrap()?;
+            let v_ref = h.import_reference(enc).unwrap();
+            let RecordValue::Int(n) = h.get(v_ref, 0).unwrap() else {
+                panic!("expected Entry.v int");
+            };
+            Some(n)
+        };
+
+        let mut heap = AotHeap::new_with_shared_layouts(&process, MAX_RECORDS, &shared).unwrap();
+        assert_eq!(heap.stats().capacity, 2);
+        let state_layout = heap.named_layout(0).unwrap();
+        let entry_layout = heap.named_layout(1).unwrap();
+        let empty_list = heap
+            .heap
+            .allocate(heap.heap.layout_for_index(0), &[RecordValue::Unit])
+            .unwrap();
+
+        // Force growth to 4,096 slots with unreachable low-slot records so live state sits >= 2,200.
+        for i in 0..2_200i64 {
+            let _ = heap
+                .heap
+                .allocate(entry_layout, &[RecordValue::Int(i)])
+                .unwrap();
+        }
+        assert_eq!(heap.stats().capacity, 4_096);
+
+        let label = alloc_str(&mut heap.heap, "hibernated-large-state");
+        let mut list = empty_list;
+        for i in 0..5i64 {
+            list = heap
+                .heap
+                .allocate(
+                    heap.heap.layout_for_index(1),
+                    &[RecordValue::Int(i + 10), RecordValue::Ref(list)],
+                )
+                .unwrap();
+        }
+        let mut snap_a = None;
+        for i in 0..6i64 {
+            let kt = format!("k-{i}");
+            let k = alloc_str(&mut heap.heap, &kt);
+            let v = heap
+                .heap
+                .allocate(entry_layout, &[RecordValue::Int(i * 100 + 7)])
+                .unwrap();
+            snap_a = Some(insert_map(&mut heap.heap, snap_a, k, &kt, v));
+        }
+        let snap_a = snap_a.unwrap();
+        let kt_extra = "k-extra";
+        let k_extra = alloc_str(&mut heap.heap, kt_extra);
+        let v_extra = heap
+            .heap
+            .allocate(entry_layout, &[RecordValue::Int(999)])
+            .unwrap();
+        let snap_b = insert_map(&mut heap.heap, Some(snap_a), k_extra, kt_extra, v_extra);
+        let committed = heap
+            .heap
+            .allocate(
+                state_layout,
+                &[
+                    RecordValue::Ref(label),
+                    RecordValue::Ref(list),
+                    RecordValue::Ref(snap_a),
+                    RecordValue::Ref(snap_b),
+                ],
+            )
+            .unwrap();
+        heap.commit_typed(
+            wings_abi::ValueType::RecordRef(0),
+            committed.encoded() as i64,
+        )
+        .unwrap();
+
+        let bytes_before_hibernate = process.used().bytes;
+        assert!(heap.hibernate().unwrap());
+        let bytes_after_hibernate = process.used().bytes;
+        assert!(
+            heap.stats().capacity < 64,
+            "expected large heap to shrink below 64 slots, got {}",
+            heap.stats().capacity
+        );
+        assert!(
+            bytes_after_hibernate + 100_000 < bytes_before_hibernate,
+            "expected significant quota refund on hibernate ({bytes_before_hibernate} -> {bytes_after_hibernate})"
+        );
+
+        // Verify relocated committed state (string, list, and both shared maps).
+        let state_ref = heap.committed_ref().unwrap();
+        let RecordValue::Ref(lbl_ref) = heap.heap.get(state_ref, 0).unwrap() else {
+            panic!("expected label ref");
+        };
+        assert_eq!(
+            heap.heap.string_view(lbl_ref).unwrap().0,
+            b"hibernated-large-state"
+        );
+        let RecordValue::Ref(a_ref) = heap.heap.get(state_ref, 2).unwrap() else {
+            panic!("expected snap_a ref");
+        };
+        let RecordValue::Ref(b_ref) = heap.heap.get(state_ref, 3).unwrap() else {
+            panic!("expected snap_b ref");
+        };
+        for i in 0..6i64 {
+            let kt = format!("k-{i}");
+            assert_eq!(lookup_map(&heap.heap, a_ref, &kt), Some(i * 100 + 7));
+            assert_eq!(lookup_map(&heap.heap, b_ref, &kt), Some(i * 100 + 7));
+        }
+        assert_eq!(lookup_map(&heap.heap, a_ref, kt_extra), None);
+        assert_eq!(lookup_map(&heap.heap, b_ref, kt_extra), Some(999));
+
+        // Clear to a compact parkable state, hibernate, park into DormantHeap, and resume.
+        let empty_str = alloc_str(&mut heap.heap, "");
+        let empty_map = {
+            let mut pending = Some(PreparedMap::empty(MAP_FLAG_KEY_STR | MAP_FLAG_VAL_REF));
+            let mut cursor = 0;
+            loop {
+                if let Some(r) = heap
+                    .heap
+                    .allocate_map_chunk(&mut pending, &mut cursor)
+                    .unwrap()
+                {
+                    break r;
+                }
+            }
+        };
+        let cleared = heap
+            .heap
+            .allocate(
+                state_layout,
+                &[
+                    RecordValue::Ref(empty_str),
+                    RecordValue::Ref(empty_list),
+                    RecordValue::Ref(empty_map),
+                    RecordValue::Ref(empty_map),
+                ],
+            )
+            .unwrap();
+        heap.commit_typed(wings_abi::ValueType::RecordRef(0), cleared.encoded() as i64)
+            .unwrap();
+        assert!(heap.hibernate().unwrap());
+        let parked_committed = heap.committed_encoded().unwrap();
+        let bytes_before_park = process.used().bytes;
+        let mut dormant = heap.park().expect("cleared large-max heap should park");
+        drop(heap);
+        // Parking keeps the exact prepaid quota consistent across park -> resume.
+        assert_eq!(process.used().bytes, bytes_before_park);
+
+        let mut resumed = AotHeap::resume(&mut dormant, &process, &shared).unwrap();
+        assert_eq!(resumed.committed_encoded(), Some(parked_committed));
+        assert_eq!(process.used().bytes, bytes_before_park);
+
+        // Resumed heap retained its 65,536 max_capacity and can grow past 1,024 slots again.
+        let mut chain = resumed.committed_ref().unwrap();
+        for i in 0..1_500i64 {
+            chain = resumed
+                .heap
+                .allocate(
+                    resumed.heap.layout_for_index(1),
+                    &[RecordValue::Int(i), RecordValue::Ref(chain)],
+                )
+                .unwrap();
+        }
+        assert_eq!(resumed.stats().capacity, 2_048);
+        assert!(resumed.stats().allocated > 1_500);
+
+        drop((resumed, dormant, process, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+    }
 }

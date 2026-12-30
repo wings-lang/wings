@@ -593,7 +593,7 @@ fn heap_initialization_rejections_release_every_reservation() {
     let pool = StackPool::new_accounted(&tenant, 1, 0).unwrap();
     let bound = pool.for_process(&account).unwrap();
     let baseline = runtime.used();
-    for capacity in [0, 1025, usize::MAX] {
+    for capacity in [0, crate::MAX_HEAP_RECORDS + 1, usize::MAX] {
         assert!(
             module()
                 .instantiate_with_heap(&bound, &account, capacity)
