@@ -2,8 +2,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use super::map::{
-    FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, NodeKind, fnv1a_finish, fnv1a_update,
-    hash_scalar_key,
+    MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, MapHashSeed, NodeKind, hash_scalar_key,
+    hash_str_key,
 };
 use super::*;
 
@@ -94,7 +94,7 @@ fn alloc_string(heap: &mut RecordHeap, text: &str) -> HeapRef {
 }
 
 fn hash_str(text: &str) -> u64 {
-    fnv1a_finish(fnv1a_update(FNV_OFFSET, text.as_bytes()))
+    hash_str_key(MapHashSeed::from_u64(0), text.as_bytes())
 }
 
 fn verify_traversal_and_bench_scalar(

@@ -241,9 +241,9 @@ impl Scheduler {
             .next_power_of_two();
         let thread_bytes = config.workers
             * (THREAD_STACK + 65536 + local_slots * std::mem::size_of::<Option<run::Running>>());
-        let network_pools = usize::from(config.drivers.network.is_some())
-            + usize::from(config.drivers.inbound.is_some());
-        let thread_bytes = thread_bytes + network_pools * (config.io_workers - 1) * THREAD_STACK;
+        let has_network_pool = config.drivers.network.is_some() || config.drivers.inbound.is_some();
+        let thread_bytes =
+            thread_bytes + usize::from(has_network_pool) * (config.io_workers - 1) * THREAD_STACK;
         let threads_charge = tenant.reserve(Resources {
             bytes: thread_bytes as u64,
             ..Resources::default()
@@ -303,6 +303,9 @@ impl Scheduler {
             slot_pool: slot_pool.clone(),
             contention_observation: contention_observation.clone(),
             transfer_budget: config.transfer_budget,
+            map_hash_seed: config
+                .map_hash_seed
+                .map(crate::heap::map::MapHashSeed::from_u64),
         });
         let host_capabilities = config
             .drivers

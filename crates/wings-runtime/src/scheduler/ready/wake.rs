@@ -71,6 +71,9 @@ impl RunQueues {
                         && let Some(acquired) = self.try_acquire_mailbox(worker, mailbox)
                     {
                         if idx + 1 < count {
+                            for item in stolen[idx + 1..count].iter().flatten() {
+                                item.set_queued_worker(worker);
+                            }
                             self.queues[worker].push_batch(
                                 &mut stolen[idx + 1..count],
                                 &self.ready_mask,
@@ -104,6 +107,74 @@ impl RunQueues {
         None
     }
 
+    pub(super) fn try_acquire_mailbox(
+        &self,
+        worker: usize,
+        mailbox: SharedMailbox,
+    ) -> Option<run::AcquiredActor> {
+        let mut exec = mailbox.exec_lock();
+        exec.set_queued(false);
+        if exec.retired()
+            || mailbox.is_stopping()
+            || self.closed.load(Ordering::Acquire)
+            || exec.owner().is_some()
+        {
+            if exec.owner().is_none() {
+                mailbox.set_active_or_queued(false);
+            }
+            return None;
+        }
+        if mailbox.owner_is_empty() && !mailbox.release_active_if_empty_owner(false) {
+            return None;
+        }
+        exec.set_owner(Some(worker));
+        if exec.last_worker() != Some(worker) {
+            if exec.last_worker().is_some() {
+                exec.record_migration();
+            }
+            exec.set_last_worker(Some(worker));
+        }
+        let image = exec
+            .take_claimed_image_for(&mailbox.inner)
+            .expect("unowned actor image");
+        drop(exec);
+        self.inc_active(worker);
+        Some(run::AcquiredActor { image, mailbox })
+    }
+
+    pub(in crate::scheduler) fn remove_ready_mailbox(&self, mailbox: &SharedMailbox) {
+        let target = Arc::as_ptr(&mailbox.inner);
+        let finish = |removed: SharedMailbox| {
+            let mut exec = removed.exec_lock();
+            exec.set_queued(false);
+            if exec.owner().is_none() {
+                removed.set_active_or_queued(false);
+            }
+        };
+        let hint = mailbox
+            .queued_worker_hint()
+            .filter(|&w| w < self.queues.len());
+        if let Some(worker) = hint {
+            let bit = 1u32 << worker;
+            if let Some(removed) = self.queues[worker].remove_mailbox(target, &self.ready_mask, bit)
+            {
+                finish(removed);
+                return;
+            }
+        }
+        for (worker, queue) in self.queues.iter().enumerate() {
+            if Some(worker) == hint {
+                continue;
+            }
+            let bit = 1u32 << worker;
+            if let Some(removed) = queue.remove_mailbox(target, &self.ready_mask, bit) {
+                finish(removed);
+                return;
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(in crate::scheduler) fn remove_ready_slot(&self, slot: usize) {
         for (worker, queue) in self.queues.iter().enumerate() {
             let bit = 1u32 << worker;

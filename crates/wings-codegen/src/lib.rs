@@ -27,6 +27,7 @@ mod body;
 mod constfold;
 mod direct;
 mod emit;
+mod frame_patch;
 mod inline;
 mod json_scalar;
 mod llvm;
@@ -37,6 +38,7 @@ mod value_flow;
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};
 use emit::fail_if;
+use frame_patch::{ActorMetaPlan, HandlerMetaTarget, patch_direct_meta};
 use prepare::{PreparedActor, PreparedBody};
 
 pub const MAX_SCALAR_FRAME_BYTES: u32 = 64 * 1024;
@@ -176,10 +178,10 @@ fn write_artifact_files(
 type LiteralPool = std::collections::HashMap<Vec<u8>, DataId>;
 
 /// LLVM cannot report the final frame until register allocation and prologue
-/// insertion. Compile once to measure PEI-final frames, then rebuild with
-/// those exact values in managed stack probes and direct-stack summaries.
-/// Function sets can change when a measured inline leaf exceeds the 4 KiB
-/// eligibility margin, so iterate until both the set and frames are stable.
+/// insertion. Emit once, validate PEI-final frame limits, and backfill the
+/// read-only stack-threshold table and `direct_meta` directly in `.rodata`
+/// whenever no inline leaf exceeded the 4 KiB eligibility margin; only retry
+/// compilation when inline rejections change the emitted function set.
 fn compile_with_frame_feedback(
     actors: &[PreparedActor],
     max_frame_bytes: u32,
@@ -198,17 +200,25 @@ fn compile_with_frame_feedback(
             module.enable_debug_info(source_files)?;
         }
         let mut literal_pool = LiteralPool::new();
+        let mut meta_plans = Vec::with_capacity(actors.len());
         for actor in actors {
-            compile_actor_into_module(
+            let plan = compile_actor_into_module(
                 &mut module,
                 actor,
                 max_frame_bytes,
                 inline_frame_bytes,
                 &mut literal_pool,
             )?;
+            meta_plans.push(plan);
         }
-        let emission = module.finish().emit()?;
+        let mut emission = module.finish().emit()?;
         if !emission.needs_retry {
+            patch_direct_meta(
+                actors,
+                &meta_plans,
+                &emission.frames,
+                emission.bytes.as_mut_slice(),
+            )?;
             return Ok(emission.bytes);
         }
         if pass + 1 == MAX_FRAME_PASSES {
@@ -226,12 +236,13 @@ fn compile_actor_into_module(
     max_frame_bytes: u32,
     inline_frame_bytes: u32,
     literal_pool: &mut LiteralPool,
-) -> Result<(), String> {
+) -> Result<ActorMetaPlan, String> {
     let actor_index = actor.index;
     let proc_symbol = |idx: usize| format!("wings_actor_{actor_index}_fn_{idx}");
     let init_symbol = initializer_symbol(actor_index);
     let meta_symbol = direct_meta_symbol(actor_index);
     let mut procedures = Vec::with_capacity(actor.procedures.len());
+    let mut proc_body_symbols = Vec::with_capacity(actor.procedures.len());
     for (index, procedure) in actor.procedures.iter().enumerate() {
         let mut proc_sig = module.make_signature();
         proc_sig.managed_context = true;
@@ -241,6 +252,7 @@ fn compile_actor_into_module(
             .declare_function(&proc_symbol(index), Linkage::Local, &proc_sig)
             .map_err(|error| error.to_string())?;
         procedures.push(func_id);
+        proc_body_symbols.push(format!("{}_body", proc_symbol(index)));
     }
     let mut procedure_frames = Vec::with_capacity(procedures.len());
     for (index, procedure) in actor.procedures.iter().enumerate() {
@@ -289,9 +301,10 @@ fn compile_actor_into_module(
         },
     )?;
     let mut direct_meta_bytes = Vec::with_capacity(actor.handlers.len() * 16);
+    let mut handler_targets = Vec::with_capacity(actor.handlers.len());
     for (index, handler) in actor.handlers.iter().enumerate() {
         let h_sym = handler_symbol(actor_index, index);
-        let (_, entry_frame) = compile_function(
+        let (_, entry_frame, entry_symbol) = compile_function(
             module,
             &h_sym,
             handler,
@@ -323,6 +336,10 @@ fn compile_actor_into_module(
         } else {
             None
         };
+        handler_targets.push(HandlerMetaTarget {
+            entry_symbol,
+            direct_symbol: direct_id.is_some().then_some(d_sym),
+        });
         let summary_frame = direct_id
             .and_then(|identifier| identifier.frame_hint)
             .unwrap_or(entry_frame);
@@ -349,7 +366,11 @@ fn compile_actor_into_module(
     module
         .define_data(meta_id, &meta_data)
         .map_err(|error| error.to_string())?;
-    Ok(())
+    Ok(ActorMetaPlan {
+        actor_index,
+        proc_body_symbols,
+        handlers: handler_targets,
+    })
 }
 
 struct ProcedureSpec {
@@ -407,11 +428,15 @@ fn compile_procedure(
     parameters.truncate(arity);
     let fail_stack = builder.create_block();
     builder.set_cold_block(fail_stack);
+    let (threshold_global, threshold_offset) = module.alloc_frame_probe(body, ENTRY_STACK_MARGIN);
+    let required_bytes = builder
+        .ins()
+        .load_volatile_u64(threshold_global, threshold_offset);
     body::frame::emit_entry_stack_check(
         &mut builder,
         pointer_type,
         context_ptr,
-        frame_bytes + ENTRY_STACK_MARGIN,
+        required_bytes,
         fail_stack,
     );
     builder.ins().return_call(body, &parameters);
@@ -443,7 +468,7 @@ fn compile_function(
     prepared: &PreparedBody,
     spec: HandlerSpec,
     body_ctx: &mut body::BodyContext<'_>,
-) -> Result<(FuncId, u32), String> {
+) -> Result<(FuncId, u32, String), String> {
     let HandlerSpec {
         max_frame_bytes,
         inline_frame_bytes,
@@ -466,7 +491,11 @@ fn compile_function(
             body_ctx,
         )?
     {
-        return Ok((identifier, frame_bytes + ENTRY_STACK_MARGIN));
+        return Ok((
+            identifier,
+            frame_bytes + ENTRY_STACK_MARGIN,
+            name.to_owned(),
+        ));
     }
     let (body, frame_bytes) = compile_body(
         module,
@@ -507,11 +536,15 @@ fn compile_function(
     let parameters = builder.block_params(entry).to_vec();
     let fail_stack = builder.create_block();
     builder.set_cold_block(fail_stack);
+    let (threshold_global, threshold_offset) = module.alloc_frame_probe(body, ENTRY_STACK_MARGIN);
+    let required_bytes = builder
+        .ins()
+        .load_volatile_u64(threshold_global, threshold_offset);
     body::frame::emit_entry_stack_check(
         &mut builder,
         pointer_type,
         parameters[5],
-        frame_bytes + ENTRY_STACK_MARGIN,
+        required_bytes,
         fail_stack,
     );
     builder.ins().return_call(
@@ -542,7 +575,11 @@ fn compile_function(
         FramePolicy::Reject,
     );
     module.clear_context(&mut context);
-    Ok((identifier, frame_bytes + ENTRY_STACK_MARGIN))
+    Ok((
+        identifier,
+        frame_bytes + ENTRY_STACK_MARGIN,
+        format!("{name}_body"),
+    ))
 }
 
 #[cfg(test)]
@@ -632,6 +669,77 @@ mod frame_feedback_tests {
                 .as_ref()
                 .windows(body_symbol.len())
                 .any(|window| window == body_symbol)
+        );
+    }
+
+    #[test]
+    fn single_pass_backfills_readonly_frame_thresholds_and_direct_meta() {
+        let program = Program {
+            source_files: Vec::new(),
+            schemas: wings_abi::TypeSchemas::default(),
+            external_actors: Vec::new(),
+            name: "SinglePass".into(),
+            state: ValueType::Int,
+            init_parameters: Vec::new(),
+            init_source_parameters: None,
+            native: vec![],
+            capabilities: vec![],
+            supervisor: None,
+            functions: Vec::new(),
+            initializer: Function {
+                instructions: vec![
+                    instruction(ValueType::Int, Operation::Constant(0)),
+                    instruction(ValueType::Unit, Operation::Constant(0)),
+                ],
+                state: 0,
+                reply: 1,
+            },
+            handlers: vec![Handler {
+                name: "Inc".into(),
+                public: true,
+                source_line: None,
+                kind: wings_abi::HandlerKind::Request,
+                parameters: vec![("delta".into(), ValueType::Int)],
+                reply: Some(ValueType::Int),
+                source_parameters: None,
+                context: Vec::new(),
+                completion: None,
+                function: Function {
+                    instructions: vec![
+                        instruction(ValueType::Int, Operation::State),
+                        instruction(ValueType::Int, Operation::Argument(0)),
+                        instruction(ValueType::Int, Operation::Binary(Operator::Add, 0, 1)),
+                    ],
+                    state: 2,
+                    reply: 2,
+                },
+            }],
+        };
+
+        let actor = PreparedActor::new(&program, 0).unwrap();
+        let object =
+            compile_with_frame_feedback(&[actor], MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)
+                .unwrap();
+        let bytes = object.as_ref();
+
+        // Read-only threshold table must be backfilled with >= ENTRY_STACK_MARGIN.
+        let (thresh_off, thresh_avail) =
+            wings_artifact::find_rodata_symbol_file_range(bytes, "wings_frame_thresholds").unwrap();
+        assert!(thresh_avail >= 16);
+        let init_thresh = u64::from_le_bytes(bytes[thresh_off..thresh_off + 8].try_into().unwrap());
+        let handler_thresh =
+            u64::from_le_bytes(bytes[thresh_off + 8..thresh_off + 16].try_into().unwrap());
+        assert!(init_thresh >= u64::from(ENTRY_STACK_MARGIN));
+        assert!(handler_thresh >= u64::from(ENTRY_STACK_MARGIN));
+
+        // Direct metadata must be backfilled with non-zero base_steps for the pure scalar handler.
+        let (meta_off, meta_avail) =
+            wings_artifact::find_rodata_symbol_file_range(bytes, &direct_meta_symbol(0)).unwrap();
+        assert!(meta_avail >= 16);
+        let base_steps = u64::from_le_bytes(bytes[meta_off..meta_off + 8].try_into().unwrap());
+        assert!(
+            base_steps > 0,
+            "expected non-zero backfilled direct_meta base_steps"
         );
     }
 }

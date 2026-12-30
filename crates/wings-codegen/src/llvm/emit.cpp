@@ -51,7 +51,7 @@ void *wings_llvm_emit_object(
     const char *const *names,
     std::size_t function_count,
     std::uint64_t *frame_sizes,
-    const std::uint8_t **object_data,
+    std::uint8_t **object_data,
     std::size_t *object_size,
     const char **error) {
   *object_data = nullptr;
@@ -113,7 +113,7 @@ void *wings_llvm_emit_object(
     *error = "LLVM produced an empty object";
     return nullptr;
   }
-  *object_data = reinterpret_cast<const std::uint8_t *>(object->data());
+  *object_data = reinterpret_cast<std::uint8_t *>(object->data());
   *object_size = object->size();
   return object.release();
 }

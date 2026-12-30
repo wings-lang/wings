@@ -324,6 +324,7 @@ impl RunQueues {
     }
 
     pub(in crate::scheduler) fn push_and_wake(&self, worker: usize, mailbox: SharedMailbox) {
+        mailbox.set_queued_worker(worker);
         let bit = 1u32 << worker;
         let (was_empty, congested) = self.queues[worker].push(mailbox, &self.ready_mask, bit);
         if was_empty {
@@ -359,12 +360,16 @@ impl RunQueues {
         let count =
             self.queues[worker].take_ordinary_batch(&mut batch, &self.ready_mask, 1 << worker);
         if count != 0 {
+            for item in batch[..count].iter().flatten() {
+                item.set_queued_worker(peer);
+            }
             target.push_batch(&mut batch[..count], &self.ready_mask, 1 << peer);
             self.changed.wake_bits_seqcst(1 << peer);
         }
     }
 
     fn push_lifo_and_wake(&self, worker: usize, mailbox: SharedMailbox) {
+        mailbox.set_queued_worker(worker);
         let bit = 1u32 << worker;
         let (was_empty, congested) = self.queues[worker].push_lifo(mailbox, &self.ready_mask, bit);
         if was_empty {
@@ -380,6 +385,7 @@ impl RunQueues {
         worker: usize,
         mailbox: SharedMailbox,
     ) {
+        mailbox.set_queued_worker(worker);
         let queue = &self.queues[worker];
         if let Err(mailbox) = queue.try_push_request(mailbox) {
             return self.push_and_wake(worker, mailbox);
@@ -416,6 +422,7 @@ impl RunQueues {
         worker: usize,
         mailbox: SharedMailbox,
     ) -> WakeSignal {
+        mailbox.set_queued_worker(worker);
         let bit = 1u32 << worker;
         let (_, congested) = self.queues[worker].push(mailbox, &self.ready_mask, bit);
         if congested {
@@ -569,41 +576,6 @@ impl RunQueues {
         drop(exec);
         let worker = self.select_worker(slot_index, last_worker, true);
         self.push_deferred(worker, mailbox)
-    }
-
-    pub(super) fn try_acquire_mailbox(
-        &self,
-        worker: usize,
-        mailbox: SharedMailbox,
-    ) -> Option<run::AcquiredActor> {
-        let mut exec = mailbox.exec_lock();
-        exec.set_queued(false);
-        if exec.retired()
-            || mailbox.is_stopping()
-            || self.closed.load(Ordering::Acquire)
-            || exec.owner().is_some()
-        {
-            if exec.owner().is_none() {
-                mailbox.set_active_or_queued(false);
-            }
-            return None;
-        }
-        if mailbox.owner_is_empty() && !mailbox.release_active_if_empty_owner(false) {
-            return None;
-        }
-        exec.set_owner(Some(worker));
-        if exec.last_worker() != Some(worker) {
-            if exec.last_worker().is_some() {
-                exec.record_migration();
-            }
-            exec.set_last_worker(Some(worker));
-        }
-        let image = exec
-            .take_claimed_image_for(&mailbox.inner)
-            .expect("unowned actor image");
-        drop(exec);
-        self.inc_active(worker);
-        Some(run::AcquiredActor { image, mailbox })
     }
 }
 

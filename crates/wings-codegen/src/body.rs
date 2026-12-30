@@ -418,7 +418,15 @@ pub(super) fn try_compile_inline_body(
     };
     parameters.truncate(visible_parameters);
     if matches!(kind, BodyKind::InlineLeafHandler { .. }) {
-        frame::emit_inline_stack_probe(&mut builder, pointer_type, context_ptr, identifier);
+        let (threshold_global, threshold_offset) =
+            module.alloc_frame_probe(identifier, ENTRY_STACK_MARGIN);
+        frame::emit_inline_stack_probe(
+            &mut builder,
+            pointer_type,
+            context_ptr,
+            threshold_global,
+            threshold_offset,
+        );
     }
     let control_ptr = builder.ins().load(
         pointer_type,

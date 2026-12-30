@@ -5,7 +5,9 @@ use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use wings_project::{MANIFEST, Project, read_source_bounded};
-use wings_sema::module::{EditorIndex, ModuleSymbols, analyze_project_with};
+use wings_sema::module::{
+    EditorIndex, ModuleParseCache, ModuleSymbols, analyze_project_with_cache,
+};
 use wings_sema::{ModuleDiagnostic, Symbol};
 use wings_source::{Diagnostic, SourceFile, Span};
 
@@ -33,10 +35,15 @@ pub(super) struct Graph {
 }
 
 impl Graph {
-    pub fn new(entry: &Path, project: Project, buffers: &BTreeMap<PathBuf, Buffer>) -> Self {
+    pub fn new(
+        entry: &Path,
+        project: Project,
+        buffers: &BTreeMap<PathBuf, Buffer>,
+        parse_cache: &mut ModuleParseCache,
+    ) -> Self {
         let mut index = EditorIndex::default();
         let mut watched = HashSet::new();
-        let mut result = analyze_project_with(
+        let mut result = analyze_project_with_cache(
             entry,
             &project,
             |path| {
@@ -59,6 +66,7 @@ impl Graph {
                 }
                 read_source_bounded(path)
             },
+            parse_cache,
             Some(&mut index),
         );
         let documents = index
@@ -171,6 +179,7 @@ pub(super) struct Workspace {
     pub buffers: BTreeMap<PathBuf, Buffer>,
     pub graphs: BTreeMap<PathBuf, Graph>,
     projects: HashMap<PathBuf, CachedProject>,
+    parse_cache: ModuleParseCache,
     published: BTreeMap<String, Vec<Value>>,
     #[cfg(test)]
     discover_calls: usize,
@@ -257,7 +266,7 @@ impl Workspace {
                     {
                         self.graph_rebuilds += 1;
                     }
-                    Graph::new(root, project.clone(), &self.buffers)
+                    Graph::new(root, project.clone(), &self.buffers, &mut self.parse_cache)
                 });
                 if let Some(document) = graph.documents.get(path) {
                     if let Err(error) = &config {
@@ -618,5 +627,72 @@ mod tests {
             !diag_codes(&deleted, &main_uri).is_empty(),
             "deleting wings.json must invalidate package resolution"
         );
+    }
+
+    #[test]
+    fn parse_cache_reuses_unchanged_modules_and_tracks_live_edits_with_bounded_capacity() {
+        let root = TempDir::new("parse-cache");
+        let dir = &root.0;
+        let helper_a = dir.join("helper_a.wings");
+        let helper_b = dir.join("helper_b.wings");
+        let main_path = dir.join("main.wings");
+
+        fs::write(&helper_a, "pub fn one() -> int => 1\n").unwrap();
+        fs::write(&helper_b, "pub fn two() -> int => 2\n").unwrap();
+        let main_v1 = "import \"./helper_a\" { one }\nimport \"./helper_b\" { two }\nactor Main { pub on run -> int => one() + two() }\n";
+        fs::write(&main_path, main_v1).unwrap();
+
+        let main_uri = uri::file_uri(&main_path);
+        let mut ws = Workspace::default();
+        ws.buffers.insert(
+            main_path.clone(),
+            Buffer {
+                uri: main_uri.clone(),
+                version: 1,
+                text: main_v1.into(),
+            },
+        );
+        let initial = ws.refresh(Some(&main_uri));
+        assert!(diag_codes(&initial, &main_uri).is_empty(), "{initial:?}");
+        assert_eq!(ws.parse_cache.misses(), 3);
+        assert_eq!(ws.parse_cache.hits(), 0);
+
+        // Edit only `main.wings`: unchanged `helper_a` and `helper_b` must hit AST cache.
+        let main_v2 = "import \"./helper_a\" { one }\nimport \"./helper_b\" { two }\nactor Main { pub on run -> int => one() + two() + 10 }\n";
+        let buf = ws.buffers.get_mut(&main_path).unwrap();
+        buf.version = 2;
+        buf.text = main_v2.into();
+        let edited = ws.refresh(Some(&main_uri));
+        assert!(diag_codes(&edited, &main_uri).is_empty(), "{edited:?}");
+        assert_eq!(
+            ws.parse_cache.misses(),
+            4,
+            "only the edited main module should be re-parsed"
+        );
+        assert_eq!(
+            ws.parse_cache.hits(),
+            2,
+            "both unchanged helper modules must hit the AST parse cache"
+        );
+        let (_, doc) = ws.get(&main_uri).unwrap();
+        assert_eq!(doc.source.text(), main_v2);
+
+        // Introduce a type error in `main.wings` and confirm diagnostics reflect latest buffer.
+        let main_v3 = "import \"./helper_a\" { one }\nimport \"./helper_b\" { two }\nactor Main { pub on run -> int => \"bad\" }\n";
+        let buf = ws.buffers.get_mut(&main_path).unwrap();
+        buf.version = 3;
+        buf.text = main_v3.into();
+        let errored = ws.refresh(Some(&main_uri));
+        assert!(!diag_codes(&errored, &main_uri).is_empty());
+        assert_eq!(ws.parse_cache.misses(), 5);
+        assert_eq!(ws.parse_cache.hits(), 4);
+
+        // Verify bounded cache capacity evicts oldest entries.
+        let mut small = ModuleParseCache::new(2);
+        let _ = small.parse(Path::new("a.wings"), "pub fn a() -> int => 1");
+        let _ = small.parse(Path::new("b.wings"), "pub fn b() -> int => 2");
+        assert_eq!(small.len(), 2);
+        let _ = small.parse(Path::new("c.wings"), "pub fn c() -> int => 3");
+        assert_eq!(small.len(), 2);
     }
 }

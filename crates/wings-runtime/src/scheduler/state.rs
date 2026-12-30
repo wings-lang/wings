@@ -127,7 +127,7 @@ impl State {
             queued
         };
         if was_queued {
-            self.run_queues.remove_ready_slot(pid.slot as usize);
+            self.run_queues.remove_ready_mailbox(&actor.mailbox);
         }
         // Retire the slot permanently once its generation would leave the
         // capability field, so no stale capability can ever match again.

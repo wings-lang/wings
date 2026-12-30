@@ -63,6 +63,11 @@ pub(crate) struct AsyncJobRequest<'a> {
     pub payload: &'a [u8],
 }
 
+pub(crate) trait NetPoolShutdown: Send + Sync {
+    fn as_any(&self) -> &(dyn std::any::Any + Send + Sync);
+    fn shutdown(&self);
+}
+
 pub(crate) trait NetworkDriver: Send + Sync {
     fn bind(&self) -> Arc<dyn ConnectionSet>;
     fn bind_with_policy(&self, _policy: crate::OutboundTcpPolicy) -> Arc<dyn ConnectionSet> {
@@ -155,6 +160,7 @@ impl Drop for JobInflightGuard {
 struct DriverInner {
     network: Option<Box<dyn NetworkDriver>>,
     inbound: Option<Box<dyn NetworkDriver>>,
+    net_pool: Mutex<Option<Arc<dyn NetPoolShutdown>>>,
     ports: RwLock<BTreeMap<String, crate::host::port::PortConfig>>,
     config: AsyncDriverConfig,
     capabilities: RwLock<BTreeMap<String, Arc<dyn AsyncHostCapability>>>,
@@ -200,6 +206,7 @@ impl AsyncDriver {
             inner: Arc::new(DriverInner {
                 network: network.map(|create| create(max_inflight)),
                 inbound: inbound.map(|create| create(inbound_max_sockets)),
+                net_pool: Mutex::new(None),
                 ports: RwLock::new(BTreeMap::new()),
                 config: AsyncDriverConfig {
                     workers,
@@ -285,6 +292,24 @@ impl AsyncDriver {
 
     pub(crate) fn io_workers(&self) -> usize {
         self.inner.config.io_workers
+    }
+
+    pub(crate) fn shared_net_pool(
+        &self,
+        init: impl FnOnce() -> Arc<dyn NetPoolShutdown>,
+    ) -> Option<Arc<dyn NetPoolShutdown>> {
+        if self.inner.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut guard = self
+            .inner
+            .net_pool
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if self.inner.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(Arc::clone(guard.get_or_insert_with(init)))
     }
 
     pub(crate) fn inflight(&self) -> usize {
@@ -491,6 +516,15 @@ impl AsyncDriver {
         }
         if let Some(inbound) = &self.inner.inbound {
             inbound.shutdown();
+        }
+        let net_pool = self
+            .inner
+            .net_pool
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        if let Some(pool) = net_pool {
+            pool.shutdown();
         }
         self.inner.local_lane.join_all();
         self.inner.port_lane.join_all();

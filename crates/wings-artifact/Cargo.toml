@@ -13,6 +13,7 @@ publish.workspace = true
 wings-abi.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "macho", "std", "unaligned"] }
 
 [lints]
 workspace = true

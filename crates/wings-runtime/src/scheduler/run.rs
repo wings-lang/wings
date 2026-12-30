@@ -1,6 +1,7 @@
 mod fast;
 mod lifecycle;
 mod rollback;
+mod spin;
 mod worker;
 pub use worker::LocalWorker;
 use worker::{Turn, Worker};
@@ -8,6 +9,7 @@ use worker::{Turn, Worker};
 use fast::run_fast_claim;
 use lifecycle::{FinishContext, finish, finish_claimed_process, finish_process, start};
 use rollback::rollback_failed_start;
+use spin::{AdaptiveSpin, PEER_SPIN_WINDOW};
 
 use super::locks::LockPhase;
 use super::ready::{WAKE_GLOBAL_BIT, WakeSignal};
@@ -18,12 +20,6 @@ use crate::timer::SharedTimerHandle;
 use crate::{ExecutionStatus, PreemptionToken, RequestOutcome, ScalarProcess, ScalarTask};
 use std::collections::VecDeque;
 
-const MIN_SPIN_WINDOW: Duration = Duration::from_micros(25);
-const INITIAL_SPIN_WINDOW: Duration = Duration::from_micros(60);
-const PEER_SPIN_WINDOW: Duration = Duration::from_micros(25);
-const MAX_SOLO_SPIN_WINDOW: Duration = Duration::from_micros(1500);
-const SOLO_SPIN_GROW_STEP: Duration = Duration::from_micros(250);
-const SOLO_SPIN_DECAY_IDLE: Duration = Duration::from_micros(3000);
 const IDLE_PARK_TIMEOUT: Duration = Duration::from_millis(50);
 const SIBLING_BATCH_THRESHOLD: usize = 4;
 const MAX_BACKLOG_BATCH: usize = 64;
@@ -153,11 +149,10 @@ pub(super) fn worker(
     };
     // `hot` marks that work ran since the last park attempt; the spin deadline
     // is computed lazily when the loop actually goes idle so the per-message
-    // path does not pay a clock read. `spin_window` adapts BEAM-style between
-    // `MIN_SPIN_WINDOW` (idle) and `MAX_SPIN_WINDOW` (steady medium traffic).
-    let max_spin = shared.config.max_spin.min(MAX_SOLO_SPIN_WINDOW);
-    let min_spin = MIN_SPIN_WINDOW.min(max_spin);
-    let mut spin_window = INITIAL_SPIN_WINDOW.min(max_spin);
+    // path does not pay a clock read. `spin` adapts BEAM-style between
+    // `MIN_SPIN_WINDOW` (idle) and `max_spin` (steady medium traffic), while
+    // aborting immediately if a wall-clock jump indicates OS/hypervisor stall.
+    let mut spin = AdaptiveSpin::new(shared.config.max_spin);
     let watch = (1u32 << index) | WAKE_GLOBAL_BIT;
     loop {
         let attempted = match worker.turn(MAX_BACKLOG_BATCH) {
@@ -166,20 +161,11 @@ pub(super) fn worker(
             Turn::Idle { attempted } => attempted,
         };
         let bit = 1u32 << index;
-        if !attempted && worker.hot && !spin_window.is_zero() {
+        let mut spun = Duration::ZERO;
+        if !attempted && worker.hot && spin.is_enabled() {
             crate::allocator::flush_current_thread_stats();
             let mut solo = shared.run_queues.is_solo_awake(index);
-            // Lower-index workers (`index < 4`) form the compact active prefix
-            // that absorbs bursts without park/unpark churn; higher-index
-            // overflow workers park immediately once their queue drains so they
-            // don't burn cores or fragment actor affinity under moderate traffic.
-            let window = if solo {
-                spin_window
-            } else if index < 4 {
-                PEER_SPIN_WINDOW.min(spin_window)
-            } else {
-                Duration::ZERO
-            };
+            let window = spin.window_for(solo, index);
             if window.is_zero() {
                 worker.hot = false;
             } else {
@@ -210,8 +196,13 @@ pub(super) fn worker(
                     if has_ready_work() {
                         break;
                     }
+                    let prev = now;
                     now = Instant::now();
                     if shared.run_queues.timer_due_at(now) {
+                        break;
+                    }
+                    if spin.observe_step(prev, now) {
+                        worker.hot = false;
                         break;
                     }
                     if solo && !shared.run_queues.is_solo_awake(index) {
@@ -226,8 +217,10 @@ pub(super) fn worker(
                     }
                 }
                 if has_ready_work() || shared.run_queues.timer_due_at(now) {
+                    spin.on_spin_hit();
                     continue;
                 }
+                spun = now.saturating_duration_since(spin_start);
             }
         }
         shared.run_queues.changed.mark_parked(bit);
@@ -278,14 +271,7 @@ pub(super) fn worker(
                     || shared.run_queues.timer_due()
                     || shared.run_queues.closed.load(Ordering::Acquire);
                 if woke_for_work || attempted {
-                    let parked = park_start.elapsed();
-                    if woke_for_work && parked < max_spin {
-                        spin_window = spin_window
-                            .saturating_add(SOLO_SPIN_GROW_STEP)
-                            .min(max_spin);
-                    } else if parked >= SOLO_SPIN_DECAY_IDLE {
-                        spin_window = (spin_window / 2).max(min_spin);
-                    }
+                    spin.on_park_wake(woke_for_work, spun, park_start.elapsed());
                     break;
                 }
                 // Fallback timeout with no work: decay spin window, return any
@@ -307,7 +293,7 @@ pub(super) fn worker(
                 if shared.run_queues.closed.load(Ordering::Acquire) {
                     break;
                 }
-                spin_window = (spin_window / 2).max(min_spin);
+                spin.on_idle_timeout();
                 match shared.run_queues.next_timer_wait(IDLE_PARK_TIMEOUT) {
                     Some(next) if !next.is_zero() => duration = next,
                     _ => break,

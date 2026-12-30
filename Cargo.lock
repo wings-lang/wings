@@ -839,6 +839,7 @@ version = "0.0.7"
 name = "wings-artifact"
 version = "0.0.7"
 dependencies = [
+ "object",
  "serde",
  "serde_json",
  "wings-abi",

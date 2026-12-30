@@ -40,6 +40,7 @@ where
         project,
         loader,
         None,
+        None,
         Some(TestOptions { cases: &mut cases }),
         None,
     );

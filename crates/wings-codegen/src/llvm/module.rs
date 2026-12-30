@@ -189,6 +189,8 @@ pub struct ObjectModule {
     data: Vec<DataEntry>,
     functions: Vec<FunctionRecord>,
     frame_requirements: Vec<FrameRequirement>,
+    frame_probes: Vec<(usize, u32)>,
+    frame_threshold_placeholder: Option<LLVMValueRef>,
     frame_hints: FrameHints,
     inline_rejections: InlineRejections,
     anonymous_data: usize,
@@ -275,6 +277,8 @@ impl ObjectModule {
             data: Vec::new(),
             functions: Vec::new(),
             frame_requirements: Vec::new(),
+            frame_probes: Vec::new(),
+            frame_threshold_placeholder: None,
             frame_hints: feedback.hints,
             inline_rejections: feedback.inline_rejections,
             anonymous_data: 0,
@@ -360,6 +364,24 @@ impl ObjectModule {
         self.inline_rejections.contains(name)
     }
 
+    pub fn alloc_frame_probe(&mut self, function: FuncId, margin_bytes: u32) -> (GlobalValue, i32) {
+        let placeholder = *self.frame_threshold_placeholder.get_or_insert_with(|| {
+            let name =
+                CString::new("__wings_frame_thresholds_placeholder").expect("valid C global name");
+            let ty = Type::I64.llvm(self.context);
+            let global = unsafe { LLVMAddGlobal(self.module, ty, name.as_ptr()) };
+            unsafe {
+                LLVMSetLinkage(global, LLVMLinkage::LLVMInternalLinkage);
+                LLVMSetGlobalConstant(global, 1);
+                LLVMSetAlignment(global, 8);
+            }
+            global
+        });
+        let slot = self.frame_probes.len();
+        self.frame_probes.push((function.index, margin_bytes));
+        (GlobalValue(placeholder), (slot * 8) as i32)
+    }
+
     pub fn require_frame(
         &mut self,
         function: FuncId,
@@ -376,6 +398,23 @@ impl ObjectModule {
     }
 
     pub fn finish(mut self) -> ObjectProduct {
+        if let Some(placeholder) = self.frame_threshold_placeholder.take() {
+            let count = self.frame_probes.len().max(1) as u64;
+            let elem_ty = Type::I64.llvm(self.context);
+            let array_ty = unsafe { LLVMArrayType2(elem_ty, count) };
+            let name = CString::new(emission::FRAME_THRESHOLDS_SYMBOL)
+                .expect("valid frame thresholds symbol");
+            let final_global = unsafe { LLVMAddGlobal(self.module, array_ty, name.as_ptr()) };
+            let init = unsafe { LLVMConstNull(array_ty) };
+            unsafe {
+                LLVMSetLinkage(final_global, LLVMLinkage::LLVMInternalLinkage);
+                LLVMSetInitializer(final_global, init);
+                LLVMSetGlobalConstant(final_global, 1);
+                LLVMSetAlignment(final_global, 8);
+                LLVMReplaceAllUsesWith(placeholder, final_global);
+                LLVMDeleteGlobal(placeholder);
+            }
+        }
         if let Some(debug) = &self.debug {
             debug.finalize();
         }
@@ -384,6 +423,7 @@ impl ObjectModule {
             self.target_machine,
             &self.functions,
             &self.frame_requirements,
+            &self.frame_probes,
             &self.frame_hints,
         );
         drop(self.debug.take());

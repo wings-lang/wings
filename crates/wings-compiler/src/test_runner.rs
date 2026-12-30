@@ -14,6 +14,7 @@ fn run_case(
     runtime: &Path,
     bundle: &Path,
     message: &str,
+    hash_seed: u64,
     seed: Option<i64>,
     replay_input: Option<&str>,
     trace_path: &Path,
@@ -23,6 +24,7 @@ fn run_case(
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| DEFAULT_TRACE_CAPACITY.to_owned());
+    let hash_seed_arg = hash_seed.to_string();
     let mut child = Command::new(runtime)
         .args(["serve", "--trusted"])
         .arg(bundle)
@@ -35,6 +37,8 @@ fn run_case(
             "5000000",
             "--virtual-time",
             "1",
+            "--hash-seed",
+            &hash_seed_arg,
             "--trace-capacity",
             &trace_capacity,
             "--trace-out",
@@ -214,6 +218,7 @@ pub(super) fn run(path: &Path, options: TestRunOptions<'_>) -> Result<ExitCode, 
                 runtime.as_deref().ok_or("missing runtime")?,
                 &bundle,
                 &message,
+                seed as u64,
                 call_seed,
                 call_replay,
                 &trace_path,
@@ -336,6 +341,7 @@ pub(super) fn replay(replay_path: &Path) -> Result<ExitCode, String> {
         &runtime,
         &bundle,
         &message,
+        record.seed as u64,
         call_seed,
         serialized_replay.as_deref(),
         &trace_path,

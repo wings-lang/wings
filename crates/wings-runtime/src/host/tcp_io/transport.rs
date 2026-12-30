@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::Poll;
 #[cfg(test)]
 use tokio::io::AsyncWriteExt;
-use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::{
@@ -154,10 +154,13 @@ impl Transport {
         }
     }
 
-    pub(super) async fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Plain(stream) => stream.read(bytes).await,
-            Self::Secure(stream) => stream.read(bytes).await,
-        }
+    pub(super) async fn read_buf(&mut self, buffer: &mut ReadBuf<'_>) -> io::Result<usize> {
+        let before = buffer.filled().len();
+        poll_fn(|context| match self {
+            Self::Plain(stream) => Pin::new(stream).poll_read(context, buffer),
+            Self::Secure(stream) => Pin::new(stream).poll_read(context, buffer),
+        })
+        .await?;
+        Ok(buffer.filled().len() - before)
     }
 }

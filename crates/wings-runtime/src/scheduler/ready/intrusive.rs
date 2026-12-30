@@ -42,6 +42,7 @@ impl IntrusiveReadyQueue {
         self.len += 1;
     }
 
+    #[cfg(test)]
     #[inline]
     pub(super) fn push_front(&mut self, mailbox: SharedMailbox) {
         let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
@@ -80,6 +81,42 @@ impl IntrusiveReadyQueue {
         })
     }
 
+    pub(super) fn remove_mailbox(
+        &mut self,
+        target: *const SharedMailboxInner,
+    ) -> Option<SharedMailbox> {
+        let mut prev: *mut SharedMailboxInner = std::ptr::null_mut();
+        let mut cur = self.head;
+        while !cur.is_null() {
+            // SAFETY: Every node reachable from `self.head` is owned by this queue via `Arc::into_raw`.
+            let next = unsafe { (*cur).next_ready.load(Ordering::Relaxed) };
+            if std::ptr::eq(cur, target) {
+                if prev.is_null() {
+                    self.head = next;
+                } else {
+                    // SAFETY: `prev` is the predecessor node owned by this queue.
+                    unsafe { (*prev).next_ready.store(next, Ordering::Relaxed) };
+                }
+                if cur == self.tail {
+                    self.tail = prev;
+                }
+                self.len -= 1;
+                // SAFETY: `cur` is now unlinked; clear its intrusive link and reclaim its owned `Arc`.
+                let inner = unsafe {
+                    (*cur)
+                        .next_ready
+                        .store(std::ptr::null_mut(), Ordering::Relaxed);
+                    Arc::from_raw(cur)
+                };
+                return Some(SharedMailbox { inner });
+            }
+            prev = cur;
+            cur = next;
+        }
+        None
+    }
+
+    #[cfg(test)]
     pub(super) fn remove_slot(&mut self, slot: usize) -> Option<SharedMailbox> {
         let mut prev: *mut SharedMailboxInner = std::ptr::null_mut();
         let mut cur = self.head;

@@ -12,10 +12,19 @@ use super::{
     FrameHints, FramePolicy, FrameRequirement, FunctionRecord, InlineRejections, take_message,
 };
 
+pub(super) const FRAME_THRESHOLDS_SYMBOL: &str = "wings_frame_thresholds";
+
 pub struct ObjectBuffer {
     owner: NonNull<c_void>,
-    data: *const u8,
+    data: *mut u8,
     size: usize,
+}
+
+impl ObjectBuffer {
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `ObjectBuffer` uniquely owns the underlying SmallVector until `Drop`.
+        unsafe { std::slice::from_raw_parts_mut(self.data, self.size) }
+    }
 }
 
 impl AsRef<[u8]> for ObjectBuffer {
@@ -62,7 +71,7 @@ unsafe extern "C" {
         names: *const *const std::ffi::c_char,
         function_count: usize,
         frame_sizes: *mut u64,
-        object_data: *mut *const u8,
+        object_data: *mut *mut u8,
         object_size: *mut usize,
         error: *mut *const std::ffi::c_char,
     ) -> *mut c_void;
@@ -74,6 +83,7 @@ pub(super) fn emit_object(
     target_machine: LLVMTargetMachineRef,
     functions: &[FunctionRecord],
     frame_requirements: &[FrameRequirement],
+    frame_probes: &[(usize, u32)],
     frame_hints: &FrameHints,
 ) -> ObjectProduct {
     // Verify before optimizing: the custom IR builder performs no structural
@@ -113,7 +123,7 @@ pub(super) fn emit_object(
         .map(|function| function.name.as_ptr())
         .collect();
     let mut frame_sizes = vec![u64::MAX; functions.len()];
-    let mut object_data = std::ptr::null();
+    let mut object_data = std::ptr::null_mut();
     let mut object_size = 0usize;
     let mut error = std::ptr::null();
     let owner = unsafe {
@@ -138,7 +148,7 @@ pub(super) fn emit_object(
         };
         return Err(message).into();
     };
-    let bytes = ObjectBuffer {
+    let mut bytes = ObjectBuffer {
         owner,
         data: object_data,
         size: object_size,
@@ -169,9 +179,6 @@ pub(super) fn emit_object(
         }
         let size = u32::try_from(frame_sizes[index]).unwrap_or(u32::MAX);
         frames.insert(function.name.to_string_lossy().into_owned(), size);
-        if function.hint != Some(size) {
-            needs_retry = true;
-        }
     }
     for requirement in frame_requirements {
         let Some(&size) = frame_sizes.get(requirement.function) else {
@@ -196,6 +203,34 @@ pub(super) fn emit_object(
                 }
             }
             _ => {}
+        }
+    }
+    if !needs_retry && !frame_probes.is_empty() {
+        for &(fn_index, _) in frame_probes {
+            if frame_sizes.get(fn_index).copied().unwrap_or(u64::MAX) == u64::MAX {
+                needs_retry = true;
+                break;
+            }
+        }
+    }
+    if !needs_retry && !frame_probes.is_empty() {
+        let required_bytes = frame_probes.len() * std::mem::size_of::<u64>();
+        let (file_off, available) = match wings_artifact::find_rodata_symbol_file_range(
+            bytes.as_ref(),
+            FRAME_THRESHOLDS_SYMBOL,
+        ) {
+            Ok(range) => range,
+            Err(err) => return Err(err).into(),
+        };
+        if available < required_bytes {
+            return Err("emitted frame threshold table is shorter than expected".into()).into();
+        }
+        let slice = bytes.as_mut_slice();
+        for (slot, &(fn_index, margin)) in frame_probes.iter().enumerate() {
+            let measured = u32::try_from(frame_sizes[fn_index]).unwrap_or(u32::MAX);
+            let threshold = u64::from(measured.saturating_add(margin));
+            let pos = file_off + slot * std::mem::size_of::<u64>();
+            slice[pos..pos + 8].copy_from_slice(&threshold.to_le_bytes());
         }
     }
     Ok(ObjectEmission {

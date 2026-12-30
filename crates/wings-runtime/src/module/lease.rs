@@ -7,6 +7,7 @@ pub(crate) struct ModuleLease {
     pub(super) runtime: ResourceAccount,
     pub(super) _charge: Reservation,
     pub(super) _library_charge: Option<Reservation>,
+    pub(super) _image_charge: Option<Reservation>,
 }
 
 impl ModuleLease {
@@ -21,6 +22,7 @@ impl ModuleLease {
                 ..Resources::default()
             })?,
             _library_charge: None,
+            _image_charge: None,
         })
     }
 
@@ -30,6 +32,17 @@ impl ModuleLease {
         }
         self._library_charge = Some(self.runtime.reserve(Resources {
             bytes: length.div_ceil(4096) * 4096,
+            ..Resources::default()
+        })?);
+        Ok(())
+    }
+
+    pub(super) fn reserve_image(&mut self, image_bytes: u64) -> Result<(), String> {
+        if image_bytes > MAX_LIBRARY_BYTES {
+            return Err("mapped module image exceeds 64 MiB".into());
+        }
+        self._image_charge = Some(self.runtime.reserve(Resources {
+            bytes: image_bytes,
             ..Resources::default()
         })?);
         Ok(())

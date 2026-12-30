@@ -13,10 +13,11 @@ use crate::host::async_driver::{
 use crate::host::io_buf::{
     DEFAULT_MAX_INFLIGHT_WRITE_BYTES, InflightWriteGuard, InflightWriteLimiter, IoBuf, IoBufLimits,
 };
+use crate::host::net_runtime::SharedNetRuntime;
 use crate::{HostcallError, HostcallResponse, Reservation, ResourceAccount, Resources};
 
 pub const TCP_IO_CAPABILITY: &str = "io.tcp";
-const LANES: u8 = 16;
+const MAX_LANES: usize = 256;
 const READ: u8 = 0;
 const CONNECT: u8 = 1;
 const REUSE: u8 = 2;
@@ -37,53 +38,17 @@ use wire::TcpOperation;
 
 struct Network {
     tls: OnceLock<Result<TlsConnector, String>>,
-    handle: OnceLock<tokio::runtime::Handle>,
     closed: AtomicBool,
-    runtime: Mutex<Option<tokio::runtime::Runtime>>,
     sockets: Arc<Semaphore>,
     inflight_writes: Arc<InflightWriteLimiter>,
     policy: OnceLock<OutboundTcpPolicy>,
     policy_denied: AtomicU64,
 }
 
-impl Network {
-    fn runtime_handle(&self, io_workers: usize) -> Result<tokio::runtime::Handle, HostcallError> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(HostcallError::Cancelled);
-        }
-        if let Some(handle) = self.handle.get() {
-            return Ok(handle.clone());
-        }
-        let mut runtime = self.runtime.lock().unwrap_or_else(|err| err.into_inner());
-        if self.closed.load(Ordering::Acquire) {
-            return Err(HostcallError::Cancelled);
-        }
-        if runtime.is_none() {
-            let built = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(io_workers)
-                .thread_stack_size(2 << 20)
-                .max_blocking_threads(4)
-                .thread_name("wings-net")
-                .enable_io()
-                .enable_time()
-                .build()
-                .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
-            let _ = self.handle.set(built.handle().clone());
-            *runtime = Some(built);
-        }
-        runtime
-            .as_ref()
-            .ok_or(HostcallError::Cancelled)
-            .map(|rt| rt.handle().clone())
-    }
-}
-
 pub(crate) fn network(limit: usize) -> Box<dyn NetworkDriver> {
     Box::new(Arc::new(Network {
         tls: OnceLock::new(),
-        handle: OnceLock::new(),
         closed: AtomicBool::new(false),
-        runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(limit)),
         inflight_writes: InflightWriteLimiter::new(DEFAULT_MAX_INFLIGHT_WRITE_BYTES),
         policy: OnceLock::new(),
@@ -127,14 +92,6 @@ impl NetworkDriver for Arc<Network> {
 
     fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
-        let runtime = self
-            .runtime
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .take();
-        if let Some(runtime) = runtime {
-            runtime.shutdown_timeout(Duration::from_secs(1));
-        }
     }
 }
 
@@ -275,7 +232,7 @@ impl Sessions {
         let [lane, operation, rest @ ..] = payload else {
             return Err(failed("missing TCP operation"));
         };
-        if *lane >= LANES
+        if usize::from(*lane) >= MAX_LANES
             || !matches!(
                 *operation,
                 READ | CONNECT | REUSE | CLOSE | TLS_CONNECT | TLS_REUSE
@@ -323,8 +280,11 @@ impl NetworkRequest for Request {
         callback: AsyncCompletion,
     ) -> Result<u64, HostcallError> {
         let network = self.sessions.network.clone();
+        if network.closed.load(Ordering::Acquire) {
+            return Err(HostcallError::Cancelled);
+        }
         let (id, inflight) = driver.admit_network()?;
-        let handle = network.runtime_handle(driver.io_workers())?;
+        let handle = SharedNetRuntime::handle_for(driver)?;
         let mut job = self.start_with_shared(
             account,
             payload,
@@ -572,13 +532,23 @@ impl Job {
             if capacity > limit {
                 buffer_charge.merge(reserve(&self.account, capacity - limit)?);
             }
-            buffer.resize(limit, 0);
-            let length = connection
-                .stream
-                .read(&mut buffer[..limit])
-                .await
-                .map_err(failed)?;
-            buffer.truncate(length);
+            let length = {
+                let mut read_buf =
+                    tokio::io::ReadBuf::uninit(&mut buffer.spare_capacity_mut()[..limit]);
+                let n = connection
+                    .stream
+                    .read_buf(&mut read_buf)
+                    .await
+                    .map_err(failed)?;
+                debug_assert_eq!(n, read_buf.filled().len());
+                read_buf.filled().len()
+            };
+            // SAFETY: `Transport::read_buf` delegates to `AsyncRead::poll_read`, which
+            // guarantees that the first `length <= limit <= buffer.capacity()` bytes of
+            // `buffer.spare_capacity_mut()` were initialized.
+            unsafe {
+                buffer.set_len(length);
+            }
             let response = HostcallResponse::from_reserved_vec(self.limit, buffer, buffer_charge)?;
             if length != 0 {
                 connection.last_read = Instant::now();

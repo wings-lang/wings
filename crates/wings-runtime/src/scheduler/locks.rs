@@ -170,8 +170,16 @@ impl Backoff {
             self.spin();
             return false;
         }
+        // Start at 2^7 (~1 us) so brief multi-actor collisions resolve quickly without
+        // stalling sibling queues, then escalate rapidly to 2^10..2^11 under sustained
+        // single-mailbox contention to avoid Apple Silicon cache-line ping-pong.
+        const INITIAL_SHIFT: u32 = 7;
         const MAX_SHIFT: u32 = 11;
-        self.step = (self.step + 10).min(MAX_SHIFT);
+        self.step = if self.step == 0 {
+            INITIAL_SHIFT
+        } else {
+            (self.step + 3).min(MAX_SHIFT)
+        };
         let spins = 1u32 << self.step;
         let jitter = (tail as u32).wrapping_mul(0x9e37_79b9) >> (u32::BITS + 2 - self.step);
         for _ in 0..(spins - jitter) {
@@ -948,5 +956,28 @@ mod tests {
         assert_eq!(stats.acquisitions, 64);
         assert_eq!(stats.wait_ns, 80);
         assert_eq!(stats.held_ns, 160);
+    }
+
+    #[test]
+    fn spin_for_tail_escalates_cleanly() {
+        let mut backoff = Backoff::new();
+        let refreshed = backoff.spin_for_tail(1);
+        if cfg!(all(target_arch = "aarch64", target_vendor = "apple")) {
+            assert!(refreshed);
+            assert_eq!(backoff.step, 7);
+            assert!(backoff.spin_for_tail(2));
+            assert_eq!(backoff.step, 10);
+            assert!(backoff.spin_for_tail(3));
+            assert_eq!(backoff.step, 11);
+            assert!(backoff.spin_for_tail(4));
+            assert_eq!(backoff.step, 11);
+        } else {
+            assert!(!refreshed);
+            assert_eq!(backoff.step, 1);
+            for _ in 0..8 {
+                assert!(!backoff.spin_for_tail(2));
+            }
+            assert_eq!(backoff.step, Backoff::SPIN_LIMIT);
+        }
     }
 }

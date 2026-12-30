@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU32};
 mod chunk;
 mod exec_state;
 mod fast_slot;
+mod flags;
 mod ops;
 use chunk::MAILBOX_CHUNK_MASK;
 pub(in crate::scheduler) use chunk::{Chunk, MAILBOX_CHUNK_SIZE};
@@ -64,6 +65,7 @@ pub(super) struct MailboxShared {
     pub(super) slot_pool: Arc<super::slot_pool::SlotPool>,
     pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
     pub(super) transfer_budget: crate::MessageTransferBudget,
+    pub(super) map_hash_seed: Option<crate::heap::map::MapHashSeed>,
 }
 
 struct Prefetch {
@@ -129,7 +131,10 @@ pub(super) struct SharedMailboxInner {
     pub(super) active_or_queued: AtomicBool,
     pub(super) stopping: AtomicBool,
     pub(super) retired: AtomicBool,
-    pub(super) has_scheduled_timer: AtomicBool,
+    /// Bit 7: actor has ever had a `send_after` timer targeting it.
+    /// Bits 0..=6: last worker ready queue index (`0x7F` = none), used by
+    /// directed ready-queue retirement without adding bytes to `SharedMailboxInner`.
+    pub(super) timer_and_queued_worker: std::sync::atomic::AtomicU8,
     /// When a sampled idle-to-runnable transition happened, in microseconds
     /// on the wrapping 32-bit clock `latency::monotonic_us32` (`0` = none).
     /// A `u32` fills the space after the four flags above; only differences
@@ -347,7 +352,7 @@ impl SharedMailbox {
                 active_or_queued: AtomicBool::new(false),
                 stopping: AtomicBool::new(false),
                 retired: AtomicBool::new(false),
-                has_scheduled_timer: AtomicBool::new(false),
+                timer_and_queued_worker: std::sync::atomic::AtomicU8::new(Self::QUEUED_WORKER_NONE),
                 ready_at_us: AtomicU32::new(0),
                 next_ready: AtomicPtr::new(std::ptr::null_mut()),
                 module,

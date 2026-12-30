@@ -327,11 +327,7 @@ impl Shared {
                     return Err(err);
                 }
             };
-            target_actor
-                .mailbox
-                .inner
-                .has_scheduled_timer
-                .store(true, Ordering::Release);
+            target_actor.mailbox.mark_has_scheduled_timer();
             let (shard_idx, seq) = self.timers.push_admitted(AdmittedTimer {
                 owner: pid,
                 target,

@@ -1,17 +1,18 @@
+mod digest;
 mod evict;
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use digest::file_digest;
 use evict::{CacheLimits, LOCK_FILE, USED_MARKER, evict_excess, lock_entry_shared, touch_used};
 use sha2::{Digest, Sha256};
 use wings_sema::Analysis;
 use wings_sema::module::ModuleAnalysis;
 
-const CACHE_FORMAT: &[u8] = b"wings-build-cache-v2";
+const CACHE_FORMAT: &[u8] = b"wings-build-cache-v3";
 
 struct Staging {
     root: PathBuf,
@@ -78,7 +79,7 @@ pub(super) fn build(
     let Some(root) = cache_root() else {
         return direct_build(analysis, action, output, listener, runtime);
     };
-    let Some(key) = cache_key(result, analysis, action, listener, runtime) else {
+    let Some(key) = cache_key(result, analysis, action, listener, runtime, Some(&root)) else {
         return direct_build(analysis, action, output, listener, runtime);
     };
     let entry = root.join(&key);
@@ -224,16 +225,9 @@ fn resolve_cc_path() -> Option<PathBuf> {
     None
 }
 
-fn hash_file_contents(hasher: &mut Sha256, path: &Path) -> Option<()> {
-    let mut file = fs::File::open(path).ok()?;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).ok()?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
+fn hash_file_digest(hasher: &mut Sha256, cache_root: Option<&Path>, path: &Path) -> Option<()> {
+    let outcome = file_digest(cache_root, path)?;
+    hasher.update(outcome.digest);
     Some(())
 }
 
@@ -243,6 +237,7 @@ fn cache_key(
     action: &str,
     listener: Option<wings_compiler::Listener>,
     runtime: Option<&Path>,
+    cache_root: Option<&Path>,
 ) -> Option<String> {
     // Native C port builds depend on external system headers and link libraries
     // (`#include <...>` / `-l...`) whose transitive inputs cannot be tracked
@@ -283,8 +278,14 @@ fn cache_key(
         let cc_path = resolve_cc_path()?;
         let cc_canon = fs::canonicalize(&cc_path).unwrap_or(cc_path);
         field(&mut hasher, cc_canon.as_os_str().as_encoded_bytes());
-        hash_file_contents(&mut hasher, &cc_canon)?;
-        for var in ["SDKROOT", "LIBRARY_PATH", "CPATH", "C_INCLUDE_PATH"] {
+        hash_file_digest(&mut hasher, cache_root, &cc_canon)?;
+        for var in [
+            "SDKROOT",
+            "LIBRARY_PATH",
+            "CPATH",
+            "C_INCLUDE_PATH",
+            "WINGS_KEEP_SYMBOLS",
+        ] {
             if let Some(val) = env::var_os(var) {
                 field(&mut hasher, var.as_bytes());
                 field(&mut hasher, val.as_encoded_bytes());
@@ -325,7 +326,7 @@ fn cache_key(
     }
     field(&mut hasher, result.entry.as_os_str().as_encoded_bytes());
     if let Some(runtime) = runtime {
-        hash_file_contents(&mut hasher, runtime)?;
+        hash_file_digest(&mut hasher, cache_root, runtime)?;
     }
     Some(format!("{:x}", hasher.finalize()))
 }
@@ -359,19 +360,19 @@ mod tests {
         let prev_cc = env::var_os("CC");
         // SAFETY: Serialized by `ENV_LOCK` across tests in this module.
         unsafe { env::set_var("CC", &fake_cc) };
-        let key1 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a)).unwrap();
+        let key1 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a), None).unwrap();
         let key1_repeat =
-            cache_key(&result, analysis, "build-exe", None, Some(&runtime_a)).unwrap();
+            cache_key(&result, analysis, "build-exe", None, Some(&runtime_a), None).unwrap();
         assert_eq!(key1, key1_repeat);
 
         // Same `CC` string, modified toolchain binary contents -> different key.
         fs::write(&fake_cc, b"#!/bin/sh\n# v2\n").unwrap();
-        let key2 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a)).unwrap();
+        let key2 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a), None).unwrap();
         assert_ne!(key1, key2);
 
         // Modified runtime archive contents -> different key.
         fs::write(&runtime_a, b"archive-v2").unwrap();
-        let key3 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a)).unwrap();
+        let key3 = cache_key(&result, analysis, "build-exe", None, Some(&runtime_a), None).unwrap();
         assert_ne!(key2, key3);
 
         match prev_cc {
@@ -387,7 +388,7 @@ mod tests {
         fs::write(&plain_path, "actor Plain { pub on ping -> int => 1 }\n").unwrap();
         let plain_res = wings_project::analyze_input(&plain_path, false);
         let plain_analysis = plain_res.analysis.as_ref().unwrap();
-        assert!(cache_key(&plain_res, plain_analysis, "build-app", None, None).is_some());
+        assert!(cache_key(&plain_res, plain_analysis, "build-app", None, None, None).is_some());
 
         let mut native_analysis = plain_analysis.clone();
         native_analysis.actor_tables[0]
@@ -399,7 +400,7 @@ mod tests {
                 resources: Vec::new(),
                 functions: Vec::new(),
             });
-        assert!(cache_key(&plain_res, &native_analysis, "build-app", None, None).is_none());
+        assert!(cache_key(&plain_res, &native_analysis, "build-app", None, None, None).is_none());
     }
 
     #[test]
@@ -543,6 +544,135 @@ mod tests {
         match prev_entries {
             Some(v) => unsafe { env::set_var("WINGS_CACHE_MAX_ENTRIES", v) },
             None => unsafe { env::remove_var("WINGS_CACHE_MAX_ENTRIES") },
+        }
+    }
+
+    #[test]
+    fn large_file_digest_cache_handles_same_length_rewrite_atomic_replace_concurrency_and_corruption()
+     {
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("builds");
+        let threshold = 64 * 1024u64;
+        let big = temp.path().join("libwings_runtime.a");
+
+        // Initial large file: miss, then hit.
+        let mut payload_v1 = vec![0x41u8; (threshold + 4096) as usize];
+        fs::write(&big, &payload_v1).unwrap();
+        let first = digest::file_digest_with_threshold(Some(&cache_dir), &big, threshold).unwrap();
+        assert!(!first.cache_hit);
+        let second = digest::file_digest_with_threshold(Some(&cache_dir), &big, threshold).unwrap();
+        assert!(second.cache_hit);
+        assert_eq!(first.digest, second.digest);
+
+        // Same-length in-place overwrite (Wait briefly or change ctime/mtime via rewrite).
+        // Writing to the file updates mtime/ctime even when file length is unchanged.
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        payload_v1[1234] ^= 0xff;
+        {
+            let mut f = OpenOptions::new().write(true).open(&big).unwrap();
+            f.write_all(&payload_v1).unwrap();
+            f.flush().unwrap();
+        }
+        let after_rewrite =
+            digest::file_digest_with_threshold(Some(&cache_dir), &big, threshold).unwrap();
+        assert!(
+            !after_rewrite.cache_hit,
+            "same-length overwrite must invalidate cached digest"
+        );
+        assert_ne!(after_rewrite.digest, first.digest);
+        let after_rewrite_hit =
+            digest::file_digest_with_threshold(Some(&cache_dir), &big, threshold).unwrap();
+        assert!(after_rewrite_hit.cache_hit);
+        assert_eq!(after_rewrite_hit.digest, after_rewrite.digest);
+
+        // Atomic replacement via rename (same length, new inode).
+        let replacement = temp.path().join("libwings_runtime.a.new");
+        let mut payload_v3 = payload_v1.clone();
+        payload_v3[4096] ^= 0x55;
+        fs::write(&replacement, &payload_v3).unwrap();
+        fs::rename(&replacement, &big).unwrap();
+        let after_replace =
+            digest::file_digest_with_threshold(Some(&cache_dir), &big, threshold).unwrap();
+        assert!(
+            !after_replace.cache_hit,
+            "atomic rename replacement must invalidate cached digest"
+        );
+        assert_ne!(after_replace.digest, after_rewrite.digest);
+
+        // Corrupt index file: gracefully falls back to direct hashing and heals index.
+        fs::write(cache_dir.join(".file-digests-v1"), b"{not valid index\n").unwrap();
+        let after_corrupt =
+            digest::file_digest_with_threshold(Some(&cache_dir), &big, threshold).unwrap();
+        assert!(!after_corrupt.cache_hit);
+        assert_eq!(after_corrupt.digest, after_replace.digest);
+        let after_heal =
+            digest::file_digest_with_threshold(Some(&cache_dir), &big, threshold).unwrap();
+        assert!(after_heal.cache_hit);
+        assert_eq!(after_heal.digest, after_replace.digest);
+
+        // Concurrent digest index updates across multiple large files never corrupt the index.
+        let files: Vec<PathBuf> = (0..8)
+            .map(|i| {
+                let p = temp.path().join(format!("archive-{i}.a"));
+                let mut data = vec![i as u8; (threshold + 1024) as usize];
+                data[0] = (i as u8).wrapping_mul(17);
+                fs::write(&p, &data).unwrap();
+                p
+            })
+            .collect();
+        std::thread::scope(|scope| {
+            for p in &files {
+                scope.spawn(|| {
+                    for _ in 0..4 {
+                        let out =
+                            digest::file_digest_with_threshold(Some(&cache_dir), p, threshold)
+                                .unwrap();
+                        let direct =
+                            digest::file_digest_with_threshold(None, p, threshold).unwrap();
+                        assert_eq!(out.digest, direct.digest);
+                    }
+                });
+            }
+        });
+        for p in &files {
+            let cached =
+                digest::file_digest_with_threshold(Some(&cache_dir), p, threshold).unwrap();
+            let direct = digest::file_digest_with_threshold(None, p, threshold).unwrap();
+            assert_eq!(cached.digest, direct.digest);
+        }
+
+        // Small files below threshold always hash directly without hitting the index.
+        let small = temp.path().join("small-cc");
+        fs::write(&small, b"#!/bin/sh\necho hi\n").unwrap();
+        let s1 = digest::file_digest_with_threshold(Some(&cache_dir), &small, threshold).unwrap();
+        let s2 = digest::file_digest_with_threshold(Some(&cache_dir), &small, threshold).unwrap();
+        assert!(!s1.cache_hit && !s2.cache_hit);
+        assert_eq!(s1.digest, s2.digest);
+    }
+
+    #[test]
+    fn frozen_build_bypasses_cache_directory() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let temp = tempfile::tempdir().unwrap();
+        let cache_dir = temp.path().join("frozen-cache");
+        let src_path = temp.path().join("main.wings");
+        let out_path = temp.path().join("out");
+        fs::write(&src_path, "actor Main { pub on ping -> int => 9 }\n").unwrap();
+        let result = wings_project::analyze_input(&src_path, false);
+        let analysis = result.analysis.as_ref().unwrap();
+
+        let prev_cache = env::var_os("WINGS_CACHE_DIR");
+        // SAFETY: Serialized by `ENV_LOCK`.
+        unsafe { env::set_var("WINGS_CACHE_DIR", &cache_dir) };
+        build(&result, analysis, "build", &out_path, None, None, true).unwrap();
+        assert!(
+            !cache_dir.exists(),
+            "--frozen build must bypass cache completely"
+        );
+        match prev_cache {
+            Some(v) => unsafe { env::set_var("WINGS_CACHE_DIR", v) },
+            None => unsafe { env::remove_var("WINGS_CACHE_DIR") },
         }
     }
 }

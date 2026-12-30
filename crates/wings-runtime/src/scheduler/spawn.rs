@@ -309,7 +309,10 @@ impl Shared {
                     arguments,
                     lists,
                     bytes,
-                    self.config.transfer_budget,
+                    crate::module::HeapLaunchConfig {
+                        transfer_budget: self.config.transfer_budget,
+                        map_hash_seed: self.mailbox_shared.map_hash_seed,
+                    },
                 )?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(process.state);
@@ -321,7 +324,10 @@ impl Shared {
                     arguments,
                     lists,
                     bytes,
-                    self.config.transfer_budget,
+                    crate::module::HeapLaunchConfig {
+                        transfer_budget: self.config.transfer_budget,
+                        map_hash_seed: self.mailbox_shared.map_hash_seed,
+                    },
                 )?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(image.state());
