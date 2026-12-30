@@ -204,20 +204,20 @@ fn load_bytes_skips_zero_length_writable_sections_and_loads_readonly_sections() 
 
     // Read-only constant data, string, and relocatable read-only data all load into RO pages.
     let rodata = obj.section_id(StandardSection::ReadOnlyData);
-    obj.append_section_data(rodata, &[0x11, 0x22, 0x33, 0x44], 4);
-    obj.add_symbol(data_symbol(b"const_bytes", rodata, 0, 4));
+    let rodata_off = obj.append_section_data(rodata, &[0x11, 0x22, 0x33, 0x44], 4);
+    obj.add_symbol(data_symbol(b"const_bytes", rodata, rodata_off, 4));
 
     let rostr = obj.section_id(StandardSection::ReadOnlyString);
-    obj.append_section_data(rostr, b"wings\0", 1);
-    obj.add_symbol(data_symbol(b"const_str", rostr, 0, 6));
+    let rostr_off = obj.append_section_data(rostr, b"wings\0", 1);
+    obj.add_symbol(data_symbol(b"const_str", rostr, rostr_off, 6));
 
     let relro = obj.section_id(StandardSection::ReadOnlyDataWithRel);
-    obj.append_section_data(relro, &[0u8; 8], 8);
-    obj.add_symbol(data_symbol(b"relro_ptr", relro, 0, 8));
+    let relro_off = obj.append_section_data(relro, &[0u8; 8], 8);
+    obj.add_symbol(data_symbol(b"relro_ptr", relro, relro_off, 8));
     obj.add_relocation(
         relro,
         Relocation {
-            offset: 0,
+            offset: relro_off,
             symbol: handler_sym,
             addend: 0,
             flags: absolute_flags(),
