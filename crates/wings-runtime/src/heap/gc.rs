@@ -240,6 +240,14 @@ impl RecordHeap {
                 }
             }
             CollectionPhase::Sweep => {
+                if self.maps.has_deferred() {
+                    let freed = self.maps.drain_deferred(super::map::MAP_RELEASE_CHUNK);
+                    if freed > 0 {
+                        self.map_bytes -= freed as u32;
+                        self.account.refund_bytes(freed);
+                    }
+                    return None;
+                }
                 let mut word_index = collection.cursor;
                 let cap = self.slots.len();
                 let total_words = FreeBits::len(cap);
@@ -304,7 +312,9 @@ impl RecordHeap {
                         } else if let Some(map_idx) = extra.map_index()
                             && let Some(stored) = self.maps.remove(map_idx)
                         {
-                            let freed = release_map_nodes(stored.root);
+                            let freed = self
+                                .maps
+                                .release_root_chunked(stored.root, super::map::MAP_RELEASE_CHUNK);
                             self.map_bytes -= freed as u32;
                             reclaimed_bytes += freed;
                         }
@@ -329,7 +339,7 @@ impl RecordHeap {
                 }
                 collection.cursor = word_index;
                 self.account.refund_bytes(reclaimed_bytes);
-                if collection.cursor >= total_words {
+                if collection.cursor >= total_words && !self.maps.has_deferred() {
                     if self.buffers.is_empty() && self.buffers.has_spare() {
                         self.buffers = BufferStorage::Empty;
                     }
@@ -444,68 +454,6 @@ impl RecordHeap {
             // SAFETY: `worklist` was allocated via `allocate_array(self.slots.len(), 0u16)` and cleared before any resize.
             unsafe { std::alloc::dealloc(ptr.as_ptr().cast::<u8>(), layout) };
         }
-    }
-
-    #[inline]
-    pub(crate) fn has_spare_buffers(&self) -> bool {
-        self.spare_buffers.as_deref().is_some_and(|v| !v.is_empty())
-            || self.buffers.has_spare()
-            || self.maps.has_spare()
-    }
-
-    pub(crate) fn drop_spare_buffer(&mut self) {
-        let _ = self.drop_spare_buffer_inner(false);
-    }
-
-    pub(crate) fn drop_spare_buffer_full(&mut self) -> bool {
-        self.drop_spare_buffer_inner(true)
-    }
-
-    fn drop_spare_buffer_inner(&mut self, force_demote: bool) -> bool {
-        let mut reclaimed = false;
-        if let Some(spares) = self.spare_buffers.take() {
-            let mut spare_bytes = 0u64;
-            for spare in *spares {
-                #[cfg(feature = "transfer-probe")]
-                super::spare_probe::record_drain(spare.charged_bytes as usize);
-                spare_bytes += u64::from(spare.charged_bytes);
-            }
-            self.account.refund_bytes(spare_bytes);
-            reclaimed = true;
-        }
-        let had_ov = self.overflow.has_spare();
-        self.overflow
-            .compact(&self.account, &mut self.slots, self.schemas.as_slice(), 0);
-        if had_ov {
-            reclaimed = true;
-        }
-        if self.buffers.compact(&mut self.slots, force_demote) {
-            reclaimed = true;
-        }
-        if self.maps.compact(&mut self.slots, force_demote) {
-            reclaimed = true;
-        }
-        reclaimed
-    }
-
-    pub(super) fn push_spare_buffer(&mut self, mut buffer: StoredBuffer) {
-        if buffer.charged_bytes == 0 || !buffer.clear_if_owned() {
-            self.account.refund_bytes(u64::from(buffer.charged_bytes));
-            return;
-        }
-        let spares = self
-            .spare_buffers
-            .get_or_insert_with(|| Box::new(Vec::new()));
-        if spares.len() == SPARE_BUFFER_SLOTS {
-            // Pool is full: evict oldest slot (FIFO) and append the newly recycled buffer.
-            let evicted = spares.remove(0);
-            #[cfg(feature = "transfer-probe")]
-            super::spare_probe::record_evict(evicted.charged_bytes as usize);
-            self.account.refund_bytes(u64::from(evicted.charged_bytes));
-        }
-        #[cfg(feature = "transfer-probe")]
-        super::spare_probe::record_push(buffer.charged_bytes as usize);
-        spares.push(buffer);
     }
 
     pub(super) fn layout_is_leaf(&self, layout: u16) -> bool {

@@ -185,7 +185,12 @@ pub(super) fn import_map_value(
         let mut gc = super::collect::GcEscalation::None;
         let prepared = loop {
             let account = ctx.heap().account().clone();
-            match crate::heap::PreparedMap::from_bulk_entries(flags, &bulk, &account) {
+            match crate::heap::PreparedMap::from_bulk_entries(
+                flags,
+                &mut bulk,
+                &account,
+                &mut || ctx.checkpoint(true),
+            ) {
                 Ok(p) => break p,
                 Err(STATUS_HEAP_EXHAUSTED) => {
                     if !ctx.collect_for_retry(&mut gc)? {

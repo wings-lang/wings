@@ -238,7 +238,9 @@ pub(super) fn remove_from_node(
             if entries.len() == 2 {
                 return Ok(RemoveOutcome::SingleEntry(entries[1 - pos]));
             }
-            let mut next = Vec::with_capacity(entries.len() - 1);
+            let mut next = Vec::new();
+            next.try_reserve_exact(entries.len() - 1)
+                .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
             next.extend_from_slice(&entries[..pos]);
             next.extend_from_slice(&entries[pos + 1..]);
             let built = HamtNodeRef::new_collision(node_hash, &next, account, charge)?;
@@ -250,14 +252,68 @@ pub(super) fn remove_from_node(
 /// Releases unreachable map nodes using a fixed inline stack buffer so dropping
 /// a map during GC sweep performs zero heap allocations in the common case.
 pub(super) fn release_map_nodes(root: Option<HamtNodeRef>) -> u64 {
+    let mut deferred = Vec::new();
+    release_map_nodes_chunk(root, usize::MAX, &mut deferred)
+}
+
+/// Releases up to `limit` unreachable HAMT nodes starting from `root`, pushing
+/// any remaining frontier nodes onto `deferred` for incremental GC cleanup.
+/// Small trees (`<= limit` nodes) complete on the stack with zero heap allocation.
+pub(super) fn release_map_nodes_chunk(
+    root: Option<HamtNodeRef>,
+    limit: usize,
+    deferred: &mut Vec<HamtNodeRef>,
+) -> u64 {
     let Some(root) = root else {
         return 0;
     };
+    if limit == 0 {
+        if deferred.try_reserve(1).is_ok() {
+            deferred.push(root);
+            return 0;
+        }
+        return release_map_nodes(Some(root));
+    }
     let mut refunded = 0u64;
     let mut inline_stack: [Option<HamtNodeRef>; 64] = [const { None }; 64];
     inline_stack[0] = Some(root);
     let mut inline_len = 1usize;
     let mut overflow: Vec<HamtNodeRef> = Vec::new();
+    let mut released = 0usize;
+    while released < limit {
+        let next = if let Some(node) = overflow.pop() {
+            Some(node)
+        } else if inline_len > 0 {
+            inline_len -= 1;
+            inline_stack[inline_len].take()
+        } else {
+            None
+        };
+        let Some(node) = next else { break };
+        released += 1;
+        refunded += node.try_release_one(&mut |child| {
+            if inline_len < inline_stack.len() {
+                inline_stack[inline_len] = Some(child);
+                inline_len += 1;
+            } else {
+                overflow.push(child);
+            }
+        });
+    }
+    let remaining = inline_len + overflow.len();
+    if remaining == 0 {
+        return refunded;
+    }
+    if deferred.try_reserve(remaining).is_ok() {
+        for slot in &mut inline_stack[..inline_len] {
+            if let Some(node) = slot.take() {
+                deferred.push(node);
+            }
+        }
+        deferred.append(&mut overflow);
+        return refunded;
+    }
+    // Native OOM fallback: finish synchronously so bytes are never stranded.
     loop {
         let next = if let Some(node) = overflow.pop() {
             Some(node)
@@ -278,4 +334,26 @@ pub(super) fn release_map_nodes(root: Option<HamtNodeRef>) -> u64 {
         });
     }
     refunded
+}
+
+/// Drains up to `limit` deferred HAMT nodes, returning the total charged bytes
+/// freed by nodes whose strong reference count reached zero.
+pub(super) fn drain_map_nodes_chunk(deferred: &mut Vec<HamtNodeRef>, limit: usize) -> u64 {
+    let mut refunded = 0u64;
+    let mut released = 0usize;
+    let mut sync_fallback = 0u64;
+    while released < limit {
+        let Some(node) = deferred.pop() else {
+            break;
+        };
+        released += 1;
+        refunded += node.try_release_one(&mut |child| {
+            if deferred.try_reserve(1).is_ok() {
+                deferred.push(child);
+            } else {
+                sync_fallback += release_map_nodes(Some(child));
+            }
+        });
+    }
+    refunded + sync_fallback
 }

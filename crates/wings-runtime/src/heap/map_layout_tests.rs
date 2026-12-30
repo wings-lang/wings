@@ -781,3 +781,175 @@ fn multi_level_partial_reuse_quota_rejection_restores_accounts() {
     assert_eq!(tenant.used(), Resources::default());
     assert_eq!(runtime.used(), Resources::default());
 }
+
+#[test]
+fn large_scalar_map_supports_over_10000_entries_snapshots_bulk_build_chunked_release_and_limits() {
+    use super::map::{MAP_RELEASE_CHUNK, MAX_MAP_ENTRIES};
+
+    let limits = Resources {
+        bytes: 64 << 20,
+        ..Resources::default()
+    };
+    let (runtime, account) = process_account(limits);
+    let mut heap = RecordHeap::new(&account, 512, 2).unwrap();
+    let mut roots = ShadowRoots::new(&heap, 8).unwrap();
+
+    // 1. Insert 12,000 entries incrementally (with periodic GC of intermediate roots),
+    //    verify lookup, persistent snapshot isolation, deletion, and chunked GC release.
+    let count = 12_000u64;
+    let mut current: Option<HeapRef> = None;
+    for key in 0..count {
+        current = Some(insert_key(&mut heap, &account, current, key, key * 7 + 3));
+        if heap.stats().allocated >= 400 {
+            roots.replace(&[current]);
+            heap.collect(&roots).unwrap();
+        }
+    }
+    let snap_full = current.unwrap();
+    roots.replace(&[Some(snap_full)]);
+    heap.collect(&roots).unwrap();
+    assert_eq!(heap.map(snap_full).unwrap().len(), count as usize);
+    assert!(
+        heap.charge_breakdown().map_charged_bytes > 65_536,
+        "12k-entry map must exceed the old 64 KiB subtree cap"
+    );
+
+    // Verify hits and misses on the 12k-entry map.
+    for key in (0..count).step_by(17) {
+        assert_eq!(
+            lookup(&heap, snap_full, hash_scalar_key(key), key),
+            Some(key * 7 + 3)
+        );
+    }
+    for miss in count..count + 64 {
+        assert_eq!(lookup(&heap, snap_full, hash_scalar_key(miss), miss), None);
+    }
+
+    // Derive a second version removing 4,000 entries while keeping `snap_full` intact.
+    let mut derived = snap_full;
+    for key in (0..count).step_by(3) {
+        derived = remove_key(&mut heap, &account, derived, hash_scalar_key(key), key);
+        if heap.stats().allocated >= 400 {
+            roots.replace(&[Some(snap_full), Some(derived)]);
+            heap.collect(&roots).unwrap();
+        }
+    }
+    roots.replace(&[Some(snap_full), Some(derived)]);
+    heap.collect(&roots).unwrap();
+    assert_eq!(heap.map(snap_full).unwrap().len(), count as usize);
+    assert_eq!(
+        heap.map(derived).unwrap().len(),
+        (count as usize) - (count as usize).div_ceil(3)
+    );
+    for key in (0..count).step_by(37) {
+        assert_eq!(
+            lookup(&heap, snap_full, hash_scalar_key(key), key),
+            Some(key * 7 + 3)
+        );
+        let expected = if key % 3 == 0 {
+            None
+        } else {
+            Some(key * 7 + 3)
+        };
+        assert_eq!(lookup(&heap, derived, hash_scalar_key(key), key), expected);
+    }
+
+    // Drop both roots and verify GC sweep releases the large HAMT across multiple chunks.
+    roots.replace(&[]);
+    let mut collection = heap.begin_collection(&roots).unwrap();
+    let mut sweep_chunks = 0usize;
+    let stats = loop {
+        sweep_chunks += 1;
+        if let Some(stats) = heap.collect_chunk(&roots, &mut collection) {
+            break stats;
+        }
+    };
+    assert!(stats.reclaimed >= 2);
+    assert!(
+        sweep_chunks > 20,
+        "releasing a 12k-entry map must yield across multiple {MAP_RELEASE_CHUNK}-node chunks (saw {sweep_chunks})"
+    );
+    assert_eq!(heap.charge_breakdown().map_charged_bytes, 0);
+
+    // 2. Exact MAX_MAP_ENTRIES (65,536 > u16::MAX) bulk build verifies u32 counts,
+    //    periodic checkpointing, over-limit rejection, and mid-build cancellation.
+    let mut bulk: Vec<MapEntry> = (0..MAX_MAP_ENTRIES as u64)
+        .map(|k| MapEntry {
+            hash: hash_scalar_key(k),
+            key: k,
+            value: k ^ 0x55AA,
+        })
+        .collect();
+    let mut checkpoints = 0usize;
+    let prepared = PreparedMap::from_bulk_entries(0, &mut bulk, &account, &mut || {
+        checkpoints += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        checkpoints > 1000,
+        "bulk build must checkpoint periodically"
+    );
+    let max_ref = commit_map(&mut heap, prepared);
+    assert_eq!(heap.map(max_ref).unwrap().len(), MAX_MAP_ENTRIES);
+    for probe in [0u64, 1, 1024, 32_768, 65_534, 65_535] {
+        assert_eq!(
+            lookup(&heap, max_ref, hash_scalar_key(probe), probe),
+            Some(probe ^ 0x55AA)
+        );
+    }
+
+    // Over-limit: inserting one more new key into a MAX_MAP_ENTRIES map fails cleanly.
+    let before_over = account.used();
+    {
+        let base = heap.map(max_ref).unwrap();
+        let extra = MapEntry {
+            hash: hash_scalar_key(MAX_MAP_ENTRIES as u64),
+            key: MAX_MAP_ENTRIES as u64,
+            value: 1,
+        };
+        assert_eq!(
+            PreparedMap::from_insert(base, extra, &account, &mut |a, b| Ok(a == b)).err(),
+            Some(wings_abi::STATUS_HEAP_EXHAUSTED)
+        );
+    }
+    assert_eq!(account.used(), before_over);
+
+    // Over-limit bulk build (MAX_MAP_ENTRIES + 1) fails cleanly.
+    bulk.push(MapEntry {
+        hash: hash_scalar_key(MAX_MAP_ENTRIES as u64),
+        key: MAX_MAP_ENTRIES as u64,
+        value: 1,
+    });
+    assert_eq!(
+        PreparedMap::from_bulk_entries(0, &mut bulk, &account, &mut || Ok(())).err(),
+        Some(wings_abi::STATUS_HEAP_EXHAUSTED)
+    );
+    assert_eq!(account.used(), before_over);
+
+    // Mid-bulk-build cancellation aborts cleanly and refunds all partially allocated nodes.
+    let mut cancel_after = 10usize;
+    assert_eq!(
+        PreparedMap::from_bulk_entries(0, &mut bulk[..MAX_MAP_ENTRIES], &account, &mut || {
+            if cancel_after == 0 {
+                return Err(wings_abi::STATUS_CANCELLED);
+            }
+            cancel_after -= 1;
+            Ok(())
+        })
+        .err(),
+        Some(wings_abi::STATUS_CANCELLED)
+    );
+    assert_eq!(account.used(), before_over);
+
+    // 3. Aborting GC mid-deferred-release still refunds 100% of bytes on RecordHeap drop!
+    roots.replace(&[]);
+    let mut aborted = heap.begin_collection(&roots).unwrap();
+    for _ in 0..10 {
+        let _ = heap.collect_chunk(&roots, &mut aborted);
+    }
+    // Drop the half-finished collection and the heap itself: every byte must refund cleanly.
+    drop(aborted);
+    drop((roots, heap));
+    assert_eq!(runtime.used(), Resources::default());
+}
