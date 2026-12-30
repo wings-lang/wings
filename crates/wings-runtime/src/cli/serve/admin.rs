@@ -1,6 +1,9 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -8,22 +11,90 @@ use std::time::{Duration, Instant};
 use wings_runtime::{RUNTIME_INFO_SCHEMA_VERSION, RuntimeInfoSnapshot, SchedulerHandle};
 
 use super::http::{self, HeadError, RequestHead};
+use super::poller::{PollerEvent, ReactorPoller, TOKEN_LISTENER, TOKEN_SIGNAL_WAKE};
 use super::{ErrorResponse, MAX_HTTP_HEADERS_BYTES};
 use crate::cli::args::AdminConfig;
 
 const ADMIN_IO_TIMEOUT: Duration = Duration::from_secs(5);
 const ADMIN_HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 const ADMIN_READ_POLL_STEP: Duration = Duration::from_millis(50);
-const ADMIN_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const ADMIN_WAIT_TIMEOUT: Duration = Duration::from_secs(3600);
 const ADMIN_MAX_REQUESTS_PER_CONN: usize = 64;
 const ADMIN_MAX_CONCURRENT_CONNS: usize = 16;
 
 pub(crate) type ReadyCheck = Arc<dyn Fn(&SchedulerHandle) -> bool + Send + Sync>;
 
+struct WakePipe {
+    read: OwnedFd,
+    write: OwnedFd,
+}
+
+impl WakePipe {
+    fn new() -> Result<Self, String> {
+        let mut fds = [-1 as libc::c_int; 2];
+        // SAFETY: `fds` is a valid 2-element `c_int` buffer for `pipe(2)`.
+        if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+            return Err(format!(
+                "failed to create admin wake pipe: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: `fds[0]` is a freshly created, exclusively owned descriptor from `pipe(2)`.
+        let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+        // SAFETY: `fds[1]` is a freshly created, exclusively owned descriptor from `pipe(2)`.
+        let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+        for fd in [read.as_raw_fd(), write.as_raw_fd()] {
+            // SAFETY: `fd` is a valid descriptor owned by `read`/`write`.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags >= 0 {
+                    let _ = libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                }
+                let fd_flags = libc::fcntl(fd, libc::F_GETFD);
+                if fd_flags >= 0 {
+                    let _ = libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC);
+                }
+            }
+        }
+        Ok(Self { read, write })
+    }
+}
+
+fn signal_wake(write_fd: &OwnedFd) {
+    let byte: u8 = 1;
+    // SAFETY: `write_fd` is a live non-blocking pipe write end and `&byte` is 1 valid byte.
+    let _ = unsafe { libc::write(write_fd.as_raw_fd(), std::ptr::from_ref(&byte).cast(), 1) };
+}
+
+fn drain_wake(read_fd: &OwnedFd) {
+    let mut buf = [0u8; 64];
+    loop {
+        // SAFETY: `read_fd` is a live non-blocking pipe read end and `buf` is valid for 64 bytes.
+        let n = unsafe { libc::read(read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 {
+            break;
+        }
+    }
+}
+
+struct AdminLoopContext {
+    listener: TcpListener,
+    wake_read: OwnedFd,
+    handle: SchedulerHandle,
+    token: Option<String>,
+    ready_check: Option<ReadyCheck>,
+    stop: Arc<AtomicBool>,
+    #[cfg(test)]
+    wait_wakeups: Arc<AtomicU64>,
+}
+
 pub(crate) struct AdminServer {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
+    wake_write: OwnedFd,
     thread: Option<JoinHandle<()>>,
+    #[cfg(test)]
+    wait_wakeups: Arc<AtomicU64>,
 }
 
 impl AdminServer {
@@ -41,31 +112,79 @@ impl AdminServer {
         let addr = listener
             .local_addr()
             .map_err(|e| format!("failed to inspect admin HTTP address: {e}"))?;
+        let WakePipe {
+            read: wake_read,
+            write: wake_write,
+        } = WakePipe::new()?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_ref = Arc::clone(&stop);
         let token = config.token.clone();
+        #[cfg(test)]
+        let wait_wakeups = Arc::new(AtomicU64::new(0));
+        #[cfg(test)]
+        let wakeups_ref = Arc::clone(&wait_wakeups);
+        let loop_ctx = AdminLoopContext {
+            listener,
+            wake_read,
+            handle,
+            token,
+            ready_check,
+            stop: stop_ref,
+            #[cfg(test)]
+            wait_wakeups: wakeups_ref,
+        };
+        let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
         let thread = thread::Builder::new()
             .name("wings-admin".into())
             .spawn(move || {
-                run_admin_loop(listener, handle, token, ready_check, stop_ref);
+                let mut poller = match ReactorPoller::new() {
+                    Ok(poller) => poller,
+                    Err(err) => {
+                        let _ = init_tx.send(Err(err));
+                        return;
+                    }
+                };
+                poller.register_fixed(loop_ctx.listener.as_raw_fd(), TOKEN_LISTENER);
+                poller.register_fixed(loop_ctx.wake_read.as_raw_fd(), TOKEN_SIGNAL_WAKE);
+                let _ = init_tx.send(Ok(()));
+                run_admin_loop(loop_ctx, poller);
             })
             .map_err(|e| format!("failed to spawn admin HTTP thread: {e}"))?;
+        match init_rx.recv() {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                let _ = thread.join();
+                return Err(err);
+            }
+            Err(_) => {
+                let _ = thread.join();
+                return Err("admin HTTP thread exited during poller initialization".into());
+            }
+        }
         Ok(Self {
             addr,
             stop,
+            wake_write,
             thread: Some(thread),
+            #[cfg(test)]
+            wait_wakeups,
         })
     }
 
     pub(crate) fn addr(&self) -> SocketAddr {
         self.addr
     }
+
+    #[cfg(test)]
+    pub(crate) fn wait_wakeups(&self) -> u64 {
+        self.wait_wakeups.load(Ordering::Acquire)
+    }
 }
 
 impl Drop for AdminServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_millis(50));
+        signal_wake(&self.wake_write);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -138,65 +257,81 @@ fn try_acquire_conn_slot(active: &Arc<AtomicUsize>) -> Option<ActiveConnGuard> {
     }
 }
 
-fn run_admin_loop(
-    listener: TcpListener,
-    handle: SchedulerHandle,
-    token: Option<String>,
-    ready_check: Option<ReadyCheck>,
-    stop: Arc<AtomicBool>,
-) {
+fn run_admin_loop(ctx: AdminLoopContext, mut poller: ReactorPoller) {
+    let AdminLoopContext {
+        listener,
+        wake_read,
+        handle,
+        token,
+        ready_check,
+        stop,
+        #[cfg(test)]
+        wait_wakeups,
+    } = ctx;
     let active_conns = Arc::new(AtomicUsize::new(0));
     let mut workers: Vec<JoinHandle<()>> = Vec::new();
-    while !stop.load(Ordering::Acquire) {
+    let mut events: Vec<PollerEvent> = Vec::with_capacity(8);
+    'outer: while !stop.load(Ordering::Acquire) {
         workers.retain(|worker| !worker.is_finished());
-        match listener.accept() {
-            Ok((mut stream, _)) => {
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                let Some(guard) = try_acquire_conn_slot(&active_conns) else {
-                    let _ = stream.set_nonblocking(false);
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-                    write_admin_error(
-                        &mut stream,
-                        503,
-                        "Service Unavailable",
-                        "admin connection limit reached",
-                        true,
-                    );
-                    let _ = stream.shutdown(std::net::Shutdown::Write);
-                    let _ = stream.set_nonblocking(true);
-                    let mut drain = [0u8; 512];
-                    let _ = stream.read(&mut drain);
-                    continue;
-                };
-                let handle = handle.clone();
-                let token = token.clone();
-                let ready_check = ready_check.clone();
-                let stop_ref = Arc::clone(&stop);
-                match thread::Builder::new()
-                    .name("wings-admin-conn".into())
-                    .spawn(move || {
-                        let _guard = guard;
-                        handle_admin_conn(
-                            stream,
-                            &handle,
-                            token.as_deref(),
-                            ready_check.as_ref(),
-                            &stop_ref,
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    if stop.load(Ordering::Acquire) {
+                        break 'outer;
+                    }
+                    let Some(guard) = try_acquire_conn_slot(&active_conns) else {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+                        write_admin_error(
+                            &mut stream,
+                            503,
+                            "Service Unavailable",
+                            "admin connection limit reached",
+                            true,
                         );
-                    }) {
-                    Ok(worker) => workers.push(worker),
-                    Err(_) => {
-                        // Slot guard dropped inside closure on failure; reject cleanly.
+                        let _ = stream.shutdown(std::net::Shutdown::Write);
+                        let _ = stream.set_nonblocking(true);
+                        let mut drain = [0u8; 512];
+                        let _ = stream.read(&mut drain);
+                        continue;
+                    };
+                    let handle = handle.clone();
+                    let token = token.clone();
+                    let ready_check = ready_check.clone();
+                    let stop_ref = Arc::clone(&stop);
+                    match thread::Builder::new()
+                        .name("wings-admin-conn".into())
+                        .spawn(move || {
+                            let _guard = guard;
+                            handle_admin_conn(
+                                stream,
+                                &handle,
+                                token.as_deref(),
+                                ready_check.as_ref(),
+                                &stop_ref,
+                            );
+                        }) {
+                        Ok(worker) => workers.push(worker),
+                        Err(_) => {
+                            // Slot guard dropped inside closure on failure; reject cleanly.
+                        }
                     }
                 }
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break 'outer,
             }
-            Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                thread::sleep(ADMIN_POLL_INTERVAL);
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        poller.wait(ADMIN_WAIT_TIMEOUT, &mut events);
+        #[cfg(test)]
+        wait_wakeups.fetch_add(1, Ordering::Release);
+        for ev in &events {
+            if ev.token == TOKEN_SIGNAL_WAKE {
+                drain_wake(&wake_read);
             }
-            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            Err(_) => break,
         }
     }
     for worker in workers {
@@ -712,6 +847,76 @@ mod tests {
             close_start.elapsed()
         );
         drop(stalled);
+        drop((handle, scheduler, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn idle_admin_listener_does_not_poll_periodically_and_wakes_on_stop() {
+        let limits = Resources {
+            bytes: 32 << 20,
+            processes: 16,
+            messages: 64,
+            requests: 64,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let scheduler = Scheduler::new(
+            &tenant,
+            SchedulerConfig {
+                workers: 1,
+                capacity: 8,
+                requests: 16,
+                ..SchedulerConfig::default()
+            },
+        )
+        .unwrap();
+        let handle = scheduler.handle();
+        let admin = AdminServer::start(
+            &AdminConfig {
+                addr: "127.0.0.1:0".parse().unwrap(),
+                token: None,
+            },
+            handle.clone(),
+            None,
+        )
+        .unwrap();
+
+        // Wait 150 ms with zero incoming connections: an old 25 ms sleep loop
+        // would wake ~6 times, whereas the event poller must remain asleep (0 wakeups).
+        thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            admin.wait_wakeups(),
+            0,
+            "idle admin listener must not wake up periodically"
+        );
+
+        // One real request wakes the listener and succeeds immediately.
+        let addr = admin.addr();
+        let resp = exchange(
+            addr,
+            b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        let wakeups_after_req = admin.wait_wakeups();
+        assert!(wakeups_after_req >= 1);
+
+        // Subsequent idle period produces zero additional wakeups.
+        thread::sleep(Duration::from_millis(120));
+        assert_eq!(
+            admin.wait_wakeups(),
+            wakeups_after_req,
+            "admin listener must go back to sleep after serving a connection"
+        );
+
+        // Dropping AdminServer wakes the poller via the wake pipe and exits promptly.
+        let stop_start = Instant::now();
+        drop(admin);
+        assert!(
+            stop_start.elapsed() < Duration::from_millis(500),
+            "idle admin shutdown took too long: {:?}",
+            stop_start.elapsed()
+        );
         drop((handle, scheduler, tenant));
         assert_eq!(runtime.used(), Resources::default());
     }
