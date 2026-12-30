@@ -178,7 +178,7 @@ fn is_reliable_local_fs(file: &File) -> bool {
         const ZFS_SUPER_MAGIC: i64 = 0x2FC1_2FC1;
         const BCACHEFS_SUPER_MAGIC: i64 = 0xCA45_1A4E;
         matches!(
-            st.f_type as i64,
+            st.f_type,
             EXT4_SUPER_MAGIC
                 | XFS_SUPER_MAGIC
                 | BTRFS_SUPER_MAGIC
