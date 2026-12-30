@@ -172,11 +172,15 @@ impl RecordHeap {
             }
 
             let src_mut = &mut self.slots[src_idx];
-            src_mut.inline_fields = [0; INLINE_RECORD_FIELDS];
             src_mut.extra = SlotExtraHandle::NONE;
-            src_mut.layout = 0;
             src_mut.occupied = false;
             src_mut.unique = 0;
+            if poisoning_enabled() {
+                src_mut.poison_reclaimed();
+            } else {
+                src_mut.inline_fields = [0; INLINE_RECORD_FIELDS];
+                src_mut.layout = 0;
+            }
             self.nursery.clear_old(old_cap, src_idx >> 6, src_idx & 63);
             self.mark_slot_free(src_idx);
 

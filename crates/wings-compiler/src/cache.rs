@@ -254,6 +254,13 @@ fn cache_key(
     field(&mut hasher, env!("CARGO_PKG_VERSION").as_bytes());
     field(&mut hasher, env::consts::OS.as_bytes());
     field(&mut hasher, env::consts::ARCH.as_bytes());
+    if let Ok(opt) = env::var("WINGS_OPT")
+        && !opt.trim().is_empty()
+    {
+        field(&mut hasher, opt.trim().to_ascii_lowercase().as_bytes());
+    } else {
+        field(&mut hasher, b"default");
+    }
     if let Ok(executable) = env::current_exe()
         && let Ok(metadata) = executable.metadata()
     {

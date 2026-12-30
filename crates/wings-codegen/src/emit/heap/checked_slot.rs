@@ -27,15 +27,32 @@ pub(super) struct BytesReadSpec {
 /// or slot-table reallocation. A null `slot_ptr` means the earlier check took
 /// the slow path, so subsequent reads skip the inline check and branch straight
 /// to their own slow fallback without dereferencing an unchecked slot.
-#[derive(Default)]
 pub(crate) struct CheckedSlotCache {
+    enabled: bool,
     entries: Vec<(usize, u16, Value)>,
     scopes: Vec<usize>,
 }
 
+impl Default for CheckedSlotCache {
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
 impl CheckedSlotCache {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            entries: Vec::new(),
+            scopes: Vec::new(),
+        }
+    }
+
     #[inline]
     pub(crate) fn lookup(&self, reg: usize, layout: u16) -> Option<Value> {
+        if !self.enabled {
+            return None;
+        }
         self.entries
             .iter()
             .rev()
@@ -45,7 +62,9 @@ impl CheckedSlotCache {
 
     #[inline]
     pub(crate) fn insert(&mut self, reg: usize, layout: u16, slot_ptr: Value) {
-        self.entries.push((reg, layout, slot_ptr));
+        if self.enabled {
+            self.entries.push((reg, layout, slot_ptr));
+        }
     }
 
     #[inline]

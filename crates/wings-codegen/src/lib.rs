@@ -27,17 +27,22 @@ mod body;
 mod constfold;
 mod direct;
 mod emit;
+mod entry;
 mod frame_patch;
 mod inline;
 mod json_scalar;
 mod llvm;
+mod options;
 mod prepare;
 mod sra;
 mod value_flow;
 
+pub use options::{CodegenOptions, OptimizationLevel};
+
 use body::{BodyKind, compile_body};
 use direct::{DirectSummary, summarize_direct_function};
 use emit::fail_if;
+use entry::{HandlerSpec, ProcedureSpec, compile_function, compile_procedure};
 use frame_patch::{ActorMetaPlan, HandlerMetaTarget, patch_direct_meta};
 use prepare::{PreparedActor, PreparedBody};
 
@@ -77,14 +82,23 @@ pub struct BundleOptions<'app> {
 }
 
 pub fn compile_single(program: &Program, max_frame_bytes: u32) -> Result<CompiledArtifact, String> {
+    compile_single_with_options(program, max_frame_bytes, CodegenOptions::from_env()?)
+}
+
+pub fn compile_single_with_options(
+    program: &Program,
+    max_frame_bytes: u32,
+    options: CodegenOptions,
+) -> Result<CompiledArtifact, String> {
     if max_frame_bytes == 0 || max_frame_bytes > MAX_SCALAR_FRAME_BYTES {
         return Err("scalar frame limit must be within 1..=65536 bytes".into());
     }
-    let actor = PreparedActor::new(program, 0)?;
+    let actor = PreparedActor::new(program, 0, options)?;
     let object = compile_with_frame_feedback(
         std::slice::from_ref(&actor),
         max_frame_bytes,
         ENTRY_STACK_MARGIN,
+        options.optimization,
     )?;
     let manifest = ArtifactManifest::single(actor.manifest).encode()?;
     Ok(CompiledArtifact { object, manifest })
@@ -94,6 +108,14 @@ pub fn compile_app(
     programs: &[Program],
     options: BundleOptions<'_>,
 ) -> Result<CompiledArtifact, String> {
+    compile_app_with_options(programs, options, CodegenOptions::from_env()?)
+}
+
+pub fn compile_app_with_options(
+    programs: &[Program],
+    options: BundleOptions<'_>,
+    codegen: CodegenOptions,
+) -> Result<CompiledArtifact, String> {
     let start = options.start;
     if programs.is_empty() || programs.len() > wings_artifact::MAX_BUNDLE_ACTORS {
         return Err("application bundle requires 1..=32 actors".into());
@@ -101,9 +123,14 @@ pub fn compile_app(
     let actors = programs
         .iter()
         .enumerate()
-        .map(|(index, program)| PreparedActor::new(program, index))
+        .map(|(index, program)| PreparedActor::new(program, index, codegen))
         .collect::<Result<Vec<_>, _>>()?;
-    let object = compile_with_frame_feedback(&actors, MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)?;
+    let object = compile_with_frame_feedback(
+        &actors,
+        MAX_SCALAR_FRAME_BYTES,
+        ENTRY_STACK_MARGIN,
+        codegen.optimization,
+    )?;
     let manifests: Vec<_> = actors.into_iter().map(|actor| actor.manifest).collect();
     let entry = resolve_bundle_entry(manifests.iter().map(|m| m.process.as_str()), start)
         .map(str::to_owned)
@@ -186,12 +213,13 @@ fn compile_with_frame_feedback(
     actors: &[PreparedActor],
     max_frame_bytes: u32,
     inline_frame_bytes: u32,
+    optimization: OptimizationLevel,
 ) -> Result<ObjectBuffer, String> {
     const MAX_FRAME_PASSES: usize = 12;
 
     let mut feedback = FrameFeedback::default();
     for pass in 0..MAX_FRAME_PASSES {
-        let mut module = ObjectModule::new(feedback.clone())?;
+        let mut module = ObjectModule::new(feedback.clone(), optimization)?;
         if let Some(source_files) = actors
             .iter()
             .map(|actor| &actor.source_files)
@@ -330,7 +358,10 @@ fn compile_actor_into_module(
         // Stack metadata can disable the fast path, but must not remove the
         // symbol on the next pass: absent frame hints would otherwise make
         // emission alternate forever around the 32 KiB eligibility cutoff.
-        let emit_direct = preview.eligible && !preview.uses_heap && !preview.uses_inline_effects;
+        let emit_direct = actor.options.optimization.emit_direct_fast_paths()
+            && preview.eligible
+            && !preview.uses_heap
+            && !preview.uses_inline_effects;
         let direct_id = if emit_direct {
             direct::try_compile_direct_scalar(module, &d_sym, &handler.function, &handler.analysis)?
         } else {
@@ -340,16 +371,20 @@ fn compile_actor_into_module(
             entry_symbol,
             direct_symbol: direct_id.is_some().then_some(d_sym),
         });
-        let summary_frame = direct_id
-            .and_then(|identifier| identifier.frame_hint)
-            .unwrap_or(entry_frame);
-        let summary = summarize_direct_function(
-            &handler.function,
-            summary_frame,
-            &procedure_summaries,
-            &handler.analysis,
-        );
-        let (word0, word1) = summary.encode();
+        let (word0, word1) = if actor.options.optimization.emit_direct_fast_paths() {
+            let summary_frame = direct_id
+                .and_then(|identifier| identifier.frame_hint)
+                .unwrap_or(entry_frame);
+            summarize_direct_function(
+                &handler.function,
+                summary_frame,
+                &procedure_summaries,
+                &handler.analysis,
+            )
+            .encode()
+        } else {
+            (0, 0)
+        };
         direct_meta_bytes.extend_from_slice(&word0.to_ne_bytes());
         direct_meta_bytes.extend_from_slice(&word1.to_ne_bytes());
     }
@@ -371,215 +406,6 @@ fn compile_actor_into_module(
         proc_body_symbols,
         handlers: handler_targets,
     })
-}
-
-struct ProcedureSpec {
-    index: usize,
-    arity: usize,
-    declared_id: FuncId,
-    max_frame_bytes: u32,
-}
-
-struct HandlerSpec {
-    max_frame_bytes: u32,
-    inline_frame_bytes: u32,
-    linkage: Linkage,
-    declared_id: Option<FuncId>,
-}
-
-fn compile_procedure(
-    module: &mut ObjectModule,
-    name: &str,
-    function: &PreparedBody,
-    spec: ProcedureSpec,
-    body_ctx: &mut body::BodyContext<'_>,
-) -> Result<(FuncId, u32), String> {
-    let ProcedureSpec {
-        index: proc_index,
-        arity,
-        declared_id,
-        max_frame_bytes,
-    } = spec;
-    let (body, frame_bytes) = compile_body(
-        module,
-        name,
-        function,
-        BodyKind::Procedure {
-            index: proc_index,
-            arity,
-        },
-        max_frame_bytes,
-        body_ctx,
-    )?;
-    let mut context = module.make_context();
-    let pointer_type = module.target_config().pointer_type();
-    context.func.signature.managed_context = true;
-    context.func.signature.params = vec![AbiParam::new(types::I64); arity];
-    context.func.signature.returns = vec![AbiParam::new(types::I32), AbiParam::new(types::I64)];
-    let body = module.declare_func_in_func(body, &mut context.func);
-    let mut builder_context = FunctionBuilderContext::new();
-    context.func.identifier = Some(declared_id);
-    let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
-    let entry = builder.create_block();
-    builder.append_block_params_for_function_params(entry);
-    builder.switch_to_block(entry);
-    let mut parameters = builder.block_params(entry).to_vec();
-    let context_ptr = builder.context_parameter(pointer_type);
-    parameters.truncate(arity);
-    let fail_stack = builder.create_block();
-    builder.set_cold_block(fail_stack);
-    let (threshold_global, threshold_offset) = module.alloc_frame_probe(body, ENTRY_STACK_MARGIN);
-    let required_bytes = builder
-        .ins()
-        .load_volatile_u64(threshold_global, threshold_offset);
-    body::frame::emit_entry_stack_check(
-        &mut builder,
-        pointer_type,
-        context_ptr,
-        required_bytes,
-        fail_stack,
-    );
-    builder.ins().return_call(body, &parameters);
-
-    builder.switch_to_block(fail_stack);
-    let exhausted = builder
-        .ins()
-        .iconst(types::I32, i64::from(STATUS_STACK_EXHAUSTED));
-    let zero = builder.ins().iconst(types::I64, 0);
-    builder.ins().return_(&[exhausted, zero]);
-    builder.seal_all_blocks();
-    builder.finalize();
-    module
-        .define_function(declared_id, &mut context)
-        .map_err(|error| error.to_string())?;
-    module.require_frame(
-        declared_id,
-        &format!("{name} entry"),
-        ENTRY_STACK_MARGIN,
-        FramePolicy::Reject,
-    );
-    module.clear_context(&mut context);
-    Ok((declared_id, frame_bytes + ENTRY_STACK_MARGIN))
-}
-
-fn compile_function(
-    module: &mut ObjectModule,
-    name: &str,
-    prepared: &PreparedBody,
-    spec: HandlerSpec,
-    body_ctx: &mut body::BodyContext<'_>,
-) -> Result<(FuncId, u32, String), String> {
-    let HandlerSpec {
-        max_frame_bytes,
-        inline_frame_bytes,
-        linkage,
-        declared_id,
-    } = spec;
-    let is_leaf_handler = prepared.leaf;
-    if is_leaf_handler
-        && max_frame_bytes >= inline_frame_bytes
-        && prepared.function.instructions.len() <= 256
-        && let Some((identifier, frame_bytes)) = body::try_compile_inline_body(
-            module,
-            name,
-            prepared,
-            BodyKind::InlineLeafHandler {
-                linkage,
-                declared_id,
-            },
-            inline_frame_bytes,
-            body_ctx,
-        )?
-    {
-        return Ok((
-            identifier,
-            frame_bytes + ENTRY_STACK_MARGIN,
-            name.to_owned(),
-        ));
-    }
-    let (body, frame_bytes) = compile_body(
-        module,
-        name,
-        prepared,
-        if is_leaf_handler {
-            BodyKind::LeafHandler
-        } else {
-            BodyKind::Handler
-        },
-        max_frame_bytes,
-        body_ctx,
-    )?;
-    let mut context = module.make_context();
-    let pointer_type = module.target_config().pointer_type();
-    context.func.signature.params = vec![
-        AbiParam::new(types::I64),
-        AbiParam::new(types::I64),
-        AbiParam::new(types::I64),
-        AbiParam::new(types::I64),
-        AbiParam::new(pointer_type),
-        AbiParam::new(pointer_type),
-    ];
-    context.func.signature.returns = vec![AbiParam::new(types::I32)];
-    let identifier = match declared_id {
-        Some(id) => id,
-        None => module
-            .declare_function(name, linkage, &context.func.signature)
-            .map_err(|error| error.to_string())?,
-    };
-    let body = module.declare_func_in_func(body, &mut context.func);
-    let mut builder_context = FunctionBuilderContext::new();
-    context.func.identifier = Some(identifier);
-    let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
-    let entry = builder.create_block();
-    builder.append_block_params_for_function_params(entry);
-    builder.switch_to_block(entry);
-    let parameters = builder.block_params(entry).to_vec();
-    let fail_stack = builder.create_block();
-    builder.set_cold_block(fail_stack);
-    let (threshold_global, threshold_offset) = module.alloc_frame_probe(body, ENTRY_STACK_MARGIN);
-    let required_bytes = builder
-        .ins()
-        .load_volatile_u64(threshold_global, threshold_offset);
-    body::frame::emit_entry_stack_check(
-        &mut builder,
-        pointer_type,
-        parameters[5],
-        required_bytes,
-        fail_stack,
-    );
-    builder.ins().return_call(
-        body,
-        &[
-            parameters[0],
-            parameters[1],
-            parameters[2],
-            parameters[3],
-            parameters[4],
-        ],
-    );
-
-    builder.switch_to_block(fail_stack);
-    let exhausted = builder
-        .ins()
-        .iconst(types::I32, i64::from(STATUS_STACK_EXHAUSTED));
-    builder.ins().return_(&[exhausted]);
-    builder.seal_all_blocks();
-    builder.finalize();
-    module
-        .define_function(identifier, &mut context)
-        .map_err(|error| error.to_string())?;
-    module.require_frame(
-        identifier,
-        &format!("{name} entry"),
-        ENTRY_STACK_MARGIN,
-        FramePolicy::Reject,
-    );
-    module.clear_context(&mut context);
-    Ok((
-        identifier,
-        frame_bytes + ENTRY_STACK_MARGIN,
-        format!("{name}_body"),
-    ))
 }
 
 #[cfg(test)]
@@ -660,9 +486,14 @@ mod frame_feedback_tests {
             }],
         };
 
-        let actor = PreparedActor::new(&program, 0).unwrap();
-        let object = compile_with_frame_feedback(&[actor], MAX_SCALAR_FRAME_BYTES, 128)
-            .expect("inline rejection should converge to a wrapper");
+        let actor = PreparedActor::new(&program, 0, CodegenOptions::default()).unwrap();
+        let object = compile_with_frame_feedback(
+            &[actor],
+            MAX_SCALAR_FRAME_BYTES,
+            128,
+            OptimizationLevel::Default,
+        )
+        .expect("inline rejection should converge to a wrapper");
         let body_symbol = b"wings_actor_0_handler_0_body";
         assert!(
             object
@@ -716,10 +547,14 @@ mod frame_feedback_tests {
             }],
         };
 
-        let actor = PreparedActor::new(&program, 0).unwrap();
-        let object =
-            compile_with_frame_feedback(&[actor], MAX_SCALAR_FRAME_BYTES, ENTRY_STACK_MARGIN)
-                .unwrap();
+        let actor = PreparedActor::new(&program, 0, CodegenOptions::default()).unwrap();
+        let object = compile_with_frame_feedback(
+            &[actor],
+            MAX_SCALAR_FRAME_BYTES,
+            ENTRY_STACK_MARGIN,
+            OptimizationLevel::Default,
+        )
+        .unwrap();
         let bytes = object.as_ref();
 
         // Read-only threshold table must be backfilled with >= ENTRY_STACK_MARGIN.

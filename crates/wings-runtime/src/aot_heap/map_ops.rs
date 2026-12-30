@@ -211,6 +211,7 @@ pub(super) fn commit_prepared_map(
     ctx: &mut HeapContext<'_>,
     prepared: PreparedMap,
 ) -> Result<u64, u32> {
+    ctx.maybe_torture_gc()?;
     let mut prepared = Some(prepared);
     let mut gc = GcEscalation::None;
     loop {

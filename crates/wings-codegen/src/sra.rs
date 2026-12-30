@@ -25,6 +25,7 @@ pub(crate) struct RecordAnalysis {
     /// so in-place mutation or donor reuse of one is only sound when no other
     /// class member remains observable.
     alias: Vec<usize>,
+    allow_inplace: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -265,6 +266,19 @@ impl RecordAnalysis {
             forwarded,
             elided,
             alias,
+            allow_inplace: true,
+        }
+    }
+
+    /// Identity analysis used in unoptimized builds: disables forwarding,
+    /// record elision, and in-place slot/buffer mutation.
+    pub(crate) fn disabled(function: &Function) -> Self {
+        let len = function.instructions.len();
+        Self {
+            forwarded: vec![None; len],
+            elided: vec![false; len],
+            alias: (0..len).collect(),
+            allow_inplace: false,
         }
     }
 
@@ -292,6 +306,9 @@ impl RecordAnalysis {
         state: usize,
         reply: usize,
     ) -> bool {
+        if !self.allow_inplace {
+            return false;
+        }
         let class = self.alias_class(operand);
         // Only registers defined before `output` (`r < output`) can already
         // hold a handle aliasing `operand` at `output`; `state`/`reply` defined

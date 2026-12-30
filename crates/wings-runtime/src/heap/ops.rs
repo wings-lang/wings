@@ -293,7 +293,9 @@ impl RecordHeap {
             slot.layout = layout.index;
             slot.occupied = true;
             slot.unique = u8::from(
-                overflow_index.is_none() && layout.index != wings_abi::HEAP_LAYOUT_EMPTY_LIST,
+                !torture_enabled()
+                    && overflow_index.is_none()
+                    && layout.index != wings_abi::HEAP_LAYOUT_EMPTY_LIST,
             );
             slot.generation
         };

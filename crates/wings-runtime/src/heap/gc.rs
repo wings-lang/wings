@@ -41,6 +41,10 @@ impl RecordHeap {
                 self.import_reference(encoded)?;
             }
         }
+        if torture_enabled() {
+            self.audit_consistency_slice(active_roots)
+                .expect("heap invariant violated before GC");
+        }
         let mark_bits = oom_reserve::MarkBits::new(self.slots.len());
         Ok(Collection {
             minor,
@@ -425,6 +429,7 @@ impl RecordHeap {
                         }
                         slot.occupied = false;
                         slot.unique = 0;
+                        slot.poison_if_checked();
                         if !collection.minor {
                             self.nursery.clear_old(cap, word_index, bit);
                         }
@@ -456,6 +461,10 @@ impl RecordHeap {
                             self.collections = self.collections.saturating_add(1);
                         }
                         let retained = collection.before - collection.reclaimed;
+                        if torture_enabled() {
+                            self.audit_consistency_slice(active_roots)
+                                .expect("heap invariant violated after minor GC");
+                        }
                         #[cfg(feature = "transfer-probe")]
                         super::slot_probe::record_collection(
                             true,
@@ -485,6 +494,10 @@ impl RecordHeap {
                         self.set_hibernate_needed(true);
                     }
                     self.collections = self.collections.saturating_add(1);
+                    if torture_enabled() {
+                        self.audit_consistency_slice(active_roots)
+                            .expect("heap invariant violated after major GC");
+                    }
                     #[cfg(feature = "transfer-probe")]
                     super::slot_probe::record_collection(
                         false,

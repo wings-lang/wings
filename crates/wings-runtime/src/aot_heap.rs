@@ -136,6 +136,7 @@ mod typed_map;
 mod typed_transfer;
 
 pub(crate) use bytes_ops::allocate_host_bytes;
+pub(crate) use collect::collect_major_torture;
 use context::HeapContext;
 pub(crate) use ops::heap_call;
 pub(crate) use record_transfer::export_record_reply;
@@ -596,11 +597,20 @@ impl AotHeap {
     pub(crate) fn sync_to_context(&mut self, context: &mut ScalarContext) {
         let (slots, free_bits, capacity, free_hint) = self.heap.inline_state_raw();
         context.heap_slots = slots;
-        context.heap_free_bits = free_bits;
         context.heap_capacity = capacity;
-        context.heap_free_hint = free_hint;
         context.heap_inline_allocs = 0;
         context.heap_inline_reuses = 0;
+        if crate::heap::torture_enabled() {
+            // Keep `heap_slots`/`heap_capacity` valid for read-only slot
+            // accessors (`ListCursor`), while forcing every inline allocation
+            // and empty-list lookup through `heap_call` so torture GC runs.
+            context.heap_free_bits = std::ptr::null_mut();
+            context.heap_free_hint = capacity;
+            context.heap_empty_list = 0;
+            return;
+        }
+        context.heap_free_bits = free_bits;
+        context.heap_free_hint = free_hint;
         context.heap_empty_list = self.valid_cached_empty_list().map_or(0, HeapRef::encoded);
     }
 

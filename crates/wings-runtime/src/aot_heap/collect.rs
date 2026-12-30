@@ -54,6 +54,7 @@ unsafe fn collect_escalated_inner(
     recycle_len: usize,
     pointer: *mut AotHeap,
 ) -> Result<Option<crate::heap::ByteBuffer>, u32> {
+    let _active = crate::heap::GcActiveGuard::enter();
     let mut recycled = None;
     let mut stack_roots = [std::mem::MaybeUninit::<u64>::uninit(); MAX_SHADOW_ROOTS + 65];
     let (root_count, try_minor, had_old) = {
@@ -148,4 +149,50 @@ unsafe fn collect_escalated_inner(
             return Ok(recycled);
         }
     }
+}
+
+/// Runs an unbudgeted full Major GC with pre/post heap auditing under
+/// `WINGS_GC_TORTURE` without consuming actor execution steps.
+///
+/// # Safety
+/// `context.heap_data` must be null or point to a valid, exclusively owned
+/// `AotHeap`, and `context.roots` must be null or a valid `ShadowFrame` chain.
+pub(crate) unsafe fn collect_major_torture(context: &mut ScalarContext) -> Result<(), u32> {
+    if context.heap_data.is_null() {
+        return Ok(());
+    }
+    let _active = crate::heap::GcActiveGuard::enter();
+    let pointer = context.heap_data.cast::<AotHeap>();
+    let mut stack_roots = [std::mem::MaybeUninit::<u64>::uninit(); MAX_SHADOW_ROOTS + 65];
+    let root_count = {
+        // SAFETY: `pointer` is exclusively owned and non-yielding here.
+        let heap = unsafe { &mut *pointer };
+        // SAFETY: `context.roots` is null or a valid compiled `ShadowFrame` chain.
+        unsafe { heap.gather_roots_into(context.roots, &mut stack_roots) }.map_err(
+            |err| match err {
+                ShadowRootError::Exhausted => wings_abi::STATUS_STACK_EXHAUSTED,
+                #[cfg(test)]
+                ShadowRootError::Quota => STATUS_HEAP_EXHAUSTED,
+                ShadowRootError::Invalid => STATUS_INVALID_ROOT,
+            },
+        )?
+    };
+    // SAFETY: `gather_roots_into` initialized `stack_roots[..root_count]`.
+    let active_roots =
+        unsafe { std::slice::from_raw_parts(stack_roots.as_ptr().cast::<u64>(), root_count) };
+    // SAFETY: `pointer` is valid and exclusively owned on this thread.
+    let heap = unsafe { &mut *pointer };
+    let mut collection = heap
+        .heap
+        .begin_major_collection_slice(active_roots)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    let mut recycled = None;
+    while heap
+        .heap
+        .collect_chunk_recycling_slice(active_roots, &mut collection, 0, &mut recycled)
+        .is_none()
+    {}
+    heap.refresh_cached_handles();
+    heap.roots.replace(&[]);
+    Ok(())
 }
