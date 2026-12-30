@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use wings_abi::{
     DecodedEffectOp, EffectOp, EffectRequest, STATUS_CANCELLED, STATUS_INVALID_CONTROL, STATUS_OK,
-    STATUS_REQUEST_REJECTED, STATUS_SEND_REJECTED, SUBMIT_REJECT_LOCAL_QUOTA, SUBMIT_REJECT_OTHER,
-    SUBMIT_REJECT_TARGET_DEAD, ScalarContext, ValueType,
+    STATUS_REQUEST_REJECTED, STATUS_SEND_REJECTED, SUBMIT_REJECT_OTHER, SUBMIT_REJECT_TARGET_DEAD,
+    ScalarContext, ValueType,
 };
 
 use super::super::*;
@@ -407,22 +407,11 @@ impl Shared {
         let Some(target_entry) = self.fast_slots.get(slot) else {
             return reject(wings_abi::SUBMIT_REJECT_TARGET_DEAD);
         };
-        let hint = worker_index.unwrap_or_else(thread_request_hint);
-        let Some((req_index, req_gen)) = self.requests.claim_slot(hint) else {
-            return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
-        };
-        let Some(capability) =
-            wings_abi::encode_request_capability(self.identity, req_index as u32, req_gen)
-        else {
-            self.requests.abort_claim(req_index);
-            return reject(SUBMIT_REJECT_LOCAL_QUOTA);
-        };
         let owner_account = &owner_mb.inner.account;
         let Ok(request_charge) = owner_account.reserve(Resources {
             requests: 1,
             ..Resources::default()
         }) else {
-            self.requests.abort_claim(req_index);
             return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
         let list_overflow = match callback.schema().completion_reply() {
@@ -439,31 +428,35 @@ impl Shared {
             ..Resources::default()
         }) else {
             drop(request_charge);
-            self.requests.abort_claim(req_index);
             return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
 
-        let pending = Pending {
-            owner: owner_pid,
-            target: target_pid,
-            capability,
-            deadline,
-            created_ns: crate::latency::monotonic_ns(),
-            outcome: None,
-            publisher: true,
-            delivering: false,
-            owner_retired: false,
-            completion: Some(Completion {
-                io_cancel: None,
-                owner_account: owner_account.clone(),
-                handler: callback.clone(),
-                max_steps: budget,
-                charge: completion_charge,
-                context: completion_ctx,
-            }),
-            _charge: request_charge,
+        let hint = worker_index.unwrap_or_else(thread_request_hint);
+        let Some((req_index, req_gen, capability)) =
+            self.requests
+                .claim_and_stage(hint, self.identity, |capability| Pending {
+                    owner: owner_pid,
+                    target: target_pid,
+                    capability,
+                    deadline,
+                    created_ns: crate::latency::monotonic_ns(),
+                    outcome: None,
+                    publisher: true,
+                    delivering: true,
+                    owner_retired: false,
+                    completion: Some(Completion {
+                        io_cancel: None,
+                        owner_account: owner_account.clone(),
+                        handler: callback.clone(),
+                        max_steps: budget,
+                        charge: completion_charge,
+                        context: completion_ctx,
+                    }),
+                    _charge: request_charge,
+                })
+        else {
+            return reject(wings_abi::SUBMIT_REJECT_LOCAL_QUOTA);
         };
-        self.requests.stage_claim(req_index, pending);
         let mut to_enqueue = None;
 
         let pushed = target_entry.with_mailbox(

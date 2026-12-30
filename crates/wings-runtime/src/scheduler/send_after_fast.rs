@@ -153,10 +153,7 @@ impl Shared {
                     self.timers.release_slot();
                     return Err(wings_abi::SUBMIT_REJECT_TARGET_FULL);
                 };
-                mailbox
-                    .inner
-                    .has_scheduled_timer
-                    .store(true, Ordering::Release);
+                mailbox.mark_has_scheduled_timer();
                 let (shard_idx, seq) = self.timers.push_admitted(AdmittedTimer {
                     owner: pid,
                     target,

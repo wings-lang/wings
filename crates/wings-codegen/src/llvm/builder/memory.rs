@@ -54,6 +54,27 @@ impl FunctionBuilder<'_> {
         Value::new(load, ty)
     }
 
+    /// Loads a 64-bit threshold from a read-only table patched post-emission
+    /// with PEI-final stack frame sizes. Marking the load `volatile` prevents
+    /// O3 and SelectionDAG from folding the placeholder zero before patching
+    /// while keeping the backing table in read-only data (`.rodata`/`__const`).
+    pub fn load_volatile_u64(&mut self, global: GlobalValue, byte_offset: i32) -> Value {
+        let pointer = self.gep_byte(global.0, byte_offset);
+        let load = unsafe {
+            LLVMBuildLoad2(
+                self.builder,
+                Type::I64.llvm(self.context),
+                pointer,
+                c"".as_ptr(),
+            )
+        };
+        unsafe {
+            LLVMSetAlignment(load, 8);
+            LLVMSetVolatile(load, 1);
+        }
+        Value::new(load, Type::I64)
+    }
+
     pub fn uload32(&mut self, flags: MemFlags, address: Value, offset: i32) -> Value {
         let loaded = self.load(Type::I32, flags, address, offset);
         self.uextend(Type::I64, loaded)

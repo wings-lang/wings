@@ -26,9 +26,7 @@ fn accounts() -> (ResourceAccount, ResourceAccount) {
 fn sessions() -> (Arc<InboundSessions>, Arc<Semaphore>) {
     let sockets = Arc::new(Semaphore::new(16));
     let network = Arc::new(InboundNetwork {
-        handle: OnceLock::new(),
         closed: AtomicBool::new(false),
-        runtime: Mutex::new(None),
         sockets: sockets.clone(),
     });
     (
@@ -549,9 +547,7 @@ async fn socket_quota_exhaustion_rejection_refund_and_reconnect() {
     // 1 listener + 3 connections = 4 total socket permits.
     let sockets = Arc::new(Semaphore::new(4));
     let network = Arc::new(InboundNetwork {
-        handle: OnceLock::new(),
         closed: AtomicBool::new(false),
-        runtime: Mutex::new(None),
         sockets: sockets.clone(),
     });
     let sessions = Arc::new(InboundSessions {

@@ -1,6 +1,6 @@
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
@@ -10,6 +10,7 @@ use crate::host::async_driver::{
     AsyncCompletion, AsyncDriver, ConnectionSet, EventSink, NetworkCompletion, NetworkDriver,
     NetworkRequest,
 };
+use crate::host::net_runtime::SharedNetRuntime;
 use crate::{HostcallError, HostcallResponse, Reservation, ResourceAccount, Resources};
 
 pub const TCP_LISTEN_CAPABILITY: &str = "io.tcp.listen";
@@ -61,49 +62,13 @@ use ops::execute_op;
 use read::ReadState;
 
 pub(super) struct InboundNetwork {
-    pub(super) handle: OnceLock<tokio::runtime::Handle>,
     pub(super) closed: AtomicBool,
-    pub(super) runtime: Mutex<Option<tokio::runtime::Runtime>>,
     pub(super) sockets: Arc<Semaphore>,
-}
-
-impl InboundNetwork {
-    fn runtime_handle(&self, io_workers: usize) -> Result<tokio::runtime::Handle, HostcallError> {
-        if self.closed.load(Ordering::Acquire) {
-            return Err(HostcallError::Cancelled);
-        }
-        if let Some(handle) = self.handle.get() {
-            return Ok(handle.clone());
-        }
-        let mut runtime = self.runtime.lock().unwrap_or_else(|err| err.into_inner());
-        if self.closed.load(Ordering::Acquire) {
-            return Err(HostcallError::Cancelled);
-        }
-        if runtime.is_none() {
-            let built = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(io_workers)
-                .thread_stack_size(2 << 20)
-                .max_blocking_threads(2)
-                .thread_name("wings-inbound-net")
-                .enable_io()
-                .enable_time()
-                .build()
-                .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
-            let _ = self.handle.set(built.handle().clone());
-            *runtime = Some(built);
-        }
-        runtime
-            .as_ref()
-            .ok_or(HostcallError::Cancelled)
-            .map(|rt| rt.handle().clone())
-    }
 }
 
 pub(crate) fn inbound_network(limit: usize) -> Box<dyn NetworkDriver> {
     Box::new(Arc::new(InboundNetwork {
-        handle: OnceLock::new(),
         closed: AtomicBool::new(false),
-        runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(limit)),
     }))
 }
@@ -118,14 +83,6 @@ impl NetworkDriver for Arc<InboundNetwork> {
 
     fn shutdown(&self) {
         self.closed.store(true, Ordering::Release);
-        let runtime = self
-            .runtime
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .take();
-        if let Some(runtime) = runtime {
-            runtime.shutdown_timeout(Duration::from_secs(1));
-        }
     }
 }
 
@@ -466,8 +423,11 @@ impl NetworkRequest for InboundRequest {
             return Err(HostcallError::PayloadTooLarge);
         }
         let network = self.sessions.network.clone();
+        if network.closed.load(Ordering::Acquire) {
+            return Err(HostcallError::Cancelled);
+        }
         let (id, inflight) = driver.admit_network()?;
-        let rt_handle = network.runtime_handle(driver.io_workers())?;
+        let rt_handle = SharedNetRuntime::handle_for(driver)?;
         let mut completion = NetworkCompletion {
             id,
             callback: Some(callback),

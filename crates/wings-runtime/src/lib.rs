@@ -94,7 +94,7 @@ pub use message_values::{
     DEFAULT_MESSAGE_BYTES, DEFAULT_MESSAGE_NODES, MAX_MESSAGE_BYTES_LIMIT, MAX_MESSAGE_NODES_LIMIT,
     MessageTransferBudget, TypedListReply,
 };
-pub use module::{HandlerId, ScalarModule};
+pub use module::{HandlerId, LinkedActor, ScalarModule};
 pub use native::memory::{
     NativeMemoryLedger, NativeProcessMemory, native_memory_ledger, sample_process_memory,
 };

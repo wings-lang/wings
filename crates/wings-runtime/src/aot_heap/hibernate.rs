@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn large_heap_hibernate_remap_park_and_resume_preserve_capacity_and_quotas() {
         use crate::heap::map::{
-            FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, fnv1a_finish, fnv1a_update,
+            MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, MapHashSeed, hash_str_key,
         };
         use crate::heap::{MAX_RECORDS, PreparedMap, StoredMap};
 
@@ -762,7 +762,7 @@ mod tests {
                           k_text: &str,
                           v_ref: HeapRef|
          -> HeapRef {
-            let hash = fnv1a_finish(fnv1a_update(FNV_OFFSET, k_text.as_bytes()));
+            let hash = hash_str_key(MapHashSeed::from_u64(0), k_text.as_bytes());
             let prepared = {
                 let empty = StoredMap::empty(MAP_FLAG_KEY_STR | MAP_FLAG_VAL_REF);
                 let base = current.map(|r| h.map(r).unwrap()).unwrap_or(&empty);
@@ -793,7 +793,7 @@ mod tests {
             }
         };
         let lookup_map = |h: &RecordHeap, m_ref: HeapRef, k_text: &str| -> Option<i64> {
-            let hash = fnv1a_finish(fnv1a_update(FNV_OFFSET, k_text.as_bytes()));
+            let hash = hash_str_key(MapHashSeed::from_u64(0), k_text.as_bytes());
             let mut eq = |existing: u64, _probe: u64| -> Result<bool, u32> {
                 let er = h.import_reference(existing).map_err(|_| 1u32)?;
                 Ok(h.string_view(er).map_err(|_| 1u32)?.0 == k_text.as_bytes())

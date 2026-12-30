@@ -113,6 +113,7 @@ fn start(
             tcp_allow,
             store_dir,
             virtual_time,
+            hash_seed,
             trace_out,
             trace_capacity,
         } => {
@@ -141,6 +142,7 @@ fn start(
                     tcp_allow: tcp_allow.as_ref(),
                     store_dir: store_dir.as_deref().map(Path::new),
                     virtual_time: *virtual_time,
+                    hash_seed: *hash_seed,
                     trace_out: trace_out.as_deref().map(Path::new),
                     trace_capacity: *trace_capacity,
                 },
@@ -175,6 +177,7 @@ struct ServeConfig<'a> {
     tcp_allow: Option<&'a wings_runtime::OutboundTcpPolicy>,
     store_dir: Option<&'a Path>,
     virtual_time: bool,
+    hash_seed: Option<u64>,
     trace_out: Option<&'a Path>,
     trace_capacity: usize,
 }
@@ -238,6 +241,7 @@ fn serve(
         tcp_allow,
         store_dir,
         virtual_time,
+        hash_seed,
         trace_out,
         trace_capacity,
     } = config;
@@ -263,9 +267,14 @@ fn serve(
     let app_runtime = ResourceAccount::runtime_accounted(app_limits)?;
     let app_tenant = app_runtime.tenant_accounted(app_limits)?;
     let (modules, entry_idx) = match application {
-        // SAFETY: Embedded object was compiled and linked directly into this executable by `wings build-exe`.
+        // SAFETY: Linked actor entries were compiled and linked directly into this executable by `wings build-exe`.
         cli_args::Application::Embedded(data) => unsafe {
-            ScalarModule::load_embedded_accounted(data.manifest, data.object, &app_runtime)?
+            ScalarModule::load_linked_accounted(
+                data.manifest,
+                data.actors,
+                data.image_bytes,
+                &app_runtime,
+            )?
         },
         // SAFETY: CLI `--trusted` contract guarantees `directory` holds a trusted Wings artifact.
         cli_args::Application::Directory(directory) => unsafe {
@@ -287,6 +296,7 @@ fn serve(
         inbound_max_sockets,
         io_workers,
         virtual_time,
+        map_hash_seed: hash_seed.or(virtual_time.then_some(0)),
         trace_capacity: effective_trace_capacity,
         transfer_budget,
         ..SchedulerConfig::with_drivers(drivers.host.scheduler)

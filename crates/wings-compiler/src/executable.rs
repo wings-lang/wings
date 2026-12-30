@@ -1,11 +1,16 @@
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wings_artifact::{MANIFEST_FILE, MAX_LIBRARY_BYTES, library_name};
+use wings_artifact::{
+    ArtifactManifest, LinkedObjectPlan, MANIFEST_FILE, MAX_LIBRARY_BYTES, direct_handler_symbol,
+    direct_meta_symbol, handler_symbol, initializer_symbol, inspect_object_for_linking,
+    library_name,
+};
 use wings_codegen::{BundleOptions, CompiledArtifact};
 use wings_ir::Program;
 
@@ -108,6 +113,97 @@ pub(crate) fn write_artifact_dir(
     write_inner
 }
 
+fn generate_entries_header(plan: &LinkedObjectPlan) -> String {
+    let mut out = String::new();
+    for (actor_idx, actor) in plan.actors.iter().enumerate() {
+        let init_sym = initializer_symbol(actor_idx);
+        let _ = writeln!(
+            out,
+            "extern uint32_t {init_sym}(int64_t, int64_t, int64_t, int64_t, const int64_t *, void *);"
+        );
+        for (handler_idx, &has_direct) in actor.direct_present.iter().enumerate() {
+            let h_sym = handler_symbol(actor_idx, handler_idx);
+            let _ = writeln!(
+                out,
+                "extern uint32_t {h_sym}(int64_t, int64_t, int64_t, int64_t, const int64_t *, void *);"
+            );
+            if has_direct {
+                let d_sym = direct_handler_symbol(actor_idx, handler_idx);
+                let _ = writeln!(
+                    out,
+                    "extern uint32_t {d_sym}(int64_t, int64_t, int64_t, int64_t, const uint32_t *, void *);"
+                );
+            }
+        }
+        if actor.direct_meta_bytes > 0 {
+            let meta_sym = direct_meta_symbol(actor_idx);
+            let _ = writeln!(out, "extern const uint64_t {meta_sym}[];");
+        }
+    }
+    for (actor_idx, actor) in plan.actors.iter().enumerate() {
+        if actor.handler_count == 0 {
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "static const WingsScalarEntry wings_actor_{actor_idx}_handlers[] = {{"
+        );
+        for handler_idx in 0..actor.handler_count {
+            let h_sym = handler_symbol(actor_idx, handler_idx);
+            let _ = writeln!(out, "    {h_sym},");
+        }
+        let _ = writeln!(out, "}};");
+
+        let _ = writeln!(
+            out,
+            "static const WingsDirectEntry wings_actor_{actor_idx}_directs[] = {{"
+        );
+        for (handler_idx, &has_direct) in actor.direct_present.iter().enumerate() {
+            if has_direct {
+                let d_sym = direct_handler_symbol(actor_idx, handler_idx);
+                let _ = writeln!(out, "    {d_sym},");
+            } else {
+                let _ = writeln!(out, "    NULL,");
+            }
+        }
+        let _ = writeln!(out, "}};");
+    }
+    let _ = writeln!(
+        out,
+        "static const WingsLinkedActor wings_linked_actors[] = {{"
+    );
+    for (actor_idx, actor) in plan.actors.iter().enumerate() {
+        let init_sym = initializer_symbol(actor_idx);
+        let handlers_expr = if actor.handler_count == 0 {
+            "NULL".to_owned()
+        } else {
+            format!("wings_actor_{actor_idx}_handlers")
+        };
+        let directs_expr = if actor.handler_count == 0 {
+            "NULL".to_owned()
+        } else {
+            format!("wings_actor_{actor_idx}_directs")
+        };
+        let meta_expr = if actor.direct_meta_bytes > 0 {
+            direct_meta_symbol(actor_idx)
+        } else {
+            "NULL".to_owned()
+        };
+        let _ = writeln!(
+            out,
+            "    {{ {init_sym}, {handlers_expr}, {}, {directs_expr}, {meta_expr}, {} }},",
+            actor.handler_count, actor.direct_meta_bytes
+        );
+    }
+    let _ = writeln!(out, "}};");
+    out
+}
+
+fn keep_debug_symbols() -> bool {
+    cfg!(debug_assertions)
+        || env::var_os("WINGS_KEEP_SYMBOLS").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 pub(crate) fn build_exe(
     programs: &[Program],
     output: &Path,
@@ -127,6 +223,9 @@ pub(crate) fn build_exe(
     if object.len() as u64 > MAX_LIBRARY_BYTES {
         return Err("module object exceeds 64 MiB".into());
     }
+    let bundle = ArtifactManifest::decode(manifest)?;
+    let plan = inspect_object_for_linking(object, &bundle)?;
+    let entries_header = generate_entries_header(&plan);
     let parent = output.parent().ok_or("missing output filename")?;
     let staging = Staging::new(parent).map_err(|error| format!("stage executable: {error}"))?;
     let directory = &staging.0;
@@ -137,6 +236,7 @@ pub(crate) fn build_exe(
                 registrations(programs, listener),
             )
         })
+        .and_then(|_| fs::write(directory.join("entries.h"), entries_header))
         .and_then(|_| fs::write(directory.join("program.o"), object))
         .and_then(|_| fs::write(directory.join("app.S"), include_bytes!("executable/app.S")))
         .and_then(|_| {
@@ -149,16 +249,21 @@ pub(crate) fn build_exe(
     let mut link = host_cc()?;
     link.current_dir(directory)
         .arg(format!("-DMANIFEST_LENGTH={}", manifest.len()))
-        .arg(format!("-DOBJECT_LENGTH={}", object.len()))
-        .args(["-o", "application", "main.c", "app.S"])
+        .arg(format!("-DIMAGE_BYTES={}ULL", plan.image_bytes))
+        .args(["-o", "application", "main.c", "app.S", "program.o"])
         .arg(runtime);
     crate::native::link_port(programs, directory, &mut link)?;
+    let keep_symbols = keep_debug_symbols();
     #[cfg(target_os = "macos")]
     link.arg("-Wl,-dead_strip");
-    #[cfg(all(target_os = "macos", not(debug_assertions)))]
-    link.arg("-Wl,-x");
-    #[cfg(all(target_os = "linux", not(debug_assertions)))]
-    link.arg("-Wl,--strip-all");
+    #[cfg(target_os = "macos")]
+    if !keep_symbols {
+        link.arg("-Wl,-x");
+    }
+    #[cfg(target_os = "linux")]
+    if !keep_symbols {
+        link.arg("-Wl,--strip-all");
+    }
     #[cfg(target_os = "linux")]
     link.args([
         "-Wl,--gc-sections",

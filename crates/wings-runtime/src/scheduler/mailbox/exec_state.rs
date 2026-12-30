@@ -341,6 +341,7 @@ impl ActorExecState {
             &inner.module,
             inner.heap_records(),
             inner.shared.transfer_budget,
+            inner.shared.map_hash_seed,
         )
     }
 
@@ -351,6 +352,7 @@ impl ActorExecState {
         module: &ScalarModule,
         heap_records: Option<std::num::NonZeroU32>,
         transfer_budget: crate::MessageTransferBudget,
+        map_hash_seed: Option<crate::heap::map::MapHashSeed>,
     ) -> Option<ClaimedImage> {
         if (self.flags & EXEC_FLAG_HAS_IMAGE) == 0 {
             return None;
@@ -369,6 +371,7 @@ impl ActorExecState {
                     let mut h =
                         AotHeap::materialize_template(template, account, &layouts, max_cap)?;
                     h.set_transfer_budget(transfer_budget)?;
+                    h.set_map_hash_seed(map_hash_seed)?;
                     Ok(h)
                 });
             failed |= restored.is_err();
@@ -380,6 +383,7 @@ impl ActorExecState {
                 .and_then(|layouts| {
                     let mut h = AotHeap::resume(&mut parked, account, &layouts)?;
                     h.set_transfer_budget(transfer_budget)?;
+                    h.set_map_hash_seed(map_hash_seed)?;
                     Ok(h)
                 });
             if restored.is_err() {

@@ -1,6 +1,4 @@
-use super::map::{
-    FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, fnv1a_finish, fnv1a_update,
-};
+use super::map::{MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, MapHashSeed, hash_str_key};
 use super::*;
 
 fn make_accounts(
@@ -36,7 +34,7 @@ fn alloc_string(heap: &mut RecordHeap, text: &str) -> HeapRef {
 }
 
 fn hash_str(text: &str) -> u64 {
-    fnv1a_finish(fnv1a_update(FNV_OFFSET, text.as_bytes()))
+    hash_str_key(MapHashSeed::from_u64(0), text.as_bytes())
 }
 
 fn insert_str_ref_map(

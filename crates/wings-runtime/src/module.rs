@@ -2,10 +2,13 @@ mod entries;
 pub(crate) mod image;
 mod lease;
 pub(crate) use lease::ModuleLease;
+mod linked;
+pub use linked::LinkedActor;
 pub(crate) mod path;
 mod routes;
 
 use image::LoadedCodeImage;
+use linked::decode_direct_meta;
 use routes::ActorRoutes;
 
 pub(crate) use entries::{DirectHandlerMeta, HandlerFastMeta};
@@ -19,6 +22,12 @@ use wings_artifact::{
 };
 
 use crate::{ResourceAccount, ResourceLevel, ScalarProcess, check_status};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HeapLaunchConfig {
+    pub transfer_budget: crate::MessageTransferBudget,
+    pub map_hash_seed: Option<crate::heap::map::MapHashSeed>,
+}
 
 const DIRECT_META_ENTRY_BYTES: usize = 16;
 
@@ -249,44 +258,15 @@ impl ScalarModule {
             });
             direct_entries.push(direct);
         }
-        let mut direct_meta = Vec::new();
-        if let Some(meta_ptr) = image.symbol(&meta_sym) {
-            let metadata_bytes = manifest
-                .handlers
-                .len()
-                .checked_mul(DIRECT_META_ENTRY_BYTES)
-                .ok_or("direct metadata size overflow")?;
+        let direct_meta = if let Some(meta_ptr) = image.symbol(&meta_sym) {
             let available = image
                 .symbol_available(&meta_sym)
                 .ok_or_else(|| format!("direct metadata has no mapped section: {meta_sym}"))?;
-            if available < metadata_bytes {
-                return Err(format!(
-                    "direct metadata symbol is shorter than the manifest: {meta_sym}"
-                ));
-            }
-            direct_meta
-                .try_reserve_exact(manifest.handlers.len())
-                .map_err(|error| error.to_string())?;
-            let base_ptr = meta_ptr.cast::<u64>();
-            for (index, handler) in manifest.handlers.iter().enumerate() {
-                let has_ref_boundary = handler
-                    .reply
-                    .is_some_and(wings_abi::ValueType::is_reference)
-                    || handler.parameters.iter().any(|(_, ty)| ty.is_reference());
-                direct_meta.push(if has_ref_boundary {
-                    DirectHandlerMeta::default()
-                } else {
-                    // SAFETY: `available >= manifest.handlers.len() * 16` bounds `(index * 2 + 1) * 8 + 8`.
-                    let (base_steps, flags) = unsafe {
-                        (
-                            base_ptr.add(index * 2).read_unaligned(),
-                            base_ptr.add(index * 2 + 1).read_unaligned(),
-                        )
-                    };
-                    DirectHandlerMeta { base_steps, flags }
-                });
-            }
-        }
+            // SAFETY: `meta_ptr` lies inside `image` with `available` mapped readable bytes.
+            unsafe { decode_direct_meta(&manifest, meta_ptr, available, &meta_sym)? }
+        } else {
+            Vec::new()
+        };
         Ok(Self {
             inner: Arc::new(ModuleData {
                 manifest,
@@ -427,7 +407,7 @@ impl ScalarModule {
             &[],
             crate::message_values::ListPayload::empty_ref(),
             &crate::message_values::BytePayload::default(),
-            crate::MessageTransferBudget::default(),
+            HeapLaunchConfig::default(),
         )
     }
 
@@ -462,10 +442,11 @@ impl ScalarModule {
         arguments: &[i64],
         lists: &crate::message_values::ListPayload,
         bytes: &crate::message_values::BytePayload,
-        budget: crate::MessageTransferBudget,
+        launch: HeapLaunchConfig,
     ) -> Result<ScalarProcess, String> {
         self.validate_pool(pool)?;
-        let needs_heap = self.validate_init_payload(arguments, lists, bytes, budget)?;
+        let needs_heap =
+            self.validate_init_payload(arguments, lists, bytes, launch.transfer_budget)?;
         let mut heap = match heap {
             Some(heap) => Some(heap),
             None if needs_heap => {
@@ -481,7 +462,8 @@ impl ScalarModule {
             None => None,
         };
         if let Some(h) = heap.as_deref_mut() {
-            h.set_transfer_budget(budget)?;
+            h.set_transfer_budget(launch.transfer_budget)?;
+            h.set_map_hash_seed(launch.map_hash_seed)?;
         }
         let (status, output, mut heap) =
             crate::execution::initialize_with_args(self, pool, heap, arguments, lists, bytes)?;
@@ -541,16 +523,18 @@ impl ScalarModule {
         arguments: &[i64],
         lists: &crate::message_values::ListPayload,
         bytes: &crate::message_values::BytePayload,
-        budget: crate::MessageTransferBudget,
+        launch: HeapLaunchConfig,
     ) -> Result<crate::DetachedProcess, String> {
         self.validate_runtime(account)?;
-        let needs_heap = self.validate_init_payload(arguments, lists, bytes, budget)?;
+        let needs_heap =
+            self.validate_init_payload(arguments, lists, bytes, launch.transfer_budget)?;
         let heap_records = heap_records.or(needs_heap.then_some(crate::DEFAULT_HEAP_RECORDS));
         let mut heap = heap_records
             .map(|capacity| self.allocate_heap(account, capacity))
             .transpose()?;
         if let Some(h) = heap.as_deref_mut() {
-            h.set_transfer_budget(budget)?;
+            h.set_transfer_budget(launch.transfer_budget)?;
+            h.set_map_hash_seed(launch.map_hash_seed)?;
         }
         let (status, output, mut heap) =
             crate::execution::initialize_direct_with_args(self, heap, arguments, lists, bytes)?;

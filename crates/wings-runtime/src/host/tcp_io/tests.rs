@@ -9,9 +9,7 @@ fn sessions() -> Arc<Sessions> {
 fn sessions_with_policy(policy: OutboundTcpPolicy) -> Arc<Sessions> {
     let net = Arc::new(Network {
         tls: OnceLock::new(),
-        handle: OnceLock::new(),
         closed: AtomicBool::new(false),
-        runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(16)),
         inflight_writes: InflightWriteLimiter::new(DEFAULT_MAX_INFLIGHT_WRITE_BYTES),
         policy: OnceLock::new(),
@@ -239,9 +237,10 @@ async fn tcp_lanes_make_progress_together() {
     let baseline = runtime.used();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let sessions = sessions();
-    let permits = Arc::new(Semaphore::new(LANES as usize));
+    let concurrent_lanes: u8 = 32;
+    let permits = Arc::new(Semaphore::new(concurrent_lanes as usize));
     let mut jobs = tokio::task::JoinSet::new();
-    for lane in 0..LANES {
+    for lane in 0..concurrent_lanes {
         let message = packet(&listener, lane);
         let request = sessions.request(&actor, &message).unwrap();
         let mut exchange = job(request, &actor, &message, &permits).unwrap();
@@ -250,7 +249,7 @@ async fn tcp_lanes_make_progress_together() {
         });
     }
     let mut streams = Vec::new();
-    for _ in 0..LANES {
+    for _ in 0..concurrent_lanes {
         let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
             .await
             .unwrap()
@@ -269,7 +268,7 @@ async fn tcp_lanes_make_progress_together() {
     }
     assert_eq!(permits.available_permits(), 0);
     drop(sessions);
-    assert_eq!(permits.available_permits(), LANES as usize);
+    assert_eq!(permits.available_permits(), concurrent_lanes as usize);
     assert_eq!(runtime.used(), baseline);
 }
 
@@ -385,7 +384,8 @@ async fn controlled_resolver_dials_only_validated_ipv4_ipv6_and_reuses_allowed()
     .unwrap();
     transport.send(&[7]).await.unwrap();
     let mut buf = [0u8; 4];
-    let n = transport.read(&mut buf).await.unwrap();
+    let mut read_buf = tokio::io::ReadBuf::new(&mut buf);
+    let n = transport.read_buf(&mut read_buf).await.unwrap();
     assert_eq!(&buf[..n], &[8]);
     drop(transport);
     accept_task.await.unwrap();
@@ -554,11 +554,17 @@ async fn read_buffer_charge_tracks_limit_across_wait_and_refunds_on_success_and_
 fn slow_dns_blocking_tasks_do_not_stall_outbound_ip_tcp() {
     let (runtime, actor) = accounts();
     let baseline = runtime.used();
+    let driver = AsyncDriver::configured(
+        crate::AsyncDriverConfig {
+            io_workers: 1,
+            ..crate::AsyncDriverConfig::default()
+        },
+        Some(network),
+        None,
+    );
     let net = Arc::new(Network {
         tls: OnceLock::new(),
-        handle: OnceLock::new(),
         closed: AtomicBool::new(false),
-        runtime: Mutex::new(None),
         sockets: Arc::new(Semaphore::new(16)),
         inflight_writes: InflightWriteLimiter::new(DEFAULT_MAX_INFLIGHT_WRITE_BYTES),
         policy: OnceLock::new(),
@@ -566,7 +572,7 @@ fn slow_dns_blocking_tasks_do_not_stall_outbound_ip_tcp() {
     });
     net.set_outbound_policy(OutboundTcpPolicy::allow_all())
         .unwrap();
-    let rt = net.runtime_handle(1).unwrap();
+    let rt = SharedNetRuntime::handle_for(&driver).unwrap();
     let release = Arc::new(std::sync::Barrier::new(5));
 
     // Saturate all 4 blocking threads (`max_blocking_threads(4)`) on `wings-net`,
@@ -619,6 +625,7 @@ fn slow_dns_blocking_tasks_do_not_stall_outbound_ip_tcp() {
     }
     drop(sessions);
     net.shutdown();
+    driver.shutdown();
     assert_eq!(runtime.used(), baseline);
 }
 
@@ -630,9 +637,7 @@ impl Sessions {
     ) -> Arc<Self> {
         let net = Arc::new(Network {
             tls: OnceLock::new(),
-            handle: OnceLock::new(),
             closed: AtomicBool::new(false),
-            runtime: Mutex::new(None),
             sockets: Arc::new(Semaphore::new(socket_limit)),
             inflight_writes: InflightWriteLimiter::new(inflight_write_limit),
             policy: OnceLock::new(),
@@ -672,7 +677,7 @@ impl Sessions {
         account: &ResourceAccount,
         lane: u8,
     ) -> Result<Arc<Request>, HostcallError> {
-        if lane >= LANES {
+        if usize::from(lane) >= MAX_LANES {
             return Err(failed("invalid TCP lane"));
         }
         let charge = reserve(account, 256)?;

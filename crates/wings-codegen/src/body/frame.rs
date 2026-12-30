@@ -97,7 +97,7 @@ pub(crate) fn emit_entry_stack_check(
     builder: &mut FunctionBuilder<'_>,
     pointer_type: types::Type,
     context_ptr: Value,
-    required_bytes: u32,
+    required_bytes: Value,
     fail_stack: Block,
 ) {
     let limit = builder.ins().load(
@@ -124,11 +124,9 @@ pub(crate) fn emit_entry_stack_check(
 
     builder.switch_to_block(check_margin);
     let available = builder.ins().isub(stack_pointer, limit);
-    let insufficient = builder.ins().icmp_imm(
-        IntCC::UnsignedLessThan,
-        available,
-        i64::from(required_bytes),
-    );
+    let insufficient = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThan, available, required_bytes);
     let run_body = builder.create_block();
     builder
         .ins()
@@ -140,7 +138,8 @@ pub(super) fn emit_inline_stack_probe(
     builder: &mut FunctionBuilder<'_>,
     pointer_type: types::Type,
     context_ptr: Value,
-    identifier: FuncId,
+    threshold_global: crate::llvm::GlobalValue,
+    threshold_offset: i32,
 ) {
     let limit = builder.ins().load(
         pointer_type,
@@ -156,12 +155,12 @@ pub(super) fn emit_inline_stack_probe(
         .icmp(IntCC::UnsignedLessThan, stack_pointer, limit);
     fail_if(builder, below_limit, STATUS_STACK_EXHAUSTED);
     let available = builder.ins().isub(stack_pointer, limit);
-    let frame_bytes = identifier.frame_hint.unwrap_or(0);
-    let insufficient = builder.ins().icmp_imm(
-        IntCC::UnsignedLessThan,
-        available,
-        i64::from(frame_bytes + ENTRY_STACK_MARGIN),
-    );
+    let required = builder
+        .ins()
+        .load_volatile_u64(threshold_global, threshold_offset);
+    let insufficient = builder
+        .ins()
+        .icmp(IntCC::UnsignedLessThan, available, required);
     fail_if(builder, insufficient, STATUS_STACK_EXHAUSTED);
 }
 

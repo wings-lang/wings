@@ -6,8 +6,7 @@ use wings_abi::{HeapOp, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT};
 #[cfg(feature = "transfer-probe")]
 use crate::heap::InplaceOutcome;
 use crate::heap::map::{
-    FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, fnv1a_finish, fnv1a_update,
-    hash_scalar_key,
+    MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, StrMapHasher, hash_scalar_key,
 };
 use crate::heap::{PreparedMap, StoredMap};
 
@@ -135,7 +134,7 @@ fn hash_key(ctx: &mut HeapContext<'_>, key: u64, key_is_str: bool) -> Result<u64
         return Ok(hash_scalar_key(key));
     }
     let mut offset = 0usize;
-    let mut state = FNV_OFFSET;
+    let mut hasher = StrMapHasher::new(ctx.heap().map_hash_seed());
     loop {
         ctx.checkpoint(true)?;
         let heap = ctx.heap();
@@ -148,13 +147,13 @@ fn hash_key(ctx: &mut HeapContext<'_>, key: u64, key_is_str: bool) -> Result<u64
             .string_bytes(reference)
             .map_err(|_| STATUS_INVALID_ROOT)?;
         if offset >= bytes.len() {
-            return Ok(fnv1a_finish(state));
+            return Ok(hasher.finish());
         }
         let end = (offset + STR_CHUNK).min(bytes.len());
-        state = fnv1a_update(state, &bytes[offset..end]);
+        hasher.update(&bytes[offset..end]);
         offset = end;
         if offset == bytes.len() {
-            return Ok(fnv1a_finish(state));
+            return Ok(hasher.finish());
         }
     }
 }
@@ -498,5 +497,297 @@ fn prepare_map_with_gc(
             }
             Err(status) => return Err(status),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aot_heap::SharedAotLayouts;
+    use crate::aot_heap::typed_map::{export_typed_map_root_charged, import_map_value};
+    use crate::heap::map::{MapHashSeed, hash_str_key};
+    use crate::message_values::TypedValue;
+    use crate::{ResourceAccount, Resources};
+    use wings_abi::{MapSchema, ScalarContext, SchemaSet, ValueType};
+
+    fn make_str_int_heap(account: &ResourceAccount, seed: Option<MapHashSeed>) -> Box<AotHeap> {
+        let layouts = SharedAotLayouts::build(SchemaSet::new(
+            &[],
+            &[],
+            &[MapSchema {
+                key: ValueType::StringRef,
+                value: ValueType::Int,
+            }],
+        ))
+        .unwrap();
+        let mut heap = AotHeap::new_with_shared_layouts(account, 128, &layouts).unwrap();
+        heap.set_map_hash_seed(seed).unwrap();
+        heap
+    }
+
+    fn alloc_str(heap: &mut AotHeap, text: &str) -> u64 {
+        let mut raw = heap.heap.prepare_bytes(text.len()).unwrap();
+        raw.as_mut_vec().extend_from_slice(text.as_bytes());
+        let mut pending = Some(raw);
+        let mut cursor = 0;
+        loop {
+            if let Some(r) = heap
+                .heap
+                .allocate_string_chunk(&mut pending, text.chars().count(), &mut cursor)
+                .unwrap()
+            {
+                return r.encoded();
+            }
+        }
+    }
+
+    fn with_ctx<R>(heap: &mut AotHeap, steps: u64, f: impl FnOnce(&mut HeapContext<'_>) -> R) -> R {
+        let control = std::sync::atomic::AtomicU32::new(0);
+        let mut context = ScalarContext {
+            control: &control,
+            remaining_steps: steps,
+            slice_remaining: steps,
+            heap_data: std::ptr::from_mut(heap).cast(),
+            ..ScalarContext::default()
+        };
+        // SAFETY: `context.heap_data` points to `heap` and `control` is valid for the closure.
+        let mut ctx = unsafe { HeapContext::new(&mut context) }.unwrap();
+        f(&mut ctx)
+    }
+
+    #[test]
+    fn seeded_string_maps_handle_long_chunked_keys_snapshots_and_cross_actor_different_seeds() {
+        let limits = Resources {
+            bytes: 16 << 20,
+            processes: 4,
+            messages: 64,
+            requests: 16,
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let sender_acc = tenant.process_accounted(limits).unwrap();
+        let receiver_acc = tenant.process_accounted(limits).unwrap();
+
+        let seed_a = MapHashSeed::from_u64(0x1111_2222);
+        let seed_b = MapHashSeed::from_u64(0x9999_aaaa);
+        let mut sender = make_str_int_heap(&sender_acc, Some(seed_a));
+        let mut receiver = make_str_int_heap(&receiver_acc, Some(seed_b));
+
+        // Keys spanning multiple `STR_CHUNK` (256 B) boundaries plus short keys.
+        let long_a = format!("{}-alpha", "a".repeat(600));
+        let long_b = format!("{}-beta", "a".repeat(600));
+        let short_k = "short".to_string();
+        assert_ne!(
+            hash_str_key(seed_a, long_a.as_bytes()),
+            hash_str_key(seed_b, long_a.as_bytes())
+        );
+
+        let k_long_a = alloc_str(&mut sender, &long_a);
+        let k_long_b = alloc_str(&mut sender, &long_b);
+        let k_short = alloc_str(&mut sender, &short_k);
+
+        let m0 = with_ctx(&mut sender, 10_000, |ctx| {
+            map_empty(ctx, u64::from(MAP_FLAG_KEY_STR)).unwrap()
+        });
+        let m1 = with_ctx(&mut sender, 10_000, |ctx| {
+            map_call(
+                ctx,
+                HeapOp::MapSet,
+                [m0 as i64, k_long_a as i64, 101],
+                false,
+            )
+            .unwrap()
+        });
+        let m2 = with_ctx(&mut sender, 10_000, |ctx| {
+            map_call(
+                ctx,
+                HeapOp::MapSet,
+                [m1 as i64, k_long_b as i64, 202],
+                false,
+            )
+            .unwrap()
+        });
+        let m3 = with_ctx(&mut sender, 10_000, |ctx| {
+            map_call(ctx, HeapOp::MapSet, [m2 as i64, k_short as i64, 303], false).unwrap()
+        });
+
+        // Preemption checkpoint must fire when step budget is too small for a multi-chunk key.
+        let control = std::sync::atomic::AtomicU32::new(0);
+        let mut ctx_raw = ScalarContext {
+            control: &control,
+            remaining_steps: 1,
+            slice_remaining: 1,
+            heap_data: std::ptr::from_mut(&mut *sender).cast(),
+            ..ScalarContext::default()
+        };
+        // SAFETY: `ctx_raw` references live `sender` and `control`.
+        let mut tiny_ctx = unsafe { HeapContext::new(&mut ctx_raw) }.unwrap();
+        let preempt = hash_key(&mut tiny_ctx, k_long_a, true);
+        assert!(
+            preempt.is_err(),
+            "multi-chunk string key hash must respect step budget"
+        );
+
+        // Snapshot `m1` must remain immutable and queryable alongside `m3`.
+        assert_eq!(
+            with_ctx(&mut sender, 10_000, |ctx| {
+                map_call(ctx, HeapOp::MapGet, [m1 as i64, k_long_a as i64, 0], false).unwrap()
+            }),
+            101
+        );
+        assert_eq!(
+            with_ctx(&mut sender, 10_000, |ctx| {
+                map_call(
+                    ctx,
+                    HeapOp::MapContains,
+                    [m1 as i64, k_long_b as i64, 0],
+                    false,
+                )
+                .unwrap()
+            }),
+            0
+        );
+
+        // Cross-actor round-trip: export from `sender` (seed_a) and import into `receiver` (seed_b).
+        let export_ctrl = std::sync::atomic::AtomicU32::new(0);
+        let mut export_ctx = ScalarContext {
+            control: &export_ctrl,
+            remaining_steps: 100_000,
+            slice_remaining: 100_000,
+            heap_data: std::ptr::from_mut(&mut *sender).cast(),
+            ..ScalarContext::default()
+        };
+        // SAFETY: `export_ctx` points to valid `sender` and `export_ctrl`.
+        let (exported, _stats, _charge) = unsafe {
+            export_typed_map_root_charged(&mut export_ctx, m3 as i64, STATUS_HEAP_EXHAUSTED, None)
+        }
+        .unwrap();
+        let TypedValue::Map(entries) = exported else {
+            panic!("string-key map must export as TypedValue::Map");
+        };
+        let recv_map = with_ctx(&mut receiver, 100_000, |ctx| {
+            import_map_value(ctx, 0, &entries, 0).unwrap() as u64
+        });
+
+        let rk_long_a = alloc_str(&mut receiver, &long_a);
+        let rk_long_b = alloc_str(&mut receiver, &long_b);
+        let rk_short = alloc_str(&mut receiver, &short_k);
+        assert_eq!(
+            with_ctx(&mut receiver, 10_000, |ctx| {
+                map_call(
+                    ctx,
+                    HeapOp::MapGet,
+                    [recv_map as i64, rk_long_a as i64, 0],
+                    false,
+                )
+                .unwrap()
+            }),
+            101
+        );
+        assert_eq!(
+            with_ctx(&mut receiver, 10_000, |ctx| {
+                map_call(
+                    ctx,
+                    HeapOp::MapGet,
+                    [recv_map as i64, rk_long_b as i64, 0],
+                    false,
+                )
+                .unwrap()
+            }),
+            202
+        );
+        assert_eq!(
+            with_ctx(&mut receiver, 10_000, |ctx| {
+                map_call(
+                    ctx,
+                    HeapOp::MapGet,
+                    [recv_map as i64, rk_short as i64, 0],
+                    false,
+                )
+                .unwrap()
+            }),
+            303
+        );
+
+        drop((_charge, sender, receiver, sender_acc, receiver_acc, tenant));
+        assert_eq!(runtime.used(), Resources::default());
+    }
+
+    #[test]
+    fn forced_collision_node_supports_string_keys_insert_lookup_snapshot_and_remove() {
+        let limits = Resources {
+            bytes: 8 << 20,
+            processes: 2,
+            ..Resources::default()
+        };
+        let runtime = ResourceAccount::runtime(limits);
+        let tenant = runtime.tenant_accounted(limits).unwrap();
+        let acc = tenant.process_accounted(limits).unwrap();
+        let mut heap = make_str_int_heap(&acc, Some(MapHashSeed::from_u64(42)));
+
+        let k1 = alloc_str(&mut heap, "collide-one");
+        let k2 = alloc_str(&mut heap, "collide-two");
+        let k3 = alloc_str(&mut heap, "collide-three");
+        let forced_hash = 0xdead_beef_cafe_babe_u64;
+
+        let insert_forced = |h: &mut AotHeap, base: u64, key: u64, val: u64| -> u64 {
+            with_ctx(h, 10_000, |ctx| {
+                let snap = {
+                    let r = ctx.heap().heap.import_reference(base).unwrap();
+                    ctx.heap().heap.map(r).unwrap().snapshot()
+                };
+                let entry = MapEntry {
+                    hash: forced_hash,
+                    key,
+                    value: val,
+                };
+                let prepared = prepare_map_with_gc(ctx, &snap, |account, eq| {
+                    PreparedMap::from_insert(&snap, entry, account, eq)
+                })
+                .unwrap();
+                commit_prepared_map(ctx, prepared).unwrap()
+            })
+        };
+
+        let m0 = with_ctx(&mut heap, 10_000, |ctx| {
+            map_empty(ctx, u64::from(MAP_FLAG_KEY_STR)).unwrap()
+        });
+        let m1 = insert_forced(&mut heap, m0, k1, 10);
+        let m2 = insert_forced(&mut heap, m1, k2, 20);
+        let m3 = insert_forced(&mut heap, m2, k3, 30);
+
+        let lookup_forced = |h: &mut AotHeap, map_enc: u64, key: u64| -> Option<u64> {
+            with_ctx(h, 10_000, |ctx| {
+                let snap = {
+                    let r = ctx.heap().heap.import_reference(map_enc).unwrap();
+                    ctx.heap().heap.map(r).unwrap().snapshot()
+                };
+                let mut eq = |l: u64, r: u64| keys_equal(ctx, l, r, true);
+                snap.lookup(forced_hash, key, &mut eq).unwrap()
+            })
+        };
+        assert_eq!(lookup_forced(&mut heap, m3, k1), Some(10));
+        assert_eq!(lookup_forced(&mut heap, m3, k2), Some(20));
+        assert_eq!(lookup_forced(&mut heap, m3, k3), Some(30));
+
+        // Remove middle key from collision node; snapshot `m3` must remain intact.
+        let m4 = with_ctx(&mut heap, 10_000, |ctx| {
+            let snap = {
+                let r = ctx.heap().heap.import_reference(m3).unwrap();
+                ctx.heap().heap.map(r).unwrap().snapshot()
+            };
+            let prepared = prepare_map_with_gc(ctx, &snap, |account, eq| {
+                PreparedMap::from_remove(&snap, forced_hash, k2, account, eq)
+            })
+            .unwrap();
+            commit_prepared_map(ctx, prepared).unwrap()
+        });
+        assert_eq!(lookup_forced(&mut heap, m4, k1), Some(10));
+        assert_eq!(lookup_forced(&mut heap, m4, k2), None);
+        assert_eq!(lookup_forced(&mut heap, m4, k3), Some(30));
+        assert_eq!(lookup_forced(&mut heap, m3, k2), Some(20));
+
+        drop((heap, acc, tenant));
+        assert_eq!(runtime.used(), Resources::default());
     }
 }

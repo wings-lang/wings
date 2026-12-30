@@ -139,6 +139,64 @@ fn try_steal_batch_takes_fast_slot_then_half_of_overflow_queue() {
 }
 
 #[test]
+fn directed_remove_ready_mailbox_preserves_unrelated_actors_and_handles_stolen_fallback() {
+    let mut fx = MailboxFixture::new(5);
+    let queues = RunQueues::new(2).unwrap();
+
+    // Push m0 on worker 0 (fast_slot), m1 on worker 1 (fast_slot), m2 on worker 1 (overflow),
+    // and m3 on worker 0 (request_slot).
+    let m0 = fx.mailboxes.remove(0);
+    let m1 = fx.mailboxes.remove(0);
+    let m2 = fx.mailboxes.remove(0);
+    let m3 = fx.mailboxes.remove(0);
+    let m4 = fx.mailboxes.remove(0);
+
+    queues.push_and_wake(0, m0.clone());
+    queues.push_request_and_wake(0, m3.clone());
+    queues.push_and_wake(1, m1.clone());
+    queues.push_and_wake(1, m2.clone());
+    assert_eq!(m0.queued_worker_hint(), Some(0));
+    assert_eq!(m3.queued_worker_hint(), Some(0));
+    assert_eq!(m1.queued_worker_hint(), Some(1));
+    assert_eq!(m2.queued_worker_hint(), Some(1));
+
+    // Directed removal of `m2` from worker 1's overflow list must not disturb `m0`, `m1`, or `m3`.
+    queues.remove_ready_mailbox(&m2);
+    assert_eq!(queues.local_len(1), 1);
+    assert_eq!(queues.local_len(0), 2);
+    assert_eq!(
+        queues.queues[1].fast_slot.load(Ordering::Acquire),
+        Arc::as_ptr(&m1.inner) as *mut SharedMailboxInner
+    );
+
+    // Simulate stale hint (e.g., concurrently migrated to worker 0 without updating hint):
+    // `m4` lives on worker 0, while its hint falsely points to worker 1.
+    queues.push_and_wake(0, m4.clone());
+    m4.set_queued_worker(1);
+    queues.remove_ready_mailbox(&m4);
+    assert_eq!(queues.local_len(0), 2);
+    assert_eq!(queues.local_len(1), 1);
+
+    // Directed removal of `m3` from worker 0's `request_slot` leaves `m0` untouched in `fast_slot`.
+    queues.remove_ready_mailbox(&m3);
+    assert_eq!(queues.local_len(0), 1);
+    assert_eq!(
+        queues.queues[0].fast_slot.load(Ordering::Acquire),
+        Arc::as_ptr(&m0.inner) as *mut SharedMailboxInner
+    );
+
+    // Drain remaining mailboxes cleanly.
+    queues.remove_ready_mailbox(&m0);
+    queues.remove_ready_mailbox(&m1);
+    assert!(queues.is_empty(0));
+    assert!(queues.is_empty(1));
+    assert_eq!(queues.ready_mask.load(Ordering::Acquire) & 0b11, 0);
+
+    drop((m0, m1, m2, m3, m4, queues));
+    fx.teardown();
+}
+
+#[test]
 fn try_steal_batch_lifo_fallback_and_threshold_one_clear() {
     let mut fx = MailboxFixture::new(3);
     let queues = RunQueues::new(1).unwrap();

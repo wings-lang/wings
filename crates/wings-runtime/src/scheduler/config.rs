@@ -38,6 +38,9 @@ pub struct SchedulerConfig {
     pub trace_capacity: usize,
     /// Cross-actor message node and byte budget (`tell`, `ask`, reply, `spawn`).
     pub transfer_budget: crate::MessageTransferBudget,
+    /// Optional deterministic seed for `map<str, V>` string-key SipHash-1-3.
+    /// `None` uses the process-wide randomly seeded key.
+    pub map_hash_seed: Option<u64>,
 }
 
 impl Default for SchedulerConfig {
@@ -68,6 +71,7 @@ impl SchedulerConfig {
             virtual_time: false,
             trace_capacity: 0,
             transfer_budget: crate::MessageTransferBudget::default(),
+            map_hash_seed: None,
         }
     }
 }

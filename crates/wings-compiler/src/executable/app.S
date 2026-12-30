@@ -9,7 +9,3 @@
 .globl SYMBOL(wings_manifest)
 SYMBOL(wings_manifest):
 .incbin "manifest.json"
-.balign 16
-.globl SYMBOL(wings_object)
-SYMBOL(wings_object):
-.incbin "program.o"

@@ -441,9 +441,7 @@ mod tests {
 
     #[test]
     fn compact_for_shrink_remaps_shared_hamt_string_and_ref_maps_across_versions_and_gc() {
-        use super::map::{
-            FNV_OFFSET, MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, fnv1a_finish, fnv1a_update,
-        };
+        use super::map::{MAP_FLAG_KEY_STR, MAP_FLAG_VAL_REF, MapEntry, MapHashSeed, hash_str_key};
 
         let limits = Resources {
             bytes: 8 << 20,
@@ -468,7 +466,7 @@ mod tests {
                 }
             }
         };
-        let hash_str = |text: &str| fnv1a_finish(fnv1a_update(FNV_OFFSET, text.as_bytes()));
+        let hash_str = |text: &str| hash_str_key(MapHashSeed::from_u64(0), text.as_bytes());
         let insert_str_ref = |heap: &mut RecordHeap,
                               current: Option<HeapRef>,
                               key_text: &str,

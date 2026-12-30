@@ -3,6 +3,7 @@ mod delivery;
 mod expiry;
 mod fast_effect;
 mod maintain;
+mod stage;
 mod stats;
 
 use std::cell::Cell;
@@ -46,7 +47,14 @@ pub(super) struct ReadyDelivery {
     pub(super) completion: Completion,
 }
 
-#[repr(align(64))]
+#[cfg_attr(
+    all(target_arch = "aarch64", target_vendor = "apple"),
+    repr(align(128))
+)]
+#[cfg_attr(
+    not(all(target_arch = "aarch64", target_vendor = "apple")),
+    repr(align(64))
+)]
 struct RequestShard {
     inner: Mutex<RequestShardInner>,
     earliest_ns: AtomicU64,
@@ -246,10 +254,10 @@ pub(super) struct RequestHub {
     shards: Box<[RequestShard]>,
     shard_mask: usize,
     shard_shift: u32,
-    active_total: AtomicUsize,
-    completions_pending: AtomicUsize,
-    ready_total: AtomicUsize,
-    expiry_cursor: AtomicUsize,
+    active_total: CachePadded<AtomicUsize>,
+    completions_pending: CachePadded<AtomicUsize>,
+    ready_total: CachePadded<AtomicUsize>,
+    expiry_cursor: CachePadded<AtomicUsize>,
     /// Completions handed to owners, indexed by `OUTCOME_*`.
     delivered: [AtomicU64; 4],
     /// Time from making a request to handing its completion to the owner.
@@ -320,10 +328,10 @@ impl RequestHub {
             shards: shards.into_boxed_slice(),
             shard_mask,
             shard_shift,
-            active_total: AtomicUsize::new(0),
-            completions_pending: AtomicUsize::new(0),
-            ready_total: AtomicUsize::new(0),
-            expiry_cursor: AtomicUsize::new(0),
+            active_total: CachePadded(AtomicUsize::new(0)),
+            completions_pending: CachePadded(AtomicUsize::new(0)),
+            ready_total: CachePadded(AtomicUsize::new(0)),
+            expiry_cursor: CachePadded(AtomicUsize::new(0)),
             delivered: std::array::from_fn(|_| AtomicU64::new(0)),
             ask_latency: crate::latency::Histogram::default(),
             timeout_lag: crate::latency::Histogram::default(),
@@ -440,121 +448,6 @@ impl RequestHub {
         (min_ns != u64::MAX)
             .then(|| self.clock.epoch().checked_add(Duration::from_nanos(min_ns)))
             .flatten()
-    }
-
-    pub(super) fn claim_slot(&self, worker_hint: usize) -> Option<(usize, u64)> {
-        let count = self.shards.len();
-        let start = worker_hint & self.shard_mask;
-        let mut denied = false;
-        for offset in 0..count {
-            let shard_idx = (start + offset) & self.shard_mask;
-            let shard = &self.shards[shard_idx];
-            let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.words == 0 {
-                continue;
-            }
-            for w_off in 0..inner.words {
-                let w = (inner.free_hint + w_off) % inner.words;
-                let mut bits = inner.free_bits[w];
-                while bits != 0 {
-                    let bit = bits.trailing_zeros() as usize;
-                    let local_idx = (w << 6) + bit;
-                    if denied
-                        && (w + 1) * 64 <= inner.slots.len()
-                        && inner.slots.get(local_idx).is_none()
-                    {
-                        break;
-                    }
-                    let Ok(slot) = inner.slots.ensure(local_idx) else {
-                        denied = true;
-                        break;
-                    };
-                    if slot.generation != 0 && slot.pending.is_none() {
-                        let generation = slot.generation;
-                        inner.free_bits[w] &= !(1u64 << bit);
-                        inner.free_hint = w;
-                        return Some((self.join_index(shard_idx, local_idx), generation));
-                    }
-                    bits &= bits - 1;
-                }
-            }
-        }
-        None
-    }
-
-    pub(super) fn abort_claim(&self, global_index: usize) {
-        let (shard_idx, local_idx) = self.split_index(global_index);
-        let shard = &self.shards[shard_idx];
-        let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-        inner.refresh_slot_bits_indexed(self, local_idx);
-        self.sync_shard_counts(shard, &inner);
-    }
-
-    /// Stages a claimed request with `delivering = true` before pushing the
-    /// request envelope to the target mailbox so concurrent maintenance/expiry
-    /// cannot deliver a completion unless the push succeeds.
-    pub(super) fn stage_claim(&self, global_index: usize, mut pending: Pending) {
-        pending.delivering = true;
-        let (shard_idx, local_idx) = self.split_index(global_index);
-        let shard = &self.shards[shard_idx];
-        let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let owner_slot = pending.owner.slot;
-        let target_slot = pending.target.slot;
-        if pending.completion.is_some() {
-            self.completions_pending.fetch_add(1, Ordering::AcqRel);
-        }
-        inner.slots[local_idx].pending = Some(pending);
-        inner.refresh_slot_bits_indexed(self, local_idx);
-        self.record_shard_actor(shard, owner_slot);
-        self.record_shard_actor(shard, target_slot);
-        self.sync_shard_counts(shard, &inner);
-    }
-
-    /// Commits a staged request after the target mailbox accepted its envelope.
-    /// If a fast peer worker already completed the reply (or target retired)
-    /// during the push window, returns `Some(ReadyDelivery)` for immediate delivery.
-    pub(super) fn finish_stage(&self, global_index: usize) -> (Option<ReadyDelivery>, bool) {
-        let (shard_idx, local_idx) = self.split_index(global_index);
-        let shard = &self.shards[shard_idx];
-        let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let slot_generation = inner.slots[local_idx].generation;
-        let mut ready = None;
-        if let Some(pending) = &mut inner.slots[local_idx].pending {
-            pending.delivering = false;
-            if pending.outcome.is_some()
-                && !pending.owner_retired
-                && let Some(completion) = pending.completion.take()
-            {
-                pending.delivering = true;
-                ready = Some(ReadyDelivery {
-                    global_index,
-                    generation: slot_generation,
-                    owner: pending.owner,
-                    capability: pending.capability,
-                    created_ns: pending.created_ns,
-                    outcome: pending.outcome.clone().expect("completed staged outcome"),
-                    completion,
-                });
-            }
-        }
-        inner.retire_local(self, local_idx);
-        let deadline_changed = self.sync_shard_counts(shard, &inner);
-        (ready, deadline_changed)
-    }
-
-    pub(super) fn disarm_and_abort(&self, global_index: usize) -> Option<Pending> {
-        let (shard_idx, local_idx) = self.split_index(global_index);
-        let shard = &self.shards[shard_idx];
-        let mut inner = shard.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let taken = inner.slots[local_idx].pending.take();
-        if let Some(ref p) = taken
-            && p.completion.is_some()
-        {
-            self.completions_pending.fetch_sub(1, Ordering::AcqRel);
-        }
-        inner.refresh_slot_bits_indexed(self, local_idx);
-        self.sync_shard_counts(shard, &inner);
-        taken
     }
 
     pub(super) fn clear_all(&self) {

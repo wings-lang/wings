@@ -483,6 +483,49 @@ impl WorkerRunQueue {
         self.len(Ordering::Relaxed) + self.active.load(Ordering::Relaxed) as usize
     }
 
+    fn remove_mailbox(
+        &self,
+        target: *const SharedMailboxInner,
+        ready_mask: &AtomicU32,
+        bit: u32,
+    ) -> Option<SharedMailbox> {
+        let target_mut = target as *mut SharedMailboxInner;
+        for slot_ptr in [&self.request_slot, &*self.lifo_slot, &self.fast_slot] {
+            if slot_ptr.load(Ordering::Acquire) == target_mut
+                && slot_ptr
+                    .compare_exchange(
+                        target_mut,
+                        std::ptr::null_mut(),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_ok()
+            {
+                if self.is_empty() {
+                    self.clear_ready_if_empty(ready_mask, bit);
+                }
+                return Some(SharedMailbox {
+                    // SAFETY: CAS transferred the unique `Arc::into_raw` ownership stored in `slot_ptr`.
+                    inner: unsafe { Arc::from_raw(target) },
+                });
+            }
+        }
+        if self.queue_len.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let (removed, qlen) = self.with_queue(|queue| {
+            let removed = queue.remove_mailbox(target);
+            let qlen = queue.len();
+            self.queue_len.store(qlen, Ordering::Release);
+            (removed, qlen)
+        });
+        if qlen == 0 && self.is_empty() {
+            self.clear_ready_if_empty(ready_mask, bit);
+        }
+        removed
+    }
+
+    #[cfg(test)]
     fn remove_slot(
         &self,
         slot: usize,

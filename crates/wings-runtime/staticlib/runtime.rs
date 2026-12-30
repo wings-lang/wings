@@ -5,20 +5,31 @@ static ALLOCATOR: wings_runtime::WingsAllocator = wings_runtime::WingsAllocator:
 unsafe extern "C" fn wings_start_linked(
     manifest: *const u8,
     manifest_len: usize,
-    object: *const u8,
-    object_len: usize,
+    actors: *const wings_runtime::LinkedActor,
+    actor_count: usize,
+    image_bytes: u64,
     configure: unsafe extern "C" fn(*mut std::ffi::c_void),
 ) -> libc::c_int {
-    // SAFETY: Linked `build-exe` entrypoint passes static embedded `manifest` and `object` byte buffers.
-    let (manifest_slice, object_slice) = unsafe {
-        (
-            std::slice::from_raw_parts(manifest, manifest_len),
-            std::slice::from_raw_parts(object, object_len),
-        )
+    let manifest_slice = if manifest_len == 0 {
+        &[]
+    } else if manifest.is_null() {
+        return 1;
+    } else {
+        // SAFETY: Linked `build-exe` entrypoint passes a static read-only `manifest` of `manifest_len` bytes.
+        unsafe { std::slice::from_raw_parts(manifest, manifest_len) }
+    };
+    let actor_slice = if actor_count == 0 {
+        &[]
+    } else if actors.is_null() {
+        return 1;
+    } else {
+        // SAFETY: `actors` is non-null and holds `actor_count` static `LinkedActor` descriptors.
+        unsafe { std::slice::from_raw_parts(actors, actor_count) }
     };
     let embedded = wings_runtime::Embedded {
         manifest: manifest_slice,
-        object: object_slice,
+        actors: actor_slice,
+        image_bytes,
     };
     let mut drivers = wings_runtime::Drivers::default();
     // SAFETY: `configure` is a generated non-unwinding C callback expecting `*mut Drivers`.

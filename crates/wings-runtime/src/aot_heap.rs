@@ -58,6 +58,7 @@ struct AotHeapCold {
     lookup: Option<(u64, u64, u64)>,
     query: Option<json_query::QueryCache>,
     transfer_budget: MessageTransferBudget,
+    map_hash_seed: Option<crate::heap::map::MapHashSeed>,
     _charge: Option<crate::Reservation>,
 }
 
@@ -190,15 +191,20 @@ impl AotHeap {
         {
             return None;
         }
-        // Non-default transfer budgets are re-applied from `MailboxShared` on resume.
-        let saved_budget = self.cold.take().map(|c| c.transfer_budget);
+        // Non-default transfer budgets and explicit map hash seeds are
+        // re-applied from `MailboxShared` on resume.
+        let saved_config = self
+            .cold
+            .take()
+            .map(|c| (c.transfer_budget, c.map_hash_seed));
         let parked = self
             .heap
             .park(&mut self.roots, self.committed, self.cached_empty_list);
         if parked.is_none()
-            && let Some(budget) = saved_budget
+            && let Some((budget, seed)) = saved_config
         {
             let _ = self.set_transfer_budget(budget);
+            let _ = self.set_map_hash_seed(seed);
         }
         parked
     }
@@ -287,6 +293,32 @@ impl AotHeap {
     }
 
     #[inline]
+    pub(crate) fn map_hash_seed(&self) -> crate::heap::map::MapHashSeed {
+        self.cold
+            .as_deref()
+            .and_then(|c| c.map_hash_seed)
+            .unwrap_or_else(crate::heap::map::process_map_hash_seed)
+    }
+
+    pub(crate) fn set_map_hash_seed(
+        &mut self,
+        seed: Option<crate::heap::map::MapHashSeed>,
+    ) -> Result<(), &'static str> {
+        if seed.is_none() {
+            if let Some(cold) = self.cold.as_deref_mut() {
+                cold.map_hash_seed = None;
+                self.prune_cold_if_empty();
+            }
+            return Ok(());
+        }
+        let cold = self
+            .try_ensure_cold()
+            .map_err(|_| "heap exhausted configuring map hash seed")?;
+        cold.map_hash_seed = seed;
+        Ok(())
+    }
+
+    #[inline]
     pub(crate) fn account(&self) -> &ResourceAccount {
         &self.heap.account
     }
@@ -365,6 +397,7 @@ impl AotHeap {
             lookup: None,
             query: None,
             transfer_budget: MessageTransferBudget::default(),
+            map_hash_seed: None,
             _charge: None,
         }) {
             self.cold = Some(boxed);
@@ -406,6 +439,7 @@ impl AotHeap {
                 lookup: None,
                 query: None,
                 transfer_budget: MessageTransferBudget::default(),
+                map_hash_seed: None,
                 _charge: Some(charge),
             })
             .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
@@ -424,7 +458,9 @@ impl AotHeap {
     #[inline]
     fn prune_cold_if_empty(&mut self) {
         if self.cold.as_deref().is_some_and(|c| {
-            !c.has_transient_state() && c.transfer_budget == MessageTransferBudget::default()
+            !c.has_transient_state()
+                && c.transfer_budget == MessageTransferBudget::default()
+                && c.map_hash_seed.is_none()
         }) {
             self.cold = None;
         }

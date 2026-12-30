@@ -280,6 +280,7 @@ fn accounted_modules_reject_tool_pools_before_entering_or_consuming_images() {
             lease: Some(Arc::new(ModuleLease {
                 runtime: runtime.clone(),
                 _library_charge: None,
+                _image_charge: None,
                 _charge: runtime
                     .reserve(Resources {
                         bytes: 1024,
@@ -401,6 +402,7 @@ fn module_data_and_charge_share_one_last_owner_even_across_threads() {
                 runtime: runtime.clone(),
                 _charge: charge,
                 _library_charge: Some(library_charge),
+                _image_charge: None,
             })),
         }),
     };
@@ -607,4 +609,185 @@ fn file_module_load_matches_embedded_accounting_and_releases_on_unload() {
     drop(module);
     assert_eq!(runtime.used().bytes, bootstrap);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn linked_module_load_accounts_image_without_mmap_and_validates_entries() {
+    use super::LinkedActor;
+
+    unsafe extern "C" fn dummy_init(
+        _state: i64,
+        _a0: i64,
+        _a1: i64,
+        _a2: i64,
+        _args: *const i64,
+        _ctx: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        wings_abi::STATUS_OK
+    }
+    unsafe extern "C" fn dummy_handler(
+        _state: i64,
+        _a0: i64,
+        _a1: i64,
+        _a2: i64,
+        _args: *const i64,
+        _ctx: *mut wings_abi::ScalarContext,
+    ) -> u32 {
+        wings_abi::STATUS_OK
+    }
+    unsafe extern "C" fn dummy_direct(
+        _state: i64,
+        _a0: i64,
+        _a1: i64,
+        _a2: i64,
+        _cancel: *const std::sync::atomic::AtomicU32,
+        _io: *mut wings_abi::DirectScalarIo,
+    ) -> u32 {
+        wings_abi::STATUS_OK
+    }
+
+    let (manifest_bytes, object) = load_test_fixture();
+    let artifact = wings_artifact::ArtifactManifest::decode(&manifest_bytes).unwrap();
+    let plan = wings_artifact::inspect_object_for_linking(&object, &artifact).unwrap();
+    assert_eq!(plan.actors.len(), 1);
+    assert_eq!(plan.actors[0].handler_count, 1);
+    assert_eq!(plan.actors[0].direct_present, vec![false]);
+    assert!(plan.image_bytes >= 4096);
+
+    let handlers: [ScalarEntry; 1] = [dummy_handler];
+    let directs: [Option<wings_abi::DirectScalarEntry>; 1] = [Some(dummy_direct)];
+    let meta: [u64; 2] = [7, 0];
+    let actors = [LinkedActor {
+        initializer: dummy_init,
+        handlers: handlers.as_ptr(),
+        handler_count: 1,
+        direct_handlers: directs.as_ptr(),
+        direct_meta: meta.as_ptr(),
+        direct_meta_bytes: std::mem::size_of_val(&meta),
+    }];
+
+    let runtime = ResourceAccount::runtime_accounted(Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    })
+    .unwrap();
+    let bootstrap = runtime.used().bytes;
+    let image_bytes = plan.image_bytes;
+
+    // SAFETY: `actors` references valid static function pointers and metadata matching `manifest_bytes`.
+    let (modules, entry) = unsafe {
+        ScalarModule::load_linked_accounted(&manifest_bytes, &actors, image_bytes, &runtime)
+    }
+    .unwrap();
+    assert_eq!(entry, 0);
+    assert!(
+        modules[0].inner._image.is_none(),
+        "linked executable module must not create an anonymous LoadedCodeImage mapping"
+    );
+    assert_eq!(
+        runtime.used().bytes - bootstrap,
+        super::lease::MODULE_CONTROL_BYTES + image_bytes
+    );
+    assert_eq!(modules[0].direct_max_steps(0, None), Some(7));
+    drop(modules);
+    assert_eq!(runtime.used().bytes, bootstrap);
+
+    // Truncated metadata must fail and refund every reservation.
+    let bad_meta = [LinkedActor {
+        direct_meta_bytes: 8,
+        ..actors[0]
+    }];
+    // SAFETY: Rejected on metadata length check before reading past bounds.
+    let err = unsafe {
+        ScalarModule::load_linked_accounted(&manifest_bytes, &bad_meta, image_bytes, &runtime)
+    }
+    .err()
+    .unwrap();
+    assert!(err.contains("shorter"), "{err}");
+    assert_eq!(runtime.used().bytes, bootstrap);
+
+    // Actor count mismatch must fail and refund every reservation.
+    // SAFETY: Rejected on actor count check.
+    let err =
+        unsafe { ScalarModule::load_linked_accounted(&manifest_bytes, &[], image_bytes, &runtime) }
+            .err()
+            .unwrap();
+    assert!(err.contains("actor count"), "{err}");
+    assert_eq!(runtime.used().bytes, bootstrap);
+
+    // Handler count mismatch must fail and refund every reservation.
+    let bad_handlers = [LinkedActor {
+        handler_count: 0,
+        handlers: std::ptr::null(),
+        direct_handlers: std::ptr::null(),
+        ..actors[0]
+    }];
+    // SAFETY: Rejected on handler count check.
+    let err = unsafe {
+        ScalarModule::load_linked_accounted(&manifest_bytes, &bad_handlers, image_bytes, &runtime)
+    }
+    .err()
+    .unwrap();
+    assert!(err.contains("handler count"), "{err}");
+    assert_eq!(runtime.used().bytes, bootstrap);
+
+    // Quota exhaustion below `control + image_bytes` fails cleanly with full refund.
+    let tight = ResourceAccount::runtime_accounted(Resources {
+        bytes: bootstrap + super::lease::MODULE_CONTROL_BYTES + image_bytes - 1,
+        ..Resources::default()
+    })
+    .unwrap();
+    let tight_base = tight.used().bytes;
+    // SAFETY: Fails during lease reservation before reading pointers.
+    let err = unsafe {
+        ScalarModule::load_linked_accounted(&manifest_bytes, &actors, image_bytes, &tight)
+    }
+    .err()
+    .unwrap();
+    assert!(err.contains("resource_exhausted"), "{err}");
+    assert_eq!(tight.used().bytes, tight_base);
+}
+
+#[test]
+fn inspect_object_for_linking_enforces_a2a_readonly_constraint() {
+    use object::write::{Object, StandardSection, Symbol, SymbolSection};
+    use object::{Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope};
+
+    let (manifest_bytes, _) = load_test_fixture();
+    let artifact = wings_artifact::ArtifactManifest::decode(&manifest_bytes).unwrap();
+    let format = if cfg!(target_os = "macos") {
+        BinaryFormat::MachO
+    } else {
+        BinaryFormat::Elf
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        Architecture::Aarch64
+    } else {
+        Architecture::X86_64
+    };
+    let mut obj = Object::new(format, arch, Endianness::Little);
+    let text = obj.section_id(StandardSection::Text);
+    let data = obj.section_id(StandardSection::Data);
+    obj.append_section_data(text, &[0xd6, 0x5f, 0x03, 0xc0, 0xd6, 0x5f, 0x03, 0xc0], 4);
+    obj.append_section_data(data, &[1, 2, 3, 4], 4);
+    for (name, offset) in [
+        (wings_artifact::initializer_symbol(0), 0u64),
+        (wings_artifact::handler_symbol(0, 0), 4u64),
+    ] {
+        obj.add_symbol(Symbol {
+            name: name.into_bytes(),
+            value: offset,
+            size: 4,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Linkage,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+    }
+    let bytes = obj.write().unwrap();
+    let err = wings_artifact::inspect_object_for_linking(&bytes, &artifact)
+        .err()
+        .unwrap();
+    assert!(err.contains("writable section"), "{err}");
 }

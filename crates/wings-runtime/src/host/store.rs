@@ -11,7 +11,6 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::heap::map::{FNV_OFFSET, fnv1a_update};
 use crate::host::hostcall::MAX_HOSTCALL_PAYLOAD_BYTES;
 use crate::{AsyncHostCapability, HostcallContext, HostcallError, HostcallResponse, Resources};
 
@@ -104,8 +103,23 @@ fn failure(error: impl std::fmt::Display) -> HostcallError {
     HostcallError::ExecutionFailed(format!("io.store: {error}"))
 }
 
+const STORE_FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const STORE_FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+fn store_fnv1a_update(mut state: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        state ^= u64::from(byte);
+        state = state.wrapping_mul(STORE_FNV_PRIME);
+    }
+    state
+}
+
 fn checksum(key: NonZeroU16, data: &[u8]) -> [u8; 8] {
-    fnv1a_update(fnv1a_update(FNV_OFFSET, &key.get().to_le_bytes()), data).to_le_bytes()
+    store_fnv1a_update(
+        store_fnv1a_update(STORE_FNV_OFFSET, &key.get().to_le_bytes()),
+        data,
+    )
+    .to_le_bytes()
 }
 
 const EMPTY_RECORD_JSON: &[u8] = br#"{"revision":0,"value":null}"#;

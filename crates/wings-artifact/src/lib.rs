@@ -8,11 +8,15 @@ use wings_abi::{HandlerKind, SCALAR_ABI_VERSION, ValueType, host_target};
 pub use wings_abi::{MAX_NAME_BYTES, valid_name};
 
 mod frame;
+pub mod object_check;
 mod preflight;
 mod route;
 mod supervisor;
 mod symbols;
 pub use frame::FunctionInfo;
+pub use object_check::{
+    LinkedActorPlan, LinkedObjectPlan, find_rodata_symbol_file_range, inspect_object_for_linking,
+};
 pub use route::HttpTable;
 pub use symbols::{
     direct_handler_symbol, direct_meta_symbol, handler_symbol, initializer_symbol, library_name,

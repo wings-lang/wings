@@ -29,7 +29,7 @@ The executable reads JSON Lines from stdin by default. Choose `--listen http` or
 
 The linker selects outbound TCP (`io.tcp`), inbound TCP (`io.tcp.listen`), local store (`io.store`), clock and process ports from the actual calls of retained actors across packages. Unreachable actors contribute no driver. Listening via `--listen` does not require or grant `io.tcp` or `io.tcp.listen`. Linking is not authorization: grant capabilities explicitly at startup, for example `--host-io io.tcp,clock.now_ms --tcp-allow public-only --store-dir DIR`. Custom archives must implement the matching `wings_start_linked` and selected `wings_link_*` entry points.
 
-Deploy just the executable. It loads the embedded bundle in memory without extracting files and needs neither LLVM nor a separate runtime. Builds target the host (macOS AArch64 or Linux x86-64 with glibc) and still depend on compatible system libraries. Rebuild on each target platform.
+Deploy just the executable. `build-exe` links the compiled actor object (`program.o`) directly into the executable with the host linker alongside a read-only entry table, so startup needs no temporary extraction, no LLVM, no separate runtime, and no anonymous executable mappings (`RW -> RX`). Builds target the host (macOS AArch64 or Linux x86-64 with glibc) and still depend on compatible system libraries. Rebuild on each target platform.
 
 At build time, `CC` selects the C compiler executable (default `cc`). The compiler looks for `libwings_runtime.a` beside `wings` and then in its `examples/` subdirectory. Set `WINGS_RUNTIME_LIB` to use a matching archive at another path.
 
@@ -43,7 +43,7 @@ At build time, `CC` selects the C compiler executable (default `cc`). The compil
 
 ## Binary size and performance optimization
 
-Release binaries use thin LTO, one codegen unit and stripped symbols (`[profile.release]` in the workspace manifest). `build-exe` links the runtime archive and application in a separate step. The release compiler also strips local symbols on macOS and the regular symbol table on Linux at final link time. For native debugging, use a debug compiler and runtime archive. File size depends on the application and does not measure resident memory.
+Release binaries use thin LTO, one codegen unit and stripped symbols (`[profile.release]` in the workspace manifest). `build-exe` links the runtime archive and application object directly in the final host link step. The release compiler also strips local symbols on macOS and the regular symbol table on Linux by default; set `WINGS_KEEP_SYMBOLS=1` during `build-exe` to preserve native symbols for `perf` or `lldb`, or use a debug compiler and runtime archive for full native debugging. File size depends on the application and does not measure resident memory.
 
 For profile-guided optimization, `scripts/build_pgo.py` automates the full pipeline on one host: it builds instrumented binaries with `-Cprofile-generate`, trains them on representative runtime workloads (message passing, allocation and GC churn, timers, ask/reply traffic, HTTP ingress, and outbound TCP via `io.tcp`), merges the profiles with the rustup `llvm-tools` `llvm-profdata`, and rebuilds with `-Cprofile-use`. The result mirrors a cargo target directory in `target/pgo-dist/release` together with a PGO'd `libwings_runtime.a`, so standalone executables built beside those binaries inherit the optimization:
 

@@ -26,7 +26,7 @@ macro_rules! serve_usage {
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
             " [--inbound-max-sockets <1..=65536>] [--io-workers <1..=8>]",
             " [--http-mode <split|local>] [--http-partition first-int] [--http-route <lookup:Actor:handler,...> [--route-messages <1..=16384>]]",
-            " [--rpc <handler,...>] [--virtual-time <0|1>] [--trace-out <path>] [--trace-capacity <1..=65536>]",
+            " [--rpc <handler,...>] [--virtual-time <0|1>] [--hash-seed <u64>] [--trace-out <path>] [--trace-capacity <1..=65536>]",
             " [--host-io io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,log.json] [--tcp-allow <rule,...>] [--store-dir <directory>]",
             " [--native <alias>[=<config>]] [--port <name>=<program>]"
         )
@@ -58,7 +58,8 @@ pub struct Startup {
 #[derive(Clone, Copy)]
 pub struct Embedded {
     pub manifest: &'static [u8],
-    pub object: &'static [u8],
+    pub actors: &'static [crate::LinkedActor],
+    pub image_bytes: u64,
 }
 
 pub enum Application {
@@ -102,6 +103,7 @@ pub enum Command {
         tcp_allow: Option<wings_runtime::OutboundTcpPolicy>,
         store_dir: Option<OsString>,
         virtual_time: bool,
+        hash_seed: Option<u64>,
         trace_out: Option<OsString>,
         trace_capacity: usize,
     },
@@ -235,6 +237,7 @@ struct ParsedOptions {
     tcp_allow: Option<wings_runtime::OutboundTcpPolicy>,
     store_dir: Option<OsString>,
     virtual_time: Option<bool>,
+    hash_seed: Option<u64>,
     trace_out: Option<OsString>,
     trace_capacity: Option<usize>,
 }
@@ -407,6 +410,14 @@ impl ParsedOptions {
                     _ => return Err("--virtual-time must be 0 or 1".into()),
                 });
             }
+            b"--hash-seed" if is_serve && self.hash_seed.is_none() => {
+                self.hash_seed = Some(
+                    std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or("--hash-seed must be an unsigned 64-bit integer")?,
+                );
+            }
             b"--trace-out" if is_serve && self.trace_out.is_none() && !value.is_empty() => {
                 self.trace_out = Some(std::ffi::OsStr::from_bytes(value).to_owned());
             }
@@ -464,10 +475,12 @@ impl ParsedOptions {
         if self.virtual_time == Some(true) && self.listen.is_some() {
             return Err("--virtual-time requires stdio serving without --tcp or --http".into());
         }
-        if (self.trace_out.is_some() || self.trace_capacity.is_some())
+        if (self.trace_out.is_some() || self.trace_capacity.is_some() || self.hash_seed.is_some())
             && self.virtual_time != Some(true)
         {
-            return Err("--trace-out and --trace-capacity require --virtual-time 1".into());
+            return Err(
+                "--trace-out, --trace-capacity, and --hash-seed require --virtual-time 1".into(),
+            );
         }
         let is_http = matches!(self.listen, Some(ListenEndpoint::Http(_)));
         if self.http_local.is_some() && !is_http {
@@ -577,6 +590,7 @@ impl ParsedOptions {
             tcp_allow: self.tcp_allow,
             store_dir: self.store_dir,
             virtual_time: self.virtual_time.unwrap_or(false),
+            hash_seed: self.hash_seed,
             trace_out: self.trace_out,
             trace_capacity: self.trace_capacity.unwrap_or(0),
         })
