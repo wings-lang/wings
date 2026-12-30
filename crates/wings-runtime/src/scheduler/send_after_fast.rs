@@ -64,7 +64,7 @@ impl Shared {
             return reject(wings_abi::SUBMIT_REJECT_OTHER);
         }
         let arguments = effect.arguments.as_slice();
-        if crate::message_values::validate_message_payload_with_schemas(
+        if crate::message_values::validate_message_payload_with_budget(
             &schema.parameters,
             arguments,
             false,
@@ -72,6 +72,7 @@ impl Shared {
             &effect.lists,
             &effect.bytes,
             target_module.manifest().schema_set(),
+            self.config.transfer_budget,
         )
         .is_err()
         {

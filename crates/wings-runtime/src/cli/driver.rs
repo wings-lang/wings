@@ -100,6 +100,7 @@ fn start(
             actors,
             messages,
             requests,
+            transfer_budget,
             entry_instances,
             rpc,
             http_route,
@@ -127,6 +128,7 @@ fn start(
                     actors: *actors,
                     messages: *messages,
                     requests: *requests,
+                    transfer_budget: *transfer_budget,
                     entry_instances: *entry_instances,
                     rpc: rpc.as_deref(),
                     http_route: http_route.as_deref(),
@@ -160,6 +162,7 @@ struct ServeConfig<'a> {
     actors: usize,
     messages: usize,
     requests: usize,
+    transfer_budget: wings_runtime::MessageTransferBudget,
     entry_instances: usize,
     rpc: Option<&'a str>,
     http_route: Option<&'a str>,
@@ -222,6 +225,7 @@ fn serve(
         actors,
         messages,
         requests,
+        transfer_budget,
         entry_instances,
         rpc,
         http_route,
@@ -284,6 +288,7 @@ fn serve(
         io_workers,
         virtual_time,
         trace_capacity: effective_trace_capacity,
+        transfer_budget,
         ..SchedulerConfig::with_drivers(drivers.host.scheduler)
     };
     let entry_module = &modules[entry_idx];

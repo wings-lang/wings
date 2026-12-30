@@ -63,6 +63,7 @@ pub(super) struct MailboxShared {
     pub(super) gauge: Arc<super::queue_gauge::QueueGauge>,
     pub(super) slot_pool: Arc<super::slot_pool::SlotPool>,
     pub(super) contention_observation: Option<Arc<locks::LockContentionObservation>>,
+    pub(super) transfer_budget: crate::MessageTransferBudget,
 }
 
 struct Prefetch {

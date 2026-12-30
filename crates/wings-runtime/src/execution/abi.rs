@@ -205,7 +205,7 @@ pub(super) fn new_coroutine(
             let exported = if output_types[1].is_map() {
                 // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
                 unsafe {
-                    crate::aot_heap::export_typed_map_root(
+                    crate::aot_heap::export_typed_map_root_charged(
                         &mut context,
                         output.reply,
                         wings_abi::STATUS_REPLY_REJECTED,
@@ -214,7 +214,7 @@ pub(super) fn new_coroutine(
             } else {
                 // SAFETY: `context.heap_data` points to `heap` and `context.roots` pins `frame`.
                 unsafe {
-                    crate::aot_heap::export_typed_list_root(
+                    crate::aot_heap::export_typed_list_root_charged(
                         &mut context,
                         output.reply,
                         wings_abi::STATUS_REPLY_REJECTED,
@@ -222,12 +222,12 @@ pub(super) fn new_coroutine(
                 }
             };
             match exported {
-                Ok(typed_val) => {
+                Ok((typed_val, prepaid)) => {
                     let copied = heap
                         .as_ref()
                         .ok_or(wings_abi::STATUS_INVALID_ROOT)
                         .and_then(|heap| {
-                            crate::TypedListReply::new(heap.account(), typed_val)
+                            crate::TypedListReply::new_charged(heap.account(), typed_val, prepaid)
                                 .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)
                         });
                     match copied {
@@ -299,20 +299,23 @@ pub(super) fn new_coroutine(
                 )
             } {
                 Ok(payload) => {
-                    let account = heap.as_ref().map(|heap| heap.account().clone());
-                    let result =
-                        account
-                            .ok_or(wings_abi::STATUS_INVALID_ROOT)
-                            .and_then(|account| {
-                                if is_string {
-                                    crate::StringReply::from_validated_payload(&account, payload)
-                                        .map(BufferReply::String)
-                                } else {
-                                    BytesReply::from_payload(&account, payload)
-                                        .map(BufferReply::Bytes)
-                                        .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)
-                                }
-                            });
+                    let meta = heap
+                        .as_ref()
+                        .map(|heap| (heap.account().clone(), heap.transfer_budget().max_bytes));
+                    let result = meta.ok_or(wings_abi::STATUS_INVALID_ROOT).and_then(
+                        |(account, max_bytes)| {
+                            if is_string {
+                                crate::StringReply::from_validated_payload_bounded(
+                                    &account, payload, max_bytes,
+                                )
+                                .map(BufferReply::String)
+                            } else {
+                                BytesReply::from_payload_bounded(&account, payload, max_bytes)
+                                    .map(BufferReply::Bytes)
+                                    .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)
+                            }
+                        },
+                    );
                     match result {
                         Ok(value) => bytes = Some(value),
                         Err(error) => status = error,

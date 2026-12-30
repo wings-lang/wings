@@ -126,11 +126,20 @@ impl RecordReply {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn from_parts(
         lease: RecordReplyLease,
         payload: HostMessage,
     ) -> Result<Self, String> {
-        validate_payload(&lease.expansion, &payload)?;
+        Self::from_parts_bounded(lease, payload, crate::message_values::MAX_MESSAGE_BYTES)
+    }
+
+    pub(crate) fn from_parts_bounded(
+        lease: RecordReplyLease,
+        payload: HostMessage,
+        max_bytes: usize,
+    ) -> Result<Self, String> {
+        validate_payload(&lease.expansion, &payload, max_bytes)?;
         Ok(Self {
             inner: Arc::new(Contents {
                 root: lease.root,
@@ -403,7 +412,11 @@ impl fmt::Debug for RecordReply {
     }
 }
 
-fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Result<(), String> {
+fn validate_payload(
+    expansion: &RecordExpansion,
+    payload: &HostMessage,
+    max_bytes: usize,
+) -> Result<(), String> {
     if payload.count != expansion.count {
         return Err("record reply leaf count does not match schema".into());
     }
@@ -437,9 +450,11 @@ fn validate_payload(expansion: &RecordExpansion, payload: &HostMessage) -> Resul
     if !payload
         .lists
         .valid(&payload.arguments[..payload.count], list_mask)
-        || !payload
-            .bytes
-            .valid(&payload.arguments[..payload.count], bytes_mask)
+        || !payload.bytes.valid_with_limit(
+            &payload.arguments[..payload.count],
+            bytes_mask,
+            max_bytes,
+        )
         || payload.bytes.string_mask != string_mask
     {
         return Err("record reply payload does not match schema".into());

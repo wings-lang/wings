@@ -84,6 +84,16 @@ impl SchedulerHandle {
             ))
     }
 
+    fn copy_host_message(
+        &self,
+        handler: &HandlerId,
+        values: &[MessageValue<'_>],
+        account: &ResourceAccount,
+    ) -> Result<HostMessage, crate::RuntimeError> {
+        let max_bytes = self.shared.config.transfer_budget.max_bytes;
+        HostMessage::copy_bounded(handler, values, account, max_bytes)
+    }
+
     fn has_heap_payload(values: &[MessageValue<'_>]) -> bool {
         values.iter().any(|value| {
             matches!(
@@ -120,10 +130,11 @@ impl SchedulerHandle {
                     {
                         return Some(Err(crate::RuntimeError::InvalidHandler));
                     }
-                    let message = match HostMessage::copy(handler, values, &mailbox.inner.account) {
-                        Ok(message) => message,
-                        Err(err) => return Some(Err(err)),
-                    };
+                    let message =
+                        match self.copy_host_message(handler, values, &mailbox.inner.account) {
+                            Ok(message) => message,
+                            Err(err) => return Some(Err(err)),
+                        };
                     let arguments = &message.arguments[..message.count];
                     let charge_bytes = match mailbox.inner.account.reserve_envelope_raw(
                         std::mem::size_of::<Envelope>() as u64
@@ -202,10 +213,11 @@ impl SchedulerHandle {
                     let Some(reply_type) = schema.reply else {
                         return Some(Err(crate::RuntimeError::InvalidHandler));
                     };
-                    let message = match HostMessage::copy(handler, values, &mailbox.inner.account) {
-                        Ok(message) => message,
-                        Err(err) => return Some(Err(err)),
-                    };
+                    let message =
+                        match self.copy_host_message(handler, values, &mailbox.inner.account) {
+                            Ok(message) => message,
+                            Err(err) => return Some(Err(err)),
+                        };
                     let arguments = &message.arguments[..message.count];
                     let (charge_bytes, request_charge) =
                         match mailbox.inner.account.reserve_request_envelope_raw(
@@ -296,10 +308,11 @@ impl SchedulerHandle {
             {
                 return Err(crate::RuntimeError::InvalidHandler);
             }
-            HostMessage::validate(handler, values)?;
+            let max_bytes = self.shared.config.transfer_budget.max_bytes;
+            HostMessage::validate_bounded(handler, values, max_bytes)?;
             actor.account().clone()
         };
-        HostMessage::copy(handler, values, &account)
+        self.copy_host_message(handler, values, &account)
     }
 
     pub(super) fn publish_values(
@@ -321,6 +334,7 @@ impl SchedulerHandle {
             false,
             &message.lists,
             &message.bytes,
+            self.shared.config.transfer_budget,
         )?;
         let mut envelope = envelope(
             actor,

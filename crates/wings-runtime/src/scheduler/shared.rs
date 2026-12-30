@@ -281,6 +281,7 @@ impl Shared {
             false,
             &effect.lists,
             &effect.bytes,
+            self.config.transfer_budget,
         )?;
         if is_after {
             if schema.reply.is_some() {

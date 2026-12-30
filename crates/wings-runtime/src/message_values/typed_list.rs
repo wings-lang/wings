@@ -2,10 +2,13 @@ use std::sync::Arc;
 
 use wings_abi::{MAX_LIST_DEPTH, SchemaSet, ValueType};
 
-use super::MAX_MESSAGE_BYTES;
+#[cfg(test)]
+use super::DEFAULT_MESSAGE_NODES;
+use super::MessageTransferBudget;
 use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
 
-pub(crate) const MAX_TYPED_LIST_NODES: usize = 1024;
+#[cfg(test)]
+pub(crate) const MAX_TYPED_LIST_NODES: usize = DEFAULT_MESSAGE_NODES;
 
 #[derive(Clone, Debug)]
 pub(crate) enum TypedBuffer {
@@ -117,6 +120,7 @@ impl TypedValue {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn validate_against(
         &self,
         ty: ValueType,
@@ -125,11 +129,30 @@ impl TypedValue {
         nodes: &mut usize,
         total_bytes: &mut usize,
     ) -> Result<(), &'static str> {
+        self.validate_against_budget(
+            ty,
+            schemas,
+            depth,
+            nodes,
+            total_bytes,
+            MessageTransferBudget::default(),
+        )
+    }
+
+    pub(crate) fn validate_against_budget(
+        &self,
+        ty: ValueType,
+        schemas: SchemaSet<'_>,
+        depth: usize,
+        nodes: &mut usize,
+        total_bytes: &mut usize,
+        budget: MessageTransferBudget,
+    ) -> Result<(), &'static str> {
         if depth > MAX_LIST_DEPTH {
             return Err("typed list nesting exceeds limit");
         }
         *nodes = nodes.saturating_add(1);
-        if *nodes > MAX_TYPED_LIST_NODES {
+        if *nodes > budget.max_nodes {
             return Err("typed list node limit exceeded");
         }
         match (ty, self) {
@@ -144,7 +167,7 @@ impl TypedValue {
                 Self::Buffer(buffer),
             ) if buffer.is_string() == matches!(ty, ValueType::StringRef | ValueType::JsonRef) => {
                 *total_bytes = total_bytes.saturating_add(buffer.data().len());
-                if *total_bytes > MAX_MESSAGE_BYTES {
+                if *total_bytes > budget.max_bytes {
                     return Err("typed list byte limit exceeded");
                 }
                 Ok(())
@@ -160,7 +183,7 @@ impl TypedValue {
                     return Err("typed list element type mismatch");
                 }
                 *nodes = nodes.saturating_add(vals.len());
-                if *nodes > MAX_TYPED_LIST_NODES {
+                if *nodes > budget.max_nodes {
                     return Err("typed list node limit exceeded");
                 }
                 if !matches!(elem_ty, ValueType::Int | ValueType::Float) {
@@ -199,10 +222,10 @@ impl TypedValue {
                 }
                 *nodes = nodes.saturating_add(slice.len());
                 *total_bytes = total_bytes.saturating_add(slice.len().saturating_mul(8));
-                if *nodes > MAX_TYPED_LIST_NODES {
+                if *nodes > budget.max_nodes {
                     return Err("typed list node limit exceeded");
                 }
-                if *total_bytes > MAX_MESSAGE_BYTES {
+                if *total_bytes > budget.max_bytes {
                     return Err("typed list byte limit exceeded");
                 }
                 if !matches!(elem_ty, ValueType::Int | ValueType::Float) {
@@ -226,7 +249,14 @@ impl TypedValue {
                     return Err("invalid typed list schema");
                 };
                 for item in items {
-                    item.validate_against(elem_ty, schemas, depth + 1, nodes, total_bytes)?;
+                    item.validate_against_budget(
+                        elem_ty,
+                        schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                        budget,
+                    )?;
                 }
                 Ok(())
             }
@@ -238,7 +268,14 @@ impl TypedValue {
                     return Err("record field count mismatch in typed list");
                 }
                 for (val, (_, field_ty)) in fields.iter().zip(&record.fields) {
-                    val.validate_against(*field_ty, schemas, depth + 1, nodes, total_bytes)?;
+                    val.validate_against_budget(
+                        *field_ty,
+                        schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                        budget,
+                    )?;
                 }
                 Ok(())
             }
@@ -247,8 +284,22 @@ impl TypedValue {
                     return Err("invalid map schema in typed payload");
                 };
                 for (k, v) in entries {
-                    k.validate_against(map_schema.key, schemas, depth + 1, nodes, total_bytes)?;
-                    v.validate_against(map_schema.value, schemas, depth + 1, nodes, total_bytes)?;
+                    k.validate_against_budget(
+                        map_schema.key,
+                        schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                        budget,
+                    )?;
+                    v.validate_against_budget(
+                        map_schema.value,
+                        schemas,
+                        depth + 1,
+                        nodes,
+                        total_bytes,
+                        budget,
+                    )?;
                 }
                 Ok(())
             }
@@ -275,19 +326,53 @@ pub(crate) struct TypedListPayload {
     offset: u8,
 }
 
+fn finalize_typed_charge(
+    account: &ResourceAccount,
+    prepaid: Option<Reservation>,
+    total_bytes: u64,
+) -> Result<Reservation, String> {
+    match prepaid {
+        Some(mut charge) => {
+            let held = charge.amount().bytes;
+            if total_bytes > held {
+                let extra = account.reserve(Resources {
+                    bytes: total_bytes - held,
+                    ..Resources::default()
+                })?;
+                charge.merge(extra);
+            } else if total_bytes < held {
+                charge.shrink_bytes(total_bytes);
+            }
+            Ok(charge)
+        }
+        None => account
+            .reserve(Resources {
+                bytes: total_bytes,
+                ..Resources::default()
+            })
+            .map_err(String::from),
+    }
+}
+
 impl TypedListPayload {
+    #[cfg(test)]
     pub(crate) fn from_entries(
         account: &ResourceAccount,
         entries: Vec<(u8, TypedValue)>,
+    ) -> Result<Self, String> {
+        Self::from_entries_charged(account, entries, None)
+    }
+
+    pub(crate) fn from_entries_charged(
+        account: &ResourceAccount,
+        entries: Vec<(u8, TypedValue)>,
+        prepaid: Option<Reservation>,
     ) -> Result<Self, String> {
         let bytes = entries.iter().fold(
             std::mem::size_of::<TypedListContents>() + 128,
             |acc, (_, v)| acc.saturating_add(v.byte_size()),
         );
-        let charge = account.reserve(Resources {
-            bytes: bytes as u64,
-            ..Resources::default()
-        })?;
+        let charge = finalize_typed_charge(account, prepaid, bytes as u64)?;
         Ok(Self {
             source: ListSource::Arguments(Arc::new(TypedListContents {
                 entries,
@@ -348,16 +433,21 @@ struct TypedListReplyContents {
 
 impl TypedListReply {
     pub(crate) fn new(account: &ResourceAccount, value: TypedValue) -> Result<Self, String> {
+        Self::new_charged(account, value, None)
+    }
+
+    pub(crate) fn new_charged(
+        account: &ResourceAccount,
+        value: TypedValue,
+        prepaid: Option<Reservation>,
+    ) -> Result<Self, String> {
         if account.level() != ResourceLevel::Process {
             return Err("typed list reply requires a process account".into());
         }
         let bytes = std::mem::size_of::<TypedListReplyContents>()
             .saturating_add(128)
             .saturating_add(value.byte_size());
-        let charge = account.reserve(Resources {
-            bytes: bytes as u64,
-            ..Resources::default()
-        })?;
+        let charge = finalize_typed_charge(account, prepaid, bytes as u64)?;
         Ok(Self {
             inner: Arc::new(TypedListReplyContents {
                 value,

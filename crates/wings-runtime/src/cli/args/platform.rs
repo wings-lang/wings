@@ -1,6 +1,39 @@
 pub(super) const MAX_ARGUMENTS: usize = 47;
 pub(super) const MAX_BYTES: usize = 16 << 10;
 
+pub(super) fn parse_socket_addr(raw: &[u8], error: &str) -> Result<std::net::SocketAddr, String> {
+    std::str::from_utf8(raw)
+        .ok()
+        .and_then(|value| value.parse::<std::net::SocketAddr>().ok())
+        .ok_or_else(|| error.into())
+}
+
+pub(super) fn parse_non_empty_utf8(raw: &[u8], flag: &str) -> Result<String, String> {
+    let text = std::str::from_utf8(raw).map_err(|_| format!("{flag} requires valid UTF-8"))?;
+    if text.is_empty() {
+        return Err(format!("{flag} must not be empty"));
+    }
+    Ok(text.to_owned())
+}
+
+pub(super) fn env_admin_token() -> Option<String> {
+    std::env::var("WINGS_ADMIN_TOKEN")
+        .ok()
+        .filter(|v| !v.is_empty())
+}
+
+pub(super) fn parse_bounded(
+    raw: &[u8],
+    range: std::ops::RangeInclusive<usize>,
+    name: &str,
+) -> Result<usize, String> {
+    std::str::from_utf8(raw)
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| range.contains(value))
+        .ok_or_else(|| format!("{name} must be within {}..={}", range.start(), range.end()))
+}
+
 pub(super) struct Arguments<'argument> {
     pub(super) values: [&'argument [u8]; MAX_ARGUMENTS],
     pub(super) length: usize,

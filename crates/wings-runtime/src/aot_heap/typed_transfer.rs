@@ -2,28 +2,40 @@ use wings_abi::{
     MAX_LIST_DEPTH, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_ROOT, ScalarContext, ValueType,
 };
 
+use crate::Reservation;
 use crate::heap::RecordValue;
-use crate::message_values::{
-    MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, SharedIntSlice, TypedBuffer, TypedValue,
-};
+use crate::message_values::{SharedIntSlice, TypedBuffer, TypedValue};
 
 use super::context::HeapContext;
 use super::transfer;
 
+#[cfg(test)]
 pub(crate) unsafe fn export_typed_list_root(
     context: &mut ScalarContext,
     encoded: i64,
     overflow_status: u32,
 ) -> Result<TypedValue, u32> {
     // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
+    unsafe { export_typed_list_root_charged(context, encoded, overflow_status) }.map(|(v, _)| v)
+}
+
+pub(crate) unsafe fn export_typed_list_root_charged(
+    context: &mut ScalarContext,
+    encoded: i64,
+    overflow_status: u32,
+) -> Result<(TypedValue, Option<Reservation>), u32> {
+    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
     let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
-    export_typed_list_root_ctx(&mut ctx, encoded, overflow_status)
+    let mut prepaid = None;
+    let value = export_typed_list_root_ctx(&mut ctx, encoded, overflow_status, &mut prepaid)?;
+    Ok((value, prepaid))
 }
 
 pub(super) fn export_typed_list_root_ctx(
     ctx: &mut HeapContext<'_>,
     encoded: i64,
     overflow_status: u32,
+    prepaid: &mut Option<Reservation>,
 ) -> Result<TypedValue, u32> {
     let mut nodes = 0usize;
     let mut total_bytes = 0usize;
@@ -34,6 +46,7 @@ pub(super) fn export_typed_list_root_ctx(
         &mut nodes,
         &mut total_bytes,
         overflow_status,
+        prepaid,
     )
 }
 
@@ -44,12 +57,14 @@ fn export_list_value(
     nodes: &mut usize,
     total_bytes: &mut usize,
     overflow_status: u32,
+    prepaid: &mut Option<Reservation>,
 ) -> Result<TypedValue, u32> {
     if depth > MAX_LIST_DEPTH {
         return Err(overflow_status);
     }
+    let budget = ctx.heap().transfer_budget();
     *nodes = nodes.saturating_add(1);
-    if *nodes > MAX_TYPED_LIST_NODES {
+    if *nodes > budget.max_nodes {
         return Err(overflow_status);
     }
     let head_layout = {
@@ -107,7 +122,7 @@ fn export_list_value(
             {
                 *nodes = nodes.saturating_add(len);
                 *total_bytes = total_bytes.saturating_add(len.saturating_mul(8));
-                if *nodes > MAX_TYPED_LIST_NODES || *total_bytes > MAX_MESSAGE_BYTES {
+                if *nodes > budget.max_nodes || *total_bytes > budget.max_bytes {
                     return Err(overflow_status);
                 }
                 values.try_reserve(len).map_err(|_| STATUS_HEAP_EXHAUSTED)?;
@@ -121,7 +136,7 @@ fn export_list_value(
             };
             *nodes = nodes.saturating_add(1);
             *total_bytes = total_bytes.saturating_add(8);
-            if *nodes > MAX_TYPED_LIST_NODES || *total_bytes > MAX_MESSAGE_BYTES {
+            if *nodes > budget.max_nodes || *total_bytes > budget.max_bytes {
                 return Err(overflow_status);
             }
             values.try_reserve(1).map_err(|_| STATUS_HEAP_EXHAUSTED)?;
@@ -186,6 +201,7 @@ fn export_list_value(
             nodes,
             total_bytes,
             overflow_status,
+            prepaid,
         )?;
         items.try_reserve(1).map_err(|_| STATUS_HEAP_EXHAUSTED)?;
         items.push(exported);
@@ -201,11 +217,13 @@ pub(super) fn export_ref_value(
     nodes: &mut usize,
     total_bytes: &mut usize,
     overflow_status: u32,
+    prepaid: &mut Option<Reservation>,
 ) -> Result<TypedValue, u32> {
     if depth > MAX_LIST_DEPTH {
         return Err(overflow_status);
     }
     ctx.checkpoint(true)?;
+    let budget = ctx.heap().transfer_budget();
     let (reference, buffer) = {
         let heap = ctx.heap();
         let reference = heap
@@ -222,7 +240,7 @@ pub(super) fn export_ref_value(
     if let Ok((len, chars)) = buffer {
         *nodes = nodes.saturating_add(1);
         *total_bytes = total_bytes.saturating_add(len);
-        if *nodes > MAX_TYPED_LIST_NODES || *total_bytes > MAX_MESSAGE_BYTES {
+        if *nodes > budget.max_nodes || *total_bytes > budget.max_bytes {
             return Err(overflow_status);
         }
         let is_string = chars.is_some();
@@ -264,10 +282,19 @@ pub(super) fn export_ref_value(
             nodes,
             total_bytes,
             overflow_status,
+            prepaid,
         );
     }
     if ctx.heap().list_reference(encoded as u64).is_ok() {
-        return export_list_value(ctx, encoded, depth, nodes, total_bytes, overflow_status);
+        return export_list_value(
+            ctx,
+            encoded,
+            depth,
+            nodes,
+            total_bytes,
+            overflow_status,
+            prepaid,
+        );
     }
     let named = {
         let heap = ctx.heap();
@@ -283,7 +310,7 @@ pub(super) fn export_ref_value(
         heap.named_layouts()[named_idx]
     };
     *nodes = nodes.saturating_add(1);
-    if *nodes > MAX_TYPED_LIST_NODES {
+    if *nodes > budget.max_nodes {
         return Err(overflow_status);
     }
     let mut fields = Vec::new();
@@ -309,6 +336,7 @@ pub(super) fn export_ref_value(
                 nodes,
                 total_bytes,
                 overflow_status,
+                prepaid,
             )?,
             _ => return Err(STATUS_INVALID_ROOT),
         };

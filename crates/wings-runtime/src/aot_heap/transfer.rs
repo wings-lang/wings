@@ -24,6 +24,7 @@ pub(crate) unsafe fn export_lists(
     // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
     let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
     let mut typed_entries: Vec<(u8, crate::message_values::TypedValue)> = Vec::new();
+    let mut prepaid = None;
     for (index, argument) in arguments.iter_mut().enumerate() {
         if mask & (1u64 << index) == 0 {
             continue;
@@ -40,6 +41,7 @@ pub(crate) unsafe fn export_lists(
                 &mut ctx,
                 *argument,
                 wings_abi::STATUS_SEND_REJECTED,
+                &mut prepaid,
             )?;
             typed_entries.push((index as u8, exported));
             *argument = ListPayload::encode(0, 0);
@@ -65,6 +67,7 @@ pub(crate) unsafe fn export_lists(
                 &mut ctx,
                 *argument,
                 wings_abi::STATUS_SEND_REJECTED,
+                &mut prepaid,
             )?;
             typed_entries.push((index as u8, exported));
             *argument = ListPayload::encode(0, 0);
@@ -145,8 +148,12 @@ pub(crate) unsafe fn export_lists(
     }
     if !typed_entries.is_empty() {
         let account = ctx.heap().account().clone();
-        let typed = crate::message_values::TypedListPayload::from_entries(&account, typed_entries)
-            .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+        let typed = crate::message_values::TypedListPayload::from_entries_charged(
+            &account,
+            typed_entries,
+            prepaid,
+        )
+        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
         payload.typed = Some(Box::new(typed));
     }
     Ok(payload)
@@ -188,6 +195,7 @@ pub(super) fn export_heap_buffers(
     refs: &[Option<HeapRef>],
     bytes_mask: u64,
     string_mask: u64,
+    max_bytes: usize,
     overflow_status: u32,
 ) -> Result<BytePayload, u32> {
     let mask = bytes_mask | string_mask;
@@ -208,7 +216,7 @@ pub(super) fn export_heap_buffers(
         let (slice, chars) = message_buffer_meta(ctx.heap(), reference, is_string)?;
         total_bytes = total_bytes
             .checked_add(slice.len())
-            .filter(|&sum| sum <= MAX_MESSAGE_BYTES)
+            .filter(|&sum| sum <= max_bytes)
             .ok_or(overflow_status)?;
         lengths[index] = slice.len();
         char_lens[index] = chars;
@@ -259,24 +267,26 @@ pub(super) fn export_heap_buffers(
     let account = ctx.heap().account().clone();
     if let Some(seg) = single {
         let shared_len = seg.data.len();
-        let payload = match BytePayload::from_shared_with_meta(
+        let payload = match BytePayload::from_shared_with_meta_bounded(
             &account,
             mask,
             string_mask,
             shared_mask,
             std::sync::Arc::clone(&seg.data),
             seg.char_len,
+            max_bytes,
         ) {
             Ok(p) => p,
             Err(_) => {
                 ctx.heap_mut().heap.drop_spare_buffer();
-                BytePayload::from_shared_with_meta(
+                BytePayload::from_shared_with_meta_bounded(
                     &account,
                     mask,
                     string_mask,
                     shared_mask,
                     seg.data,
                     seg.char_len,
+                    max_bytes,
                 )
                 .map_err(|_| STATUS_HEAP_EXHAUSTED)?
             }
@@ -299,34 +309,36 @@ pub(super) fn export_heap_buffers(
 
     let mut payload = if shared_mask != 0 {
         let boxed = shared_segs.into_boxed_slice();
-        match BytePayload::try_from_mixed_segments(
+        match BytePayload::try_from_mixed_segments_bounded(
             &account,
             mask,
             string_mask,
             shared_mask,
             inline_length,
             boxed,
+            max_bytes,
         ) {
             Ok(p) => p,
             Err((_, boxed)) => {
                 ctx.heap_mut().heap.drop_spare_buffer();
-                BytePayload::from_mixed_segments(
+                BytePayload::from_mixed_segments_bounded(
                     &account,
                     mask,
                     string_mask,
                     shared_mask,
                     inline_length,
                     boxed,
+                    max_bytes,
                 )
                 .map_err(|_| STATUS_HEAP_EXHAUSTED)?
             }
         }
     } else {
-        let mut p = match BytePayload::new(&account, mask, inline_length) {
+        let mut p = match BytePayload::new_bounded(&account, mask, inline_length, max_bytes) {
             Ok(p) => p,
             Err(_) => {
                 ctx.heap_mut().heap.drop_spare_buffer();
-                BytePayload::new(&account, mask, inline_length)
+                BytePayload::new_bounded(&account, mask, inline_length, max_bytes)
                     .map_err(|_| STATUS_HEAP_EXHAUSTED)?
             }
         };
@@ -378,6 +390,27 @@ pub(crate) unsafe fn export_buffers(
     bytes_mask: u64,
     string_mask: u64,
 ) -> Result<BytePayload, u32> {
+    // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
+    unsafe {
+        export_buffers_with_limit(
+            context,
+            arguments,
+            bytes_mask,
+            string_mask,
+            None,
+            wings_abi::STATUS_SEND_REJECTED,
+        )
+    }
+}
+
+pub(crate) unsafe fn export_buffers_with_limit(
+    context: &mut ScalarContext,
+    arguments: &mut [i64],
+    bytes_mask: u64,
+    string_mask: u64,
+    max_bytes_override: Option<usize>,
+    overflow_status: u32,
+) -> Result<BytePayload, u32> {
     let mask = bytes_mask | string_mask;
     if arguments.len() > 64
         || (bytes_mask & string_mask) != 0
@@ -390,6 +423,7 @@ pub(crate) unsafe fn export_buffers(
     }
     // SAFETY: Caller passes a valid `ScalarContext` whose `heap_data` points to `AotHeap`.
     let mut ctx = unsafe { HeapContext::new(context) }.map_err(|_| STATUS_INVALID_ROOT)?;
+    let max_bytes = max_bytes_override.unwrap_or_else(|| ctx.heap().transfer_budget().max_bytes);
     let mut refs = [None; 64];
     {
         let heap = ctx.heap();
@@ -409,7 +443,8 @@ pub(crate) unsafe fn export_buffers(
         &refs[..arguments.len()],
         bytes_mask,
         string_mask,
-        wings_abi::STATUS_SEND_REJECTED,
+        max_bytes,
+        overflow_status,
     )
 }
 
@@ -459,8 +494,18 @@ pub(crate) unsafe fn import_arguments_typed(
             Err(STATUS_INVALID_CONTROL)
         };
     }
+    let max_bytes = if context.heap_data.is_null() {
+        DEFAULT_MESSAGE_BYTES
+    } else {
+        // SAFETY: Non-null `context.heap_data` points to the active actor's live `AotHeap`.
+        unsafe {
+            (&*context.heap_data.cast::<AotHeap>())
+                .transfer_budget()
+                .max_bytes
+        }
+    };
     if !lists.valid(arguments, lists.mask)
-        || !bytes.valid(arguments, bytes.mask)
+        || !bytes.valid_with_limit(arguments, bytes.mask, max_bytes)
         || lists.mask & bytes.mask != 0
     {
         return Err(STATUS_INVALID_CONTROL);

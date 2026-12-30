@@ -332,11 +332,25 @@ impl ClaimedImage {
 
 impl ActorExecState {
     #[inline]
+    pub(in crate::scheduler) fn take_claimed_image_for(
+        &mut self,
+        inner: &SharedMailboxInner,
+    ) -> Option<ClaimedImage> {
+        self.take_claimed_image(
+            &inner.account,
+            &inner.module,
+            inner.heap_records,
+            inner.shared.transfer_budget,
+        )
+    }
+
+    #[inline]
     pub(in crate::scheduler) fn take_claimed_image(
         &mut self,
         account: &ResourceAccount,
         module: &ScalarModule,
         heap_records: Option<std::num::NonZeroU16>,
+        transfer_budget: crate::MessageTransferBudget,
     ) -> Option<ClaimedImage> {
         if (self.flags & EXEC_FLAG_HAS_IMAGE) == 0 {
             return None;
@@ -352,7 +366,10 @@ impl ActorExecState {
                     let template = layouts.init_template().ok_or("missing init template")?;
                     let max_cap =
                         heap_records.map_or(crate::DEFAULT_HEAP_RECORDS, |n| usize::from(n.get()));
-                    AotHeap::materialize_template(template, account, &layouts, max_cap)
+                    let mut h =
+                        AotHeap::materialize_template(template, account, &layouts, max_cap)?;
+                    h.set_transfer_budget(transfer_budget)?;
+                    Ok(h)
                 });
             failed |= restored.is_err();
             restored.ok()
@@ -360,7 +377,11 @@ impl ActorExecState {
             let restored = module
                 .shared_aot_layouts()
                 .map_err(|_| "missing layouts")
-                .and_then(|layouts| AotHeap::resume(&mut parked, account, &layouts));
+                .and_then(|layouts| {
+                    let mut h = AotHeap::resume(&mut parked, account, &layouts)?;
+                    h.set_transfer_budget(transfer_budget)?;
+                    Ok(h)
+                });
             if restored.is_err() {
                 parked.release(account);
                 failed = true;

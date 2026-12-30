@@ -664,8 +664,10 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
     ctx.remaining_steps = 10_000_000;
 
     // 1. Construct, slice, concat, read, and reclaim 1–4 MiB bytes.
+    // SAFETY: `ctx` is bound to `heap` with live `flag` and valid shadow roots for each call below.
     let (st, b1) = unsafe { bytes(&mut ctx, HEAP_FILL_BYTES, [2 << 20, 0x41, 0]) };
     assert_eq!(st, STATUS_OK);
+    // SAFETY: `ctx` is bound to `heap` with live `flag`.
     let (st, b2) = unsafe { bytes(&mut ctx, HEAP_FILL_BYTES, [2 << 20, 0x42, 0]) };
     assert_eq!(st, STATUS_OK);
     let roots = [b1, b2];
@@ -675,20 +677,25 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
         count: roots.len(),
     };
     ctx.roots = &frame;
+    // SAFETY: `b1` and `b2` are rooted in `frame`.
     let (st, b4) = unsafe { bytes(&mut ctx, HEAP_CONCAT_BYTES, [b1 as i64, b2 as i64, 0]) };
     assert_eq!(st, STATUS_OK);
     assert_eq!(
+        // SAFETY: `b4` is a live bytes reference on `heap`.
         unsafe { bytes(&mut ctx, HEAP_BYTES_LEN, [b4 as i64, 0, 0]) },
         (STATUS_OK, 4 << 20)
     );
+    // SAFETY: `b4` is live and `ctx` is bound to `heap`.
     let (st, sliced) = unsafe { bytes(&mut ctx, HEAP_BYTES_SLICE, [b4 as i64, 1 << 20, 2 << 20]) };
     assert_eq!(st, STATUS_OK);
     assert_eq!(
+        // SAFETY: `sliced` is a live bytes reference on `heap`.
         unsafe { bytes(&mut ctx, HEAP_BYTES_LEN, [sliced as i64, 0, 0]) },
         (STATUS_OK, 2 << 20)
     );
     // Over 4 MiB rejected.
     assert_eq!(
+        // SAFETY: `b4` and `b1` are live bytes references on `heap`.
         unsafe { bytes(&mut ctx, HEAP_CONCAT_BYTES, [b4 as i64, b1 as i64, 0]) }.0,
         STATUS_INVALID_BYTES
     );
@@ -713,8 +720,10 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
     };
     ctx.roots = &frame_j;
     rebind_heap(&mut ctx, &mut heap);
+    // SAFETY: `raw_json` and `key_raw` are rooted in `frame_j`.
     let (st, raw_str) = unsafe { bytes(&mut ctx, HEAP_STRING_FROM_BYTES, [raw_json as i64, 0, 0]) };
     assert_eq!(st, STATUS_OK);
+    // SAFETY: `key_raw` is rooted in `frame_j`.
     let (st, key_str) = unsafe { bytes(&mut ctx, HEAP_STRING_FROM_BYTES, [key_raw as i64, 0, 0]) };
     assert_eq!(st, STATUS_OK);
     let roots_j2 = [raw_str, key_str];
@@ -724,6 +733,7 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
         count: roots_j2.len(),
     };
     ctx.roots = &frame_j2;
+    // SAFETY: `raw_str` is rooted in `frame_j2`.
     let (st, opt_parsed) = unsafe { bytes(&mut ctx, HEAP_JSON_PARSE, [0, raw_str as i64, 0]) };
     assert_eq!(st, STATUS_OK);
     let parsed_ref = heap.heap.import_reference(opt_parsed).unwrap();
@@ -745,6 +755,7 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
     // Repeated lookups trigger FieldIndex construction over >1.6 MiB object.
     let mut got_val = 0u64;
     for _ in 0..3 {
+        // SAFETY: `doc` and `key_str` are rooted in `frame_j3`.
         let (st, opt_got) =
             unsafe { bytes(&mut ctx, HEAP_JSON_GET, [0, doc as i64, key_str as i64]) };
         assert_eq!(st, STATUS_OK);
@@ -755,6 +766,7 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
         };
         got_val = vref.encoded();
     }
+    // SAFETY: `got_val` is live on `heap` and `ctx` is bound to `heap`.
     let (st, opt_str) = unsafe { bytes(&mut ctx, HEAP_JSON_AS_STR, [1, got_val as i64, 0]) };
     assert_eq!(st, STATUS_OK);
     let sref = heap.heap.import_reference(opt_str).unwrap();
@@ -764,6 +776,7 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
     };
     assert_eq!(heap.heap.string_bytes(decoded_ref).unwrap(), b"hello");
 
+    // SAFETY: `doc` is rooted in `frame_j3`.
     let (st, keys_list) = unsafe { bytes(&mut ctx, HEAP_JSON_KEYS, [doc as i64, 0, 0]) };
     assert_eq!(st, STATUS_OK);
     assert!(heap.list_reference(keys_list).is_ok());
@@ -771,6 +784,7 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
     // Pack object with an escaped key verifies exact pre-computed escaped_len charge.
     let mut pack_scratch = [1u64, key_str, got_val];
     let mut packed_out = 0u64;
+    // SAFETY: `pack_scratch` holds valid `[count, key, val]` entries and `packed_out` is writable.
     let st = unsafe {
         crate::aot_heap::heap_call(
             &mut ctx,
@@ -781,6 +795,7 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
     };
     assert_eq!(st, STATUS_OK);
     assert_eq!(
+        // SAFETY: `packed_out` is a live string/json reference on `heap`.
         unsafe { bytes(&mut ctx, HEAP_STRING_LEN, [packed_out as i64, 0, 0]) }.0,
         STATUS_OK
     );
@@ -811,6 +826,7 @@ fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_
     tight_ctx.roots = &tight_frame;
     rebind_heap(&mut tight_ctx, &mut tight_heap);
     assert_eq!(
+        // SAFETY: `medium_raw` is rooted in `tight_frame` and `tight_ctx` is bound to `tight_heap`.
         unsafe {
             bytes(
                 &mut tight_ctx,

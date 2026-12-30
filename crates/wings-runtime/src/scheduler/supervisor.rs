@@ -488,6 +488,7 @@ mod tests {
                         false,
                         &ListPayload::default(),
                         &bytes,
+                        crate::MessageTransferBudget::default(),
                     )
                     .unwrap();
                     let payload = envelope(

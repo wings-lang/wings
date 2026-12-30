@@ -338,6 +338,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     );
     let before = runtime.used();
     // 64 KiB + 32 KiB = 96 KiB now succeeds under the 4 MiB runtime ceiling.
+    // SAFETY: `context` is bound to `heap` with `doubled` and `string` rooted in `frame`.
     let (status, tripled) = unsafe {
         bytes(
             &mut context,
@@ -347,6 +348,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     };
     assert_eq!(status, STATUS_OK);
     assert_eq!(
+        // SAFETY: `tripled` is a live string reference on `heap`.
         unsafe { bytes(&mut context, HEAP_STRING_LEN, [tripled as i64, 0, 0]) },
         (STATUS_OK, 98304)
     );
@@ -383,6 +385,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     };
     ctx4m.roots = &frame0;
     rebind_heap(&mut ctx4m, &mut heap);
+    // SAFETY: `half_bytes` and `one_bytes` are rooted in `frame0`.
     let (st, half_str) = unsafe {
         bytes(
             &mut ctx4m,
@@ -391,6 +394,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
         )
     };
     assert_eq!(st, STATUS_OK);
+    // SAFETY: `one_bytes` is rooted in `frame0`.
     let (st, one_str) =
         unsafe { bytes(&mut ctx4m, HEAP_STRING_FROM_BYTES, [one_bytes as i64, 0, 0]) };
     assert_eq!(st, STATUS_OK);
@@ -401,6 +405,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
         count: 2,
     };
     ctx4m.roots = &frame1;
+    // SAFETY: `half_str` is rooted in `frame1`.
     let (st, exact_4m) = unsafe {
         bytes(
             &mut ctx4m,
@@ -417,11 +422,13 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     };
     ctx4m.roots = &frame2;
     assert_eq!(
+        // SAFETY: `exact_4m` is rooted in `frame2`.
         unsafe { bytes(&mut ctx4m, HEAP_STRING_LEN, [exact_4m as i64, 0, 0]) },
         (STATUS_OK, crate::heap::MAX_BYTES as u64)
     );
     let before_over = runtime.used();
     assert_eq!(
+        // SAFETY: `exact_4m` and `one_str` are rooted in `frame2`.
         unsafe {
             bytes(
                 &mut ctx4m,
@@ -434,6 +441,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     assert_eq!(runtime.used(), before_over);
     // In-place concat with right_len > 512 enforces admission and refunds temp copy.
     ctx4m.remaining_steps = 1_000_000;
+    // SAFETY: `ctx4m` is bound to `heap` with live `flag`.
     let (st, base_1m_bytes) = unsafe {
         bytes(
             &mut ctx4m,
@@ -449,6 +457,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
         count: roots3.len(),
     };
     ctx4m.roots = &frame3;
+    // SAFETY: `base_1m_bytes` is rooted in `frame3`.
     let (st, base_1m) = unsafe {
         bytes(
             &mut ctx4m,
@@ -464,6 +473,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
         count: roots4.len(),
     };
     ctx4m.roots = &frame4;
+    // SAFETY: `base_1m` and `half_str` are rooted in `frame4`.
     let (st, appended) = unsafe {
         bytes(
             &mut ctx4m,
@@ -473,6 +483,7 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
     };
     assert_eq!(st, STATUS_OK);
     assert_eq!(
+        // SAFETY: `appended` is a live string reference on `heap`.
         unsafe { bytes(&mut ctx4m, HEAP_STRING_LEN, [appended as i64, 0, 0]) },
         (STATUS_OK, ((1 << 20) + half_len) as u64)
     );

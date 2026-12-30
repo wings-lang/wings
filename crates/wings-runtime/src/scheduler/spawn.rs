@@ -303,18 +303,25 @@ impl Shared {
                         )
                     })
                     .transpose()?;
-                let process =
-                    module.instantiate_owned_with_args(&bound, heap, arguments, lists, bytes)?;
+                let process = module.instantiate_owned_with_args_budget(
+                    &bound,
+                    heap,
+                    arguments,
+                    lists,
+                    bytes,
+                    self.config.transfer_budget,
+                )?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(process.state);
                 (Some(process.detach()), None, committed_state)
             } else {
-                let image = module.instantiate_detached_with_args(
+                let image = module.instantiate_detached_with_args_budget(
                     &account,
                     heap_records,
                     arguments,
                     lists,
                     bytes,
+                    self.config.transfer_budget,
                 )?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(image.state());

@@ -269,3 +269,51 @@ fn serve_capacity_flags_default_validate_and_bind_entry_instances_to_workers() {
     );
     assert_eq!(account.used(), before);
 }
+
+#[test]
+fn message_transfer_budget_flags_validate_bounds_and_defaults() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let default_startup = parse(&account, base).unwrap();
+    assert!(matches!(
+        default_startup.command(),
+        Command::Serve {
+            transfer_budget,
+            ..
+        } if *transfer_budget == wings_runtime::MessageTransferBudget::default()
+    ));
+
+    let custom = parse(
+        &account,
+        &[
+            base,
+            &[
+                b"--message-nodes",
+                b"262144",
+                b"--message-bytes",
+                b"4194304",
+            ],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert!(matches!(
+        custom.command(),
+        Command::Serve {
+            transfer_budget,
+            ..
+        } if transfer_budget.max_nodes == wings_runtime::MAX_MESSAGE_NODES_LIMIT
+            && transfer_budget.max_bytes == wings_runtime::MAX_MESSAGE_BYTES_LIMIT
+    ));
+
+    for bad in [
+        &[b"--message-nodes".as_slice(), b"0"][..],
+        &[b"--message-nodes", b"262145"],
+        &[b"--message-bytes", b"0"],
+        &[b"--message-bytes", b"4194305"],
+        &[b"--message-nodes", b"1024", b"--message-nodes", b"2048"],
+        &[b"--message-bytes", b"65536", b"--message-bytes", b"131072"],
+    ] {
+        assert!(parse(&account, &[base, bad].concat()).is_err());
+    }
+}

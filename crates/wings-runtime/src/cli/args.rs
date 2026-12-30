@@ -8,7 +8,10 @@ use wings_runtime::{Reservation, ResourceAccount, ResourceLevel, Resources};
 mod network;
 mod platform;
 pub use network::{AdminConfig, ConnectionLimits, ListenEndpoint, Network};
-use platform::{Arguments, MAX_ARGUMENTS, MAX_BYTES, native};
+use platform::{
+    Arguments, MAX_ARGUMENTS, MAX_BYTES, env_admin_token, native, parse_bounded,
+    parse_non_empty_utf8, parse_socket_addr,
+};
 
 macro_rules! serve_usage {
     ($prefix:literal) => {
@@ -17,6 +20,7 @@ macro_rules! serve_usage {
             " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
             " [--spawn-heap <Actor=1..=1024>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
+            " [--message-nodes <1..=262144>] [--message-bytes <1..=4194304>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
             " [--admin-http <ip:port>] [--admin-token <token>]",
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
@@ -85,6 +89,7 @@ pub enum Command {
         actors: usize,
         messages: usize,
         requests: usize,
+        transfer_budget: wings_runtime::MessageTransferBudget,
         entry_instances: usize,
         rpc: Option<Box<str>>,
         http_route: Option<Box<str>>,
@@ -215,6 +220,8 @@ struct ParsedOptions {
     actors: Option<usize>,
     messages: Option<usize>,
     requests: Option<usize>,
+    message_nodes: Option<usize>,
+    message_bytes: Option<usize>,
     entry_instances: Option<usize>,
     rpc: Option<Box<str>>,
     http_route: Option<Box<str>>,
@@ -303,6 +310,20 @@ impl ParsedOptions {
                     value,
                     1..=MAX_INGRESS_REQUESTS,
                     "--requests",
+                )?);
+            }
+            b"--message-nodes" if is_serve && self.message_nodes.is_none() => {
+                self.message_nodes = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_MESSAGE_NODES_LIMIT,
+                    "--message-nodes",
+                )?);
+            }
+            b"--message-bytes" if is_serve && self.message_bytes.is_none() => {
+                self.message_bytes = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_MESSAGE_BYTES_LIMIT,
+                    "--message-bytes",
                 )?);
             }
             b"--entry-instances" if is_serve && self.entry_instances.is_none() => {
@@ -520,6 +541,14 @@ impl ParsedOptions {
             actors,
             messages: self.messages.unwrap_or(DEFAULT_ENTRY_MESSAGES),
             requests: self.requests.unwrap_or(DEFAULT_INGRESS_REQUESTS),
+            transfer_budget: wings_runtime::MessageTransferBudget {
+                max_nodes: self
+                    .message_nodes
+                    .unwrap_or(wings_runtime::DEFAULT_MESSAGE_NODES),
+                max_bytes: self
+                    .message_bytes
+                    .unwrap_or(wings_runtime::DEFAULT_MESSAGE_BYTES),
+            },
             entry_instances,
             rpc: self.rpc,
             http_route: self.http_route,
@@ -544,39 +573,6 @@ impl ParsedOptions {
             trace_capacity: self.trace_capacity.unwrap_or(0),
         })
     }
-}
-
-fn parse_socket_addr(raw: &[u8], error: &str) -> Result<SocketAddr, String> {
-    std::str::from_utf8(raw)
-        .ok()
-        .and_then(|value| value.parse::<SocketAddr>().ok())
-        .ok_or_else(|| error.into())
-}
-
-fn parse_non_empty_utf8(raw: &[u8], flag: &str) -> Result<String, String> {
-    let text = std::str::from_utf8(raw).map_err(|_| format!("{flag} requires valid UTF-8"))?;
-    if text.is_empty() {
-        return Err(format!("{flag} must not be empty"));
-    }
-    Ok(text.to_owned())
-}
-
-fn env_admin_token() -> Option<String> {
-    std::env::var("WINGS_ADMIN_TOKEN")
-        .ok()
-        .filter(|v| !v.is_empty())
-}
-
-fn parse_bounded(
-    raw: &[u8],
-    range: std::ops::RangeInclusive<usize>,
-    name: &str,
-) -> Result<usize, String> {
-    std::str::from_utf8(raw)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| range.contains(value))
-        .ok_or_else(|| format!("{name} must be within {}..={}", range.start(), range.end()))
 }
 
 #[cfg(test)]

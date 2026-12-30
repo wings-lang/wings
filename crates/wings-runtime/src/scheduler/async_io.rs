@@ -150,10 +150,11 @@ impl Shared {
         })?;
         let valid_ctx = match (&handler_id.schema().context[..], completion_ctx.as_deref()) {
             ([], None) => true,
-            (ctx_types, Some(ctx)) => crate::message_values::validate_context_payload(
+            (ctx_types, Some(ctx)) => crate::message_values::validate_context_payload_with_limit(
                 ctx_types,
                 ctx.arguments.as_slice(),
                 &ctx.bytes,
+                self.config.transfer_budget.max_bytes,
             )
             .is_ok(),
             _ => false,
@@ -410,7 +411,9 @@ impl Shared {
         if args.len() != 2
             || effect.timeout_ms < 0
             || effect.timeout_ms > MAX_ASYNC_HOSTCALL_TIMEOUT_MS
-            || !effect.bytes.valid(args, 0b11)
+            || !effect
+                .bytes
+                .valid_with_limit(args, 0b11, crate::MAX_HOSTCALL_PAYLOAD_BYTES)
             || effect.bytes.string_mask != 0b01
         {
             return (wings_abi::STATUS_INVALID_CONTROL, 0);

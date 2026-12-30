@@ -18,8 +18,9 @@ fn payload_valid(
     args: &[i64],
     lists: &ListPayload,
     bytes: &BytePayload,
+    budget: crate::MessageTransferBudget,
 ) -> bool {
-    crate::message_values::validate_message_payload_with_schemas(
+    crate::message_values::validate_message_payload_with_budget(
         params,
         args,
         false,
@@ -27,6 +28,7 @@ fn payload_valid(
         lists,
         bytes,
         module.manifest().schema_set(),
+        budget,
     )
     .is_ok()
 }
@@ -136,6 +138,7 @@ impl EffectSendTarget {
                     arguments.as_slice(),
                     &lists,
                     &bytes,
+                    self.shared.config.transfer_budget,
                 )
                 || !Arc::ptr_eq(&target.inner.module.inner, &reg_mod.inner)
             {
@@ -346,10 +349,11 @@ impl Shared {
         };
         let valid_ctx = match (&callback.schema().context[..], completion_ctx.as_deref()) {
             ([], None) => true,
-            (ctx_types, Some(ctx)) => crate::message_values::validate_context_payload(
+            (ctx_types, Some(ctx)) => crate::message_values::validate_context_payload_with_limit(
                 ctx_types,
                 ctx.arguments.as_slice(),
                 &ctx.bytes,
+                self.config.transfer_budget.max_bytes,
             )
             .is_ok(),
             _ => false,
@@ -362,6 +366,7 @@ impl Shared {
                 arguments.as_slice(),
                 &lists,
                 &bytes,
+                self.config.transfer_budget,
             )
         {
             return reject(SUBMIT_REJECT_OTHER);

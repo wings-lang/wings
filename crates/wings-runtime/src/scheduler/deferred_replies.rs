@@ -232,12 +232,20 @@ impl Shared {
                 let raw = arguments.first().copied().unwrap_or(0);
                 RequestOutcome::Reply(raw)
             }
-            ValueType::BytesRef => match crate::BytesReply::from_payload(account, bytes) {
+            ValueType::BytesRef => match crate::BytesReply::from_payload_bounded(
+                account,
+                bytes,
+                self.config.transfer_budget.max_bytes,
+            ) {
                 Ok(val) => RequestOutcome::ReplyBytes(val),
                 Err(_) => RequestOutcome::Failed,
             },
             ValueType::StringRef | ValueType::JsonRef => {
-                match crate::StringReply::from_validated_payload(account, bytes) {
+                match crate::StringReply::from_validated_payload_bounded(
+                    account,
+                    bytes,
+                    self.config.transfer_budget.max_bytes,
+                ) {
                     Ok(val) => RequestOutcome::ReplyString(val),
                     Err(_) => RequestOutcome::Failed,
                 }

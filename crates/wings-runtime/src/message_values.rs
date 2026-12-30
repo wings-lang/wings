@@ -1,4 +1,5 @@
 mod bytes;
+mod bytes_valid;
 #[cfg(test)]
 mod tests;
 pub(crate) mod typed_list;
@@ -7,16 +8,61 @@ mod typed_list_tests;
 
 pub(crate) use bytes::{BytePayload, SharedSegment};
 pub use typed_list::TypedListReply;
-pub(crate) use typed_list::{
-    MAX_TYPED_LIST_NODES, SharedIntSlice, TypedBuffer, TypedListPayload, TypedValue,
-};
+pub(crate) use typed_list::{SharedIntSlice, TypedBuffer, TypedListPayload, TypedValue};
 
 use wings_abi::{SchemaSet, ValueType};
 
 pub(crate) const MAX_ARGUMENTS: usize = 64;
 pub(crate) const MAX_LIST_ELEMENTS: usize = 64;
-pub(crate) const MAX_MESSAGE_BYTES: usize = 65536;
+/// Default cross-actor typed-value node budget (keeps top-level scalar maps at 511 entries).
+pub const DEFAULT_MESSAGE_NODES: usize = 1024;
+/// Hard ceiling for configurable cross-actor typed-value node budgets.
+pub const MAX_MESSAGE_NODES_LIMIT: usize = 262_144;
+/// Default cross-actor message byte budget (64 KiB).
+pub const DEFAULT_MESSAGE_BYTES: usize = 65_536;
+/// Hard ceiling for configurable cross-actor message byte budgets (4 MiB).
+pub const MAX_MESSAGE_BYTES_LIMIT: usize = 4 << 20;
+#[cfg(test)]
+pub(crate) const MAX_MESSAGE_BYTES: usize = DEFAULT_MESSAGE_BYTES;
 pub(crate) const INLINE_MESSAGE_ARGUMENTS: usize = 4;
+
+/// Configurable per-scheduler ceiling for cross-actor `tell`, `ask`, reply, and
+/// `spawn` payloads. Defaults stay at 1,024 typed nodes and 64 KiB bytes;
+/// hostcall and network-frame limits remain independently bounded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageTransferBudget {
+    pub max_nodes: usize,
+    pub max_bytes: usize,
+}
+
+impl Default for MessageTransferBudget {
+    fn default() -> Self {
+        Self {
+            max_nodes: DEFAULT_MESSAGE_NODES,
+            max_bytes: DEFAULT_MESSAGE_BYTES,
+        }
+    }
+}
+
+impl MessageTransferBudget {
+    pub fn new(max_nodes: usize, max_bytes: usize) -> Result<Self, &'static str> {
+        Self {
+            max_nodes,
+            max_bytes,
+        }
+        .validate()
+    }
+
+    pub fn validate(self) -> Result<Self, &'static str> {
+        if !(1..=MAX_MESSAGE_NODES_LIMIT).contains(&self.max_nodes) {
+            return Err("message transfer max_nodes out of supported range");
+        }
+        if !(1..=MAX_MESSAGE_BYTES_LIMIT).contains(&self.max_bytes) {
+            return Err("message transfer max_bytes out of supported range");
+        }
+        Ok(self)
+    }
+}
 
 pub(crate) enum MessageArguments {
     Inline {
@@ -117,10 +163,11 @@ pub(crate) struct CompletionContext {
     pub(crate) bytes: BytePayload,
 }
 
-pub(crate) fn validate_context_payload(
+pub(crate) fn validate_context_payload_with_limit(
     types: &[ValueType],
     arguments: &[i64],
     bytes: &BytePayload,
+    max_bytes: usize,
 ) -> Result<(), &'static str> {
     if arguments.len() != types.len() || arguments.len() > MAX_ARGUMENTS {
         return Err("completion context argument count mismatch");
@@ -139,7 +186,9 @@ pub(crate) fn validate_context_payload(
             _ => return Err("completion context argument mismatch"),
         }
     }
-    if !bytes.valid(arguments, expected_bytes) || bytes.string_mask != expected_strings {
+    if !bytes.valid_with_limit(arguments, expected_bytes, max_bytes)
+        || bytes.string_mask != expected_strings
+    {
         return Err("completion context reference payload mismatch");
     }
     Ok(())
@@ -153,6 +202,29 @@ pub(crate) fn validate_message_payload_with_schemas(
     lists: &ListPayload,
     bytes: &BytePayload,
     schemas: SchemaSet<'_>,
+) -> Result<(), &'static str> {
+    validate_message_payload_with_budget(
+        parameters,
+        arguments,
+        system,
+        allow_pid,
+        lists,
+        bytes,
+        schemas,
+        MessageTransferBudget::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn validate_message_payload_with_budget(
+    parameters: &[(String, ValueType)],
+    arguments: &[i64],
+    system: bool,
+    allow_pid: bool,
+    lists: &ListPayload,
+    bytes: &BytePayload,
+    schemas: SchemaSet<'_>,
+    budget: MessageTransferBudget,
 ) -> Result<(), &'static str> {
     if arguments.len() != parameters.len() || arguments.len() > MAX_ARGUMENTS {
         return Err("handler argument count mismatch");
@@ -175,7 +247,7 @@ pub(crate) fn validate_message_payload_with_schemas(
         }
     }
     if !lists.valid(arguments, expected_list)
-        || !bytes.valid(arguments, expected_bytes)
+        || !bytes.valid_with_limit(arguments, expected_bytes, budget.max_bytes)
         || bytes.string_mask != expected_strings
     {
         return Err("reference payload mismatch");
@@ -188,7 +260,14 @@ pub(crate) fn validate_message_payload_with_schemas(
                 continue;
             }
             if let Some(typed) = lists.typed.as_ref().and_then(|t| t.get(index)) {
-                typed.validate_against(*ty, schemas, 0, &mut nodes, &mut total_bytes)?;
+                typed.validate_against_budget(
+                    *ty,
+                    schemas,
+                    0,
+                    &mut nodes,
+                    &mut total_bytes,
+                    budget,
+                )?;
             } else if ty.is_map() {
                 return Err("reference payload mismatch");
             } else if let ValueType::ListRef(schema_idx) = *ty {

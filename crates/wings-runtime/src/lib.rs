@@ -90,7 +90,10 @@ pub use host::tcp_listen::TCP_LISTEN_CAPABILITY;
 pub use host::values::MessageValue;
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS, REACTOR_READY_QUEUE_CAP};
 pub use latency::HistogramSnapshot;
-pub use message_values::TypedListReply;
+pub use message_values::{
+    DEFAULT_MESSAGE_BYTES, DEFAULT_MESSAGE_NODES, MAX_MESSAGE_BYTES_LIMIT, MAX_MESSAGE_NODES_LIMIT,
+    MessageTransferBudget, TypedListReply,
+};
 pub use module::{HandlerId, ScalarModule};
 pub use native::memory::{
     NativeMemoryLedger, NativeProcessMemory, native_memory_ledger, sample_process_memory,

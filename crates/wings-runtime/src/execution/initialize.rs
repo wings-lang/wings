@@ -13,19 +13,11 @@ pub(crate) fn initialize_with_args(
     let bytes_copy = if bytes.is_trivially_empty() {
         BytePayload::default()
     } else {
-        let account = heap
+        let (account, max_bytes) = heap
             .as_ref()
-            .map(|h| h.account().clone())
+            .map(|h| (h.account().clone(), h.transfer_budget().max_bytes))
             .ok_or("heap required for byte init arguments")?;
-        let mut data = Vec::new();
-        data.try_reserve_exact(bytes.as_slice().len())
-            .map_err(|_| "init byte argument allocation failed")?;
-        data.extend_from_slice(bytes.as_slice());
-        let mut bp = BytePayload::new(&account, bytes.mask, data.len())?;
-        bp.string_mask = bytes.string_mask;
-        bp.validated_utf8_mask = bytes.validated_utf8_mask;
-        bp.data = data;
-        bp
+        bytes.clone_accounted(&account, max_bytes)?
     };
     let mut coroutine = new_coroutine(
         abi::CoroutineSpec {

@@ -442,6 +442,7 @@ impl Shared {
                 &sup_mailbox.inner.account,
                 &sup_mailbox.inner.module,
                 sup_mailbox.inner.heap_records,
+                self.config.transfer_budget,
             )
             .ok_or_else(|| String::from("supervisor image missing during boot"))?
         };

@@ -199,13 +199,20 @@ pub(crate) unsafe fn copy_effect_payload(
     let lists = unsafe {
         crate::aot_heap::export_lists(context, copied.as_mut_slice(), request.list_mask)
     }?;
+    // Hostcall / AsyncHostcall payload sizes are bounded independently of the
+    // cross-actor transfer budget so raising actor message budgets never
+    // silently expands host I/O frames.
+    let hostcall_limit = matches!(base_op, EffectOp::Hostcall | EffectOp::AsyncHostcall)
+        .then_some(crate::MAX_HOSTCALL_PAYLOAD_BYTES);
     // SAFETY: `context` holds a synced `AotHeap` pointer and buffer masks were validated above.
     let bytes = unsafe {
-        crate::aot_heap::export_buffers(
+        crate::aot_heap::export_buffers_with_limit(
             context,
             copied.as_mut_slice(),
             request.bytes_mask & msg_low_mask,
             request.string_mask & msg_low_mask,
+            hostcall_limit,
+            wings_abi::STATUS_SEND_REJECTED,
         )
     }?;
     let completion_ctx = if context_count > 0 {

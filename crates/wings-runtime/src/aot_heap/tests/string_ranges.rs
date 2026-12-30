@@ -110,6 +110,7 @@ fn string_methods_bound_output_and_restore_roots_on_failure() {
     };
     context.roots = &init_frame;
     rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is bound to `heap` with `long_bytes` rooted in `init_frame`.
     let (st, long_u64) = unsafe {
         bytes(
             &mut context,
@@ -118,6 +119,7 @@ fn string_methods_bound_output_and_restore_roots_on_failure() {
         )
     };
     assert_eq!(st, STATUS_OK);
+    // SAFETY: `context` is bound to `heap` with `expanding_bytes` rooted in `init_frame`.
     let (st, expanding_u64) = unsafe {
         bytes(
             &mut context,
@@ -531,6 +533,7 @@ fn join_uppercase_try_to_str_and_index_of_enforce_bounds_budget_and_cancel() {
     };
     context.roots = &init_frame;
     rebind_heap(&mut context, &mut heap);
+    // SAFETY: `context` is bound to `heap` with `expanding_upper_bytes` rooted in `init_frame`.
     let (st, expanding_upper) = unsafe {
         bytes(
             &mut context,
@@ -539,6 +542,7 @@ fn join_uppercase_try_to_str_and_index_of_enforce_bounds_budget_and_cancel() {
         )
     };
     assert_eq!(st, STATUS_OK);
+    // SAFETY: `context` is bound to `heap` with `half_bytes` rooted in `init_frame`.
     let (st, half) = unsafe {
         bytes(
             &mut context,

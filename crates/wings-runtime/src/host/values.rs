@@ -1,6 +1,8 @@
 use wings_abi::{SchemaSet, ValueType};
 
-use crate::message_values::{BytePayload, ListPayload, MAX_LIST_ELEMENTS, MAX_MESSAGE_BYTES};
+#[cfg(test)]
+use crate::message_values::MAX_MESSAGE_BYTES;
+use crate::message_values::{BytePayload, ListPayload, MAX_LIST_ELEMENTS};
 use crate::{HandlerId, ResourceAccount};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,21 +25,24 @@ pub(crate) struct HostMessage {
 }
 
 impl HostMessage {
-    pub(crate) fn validate(
+    pub(crate) fn validate_bounded(
         handler: &HandlerId,
         values: &[MessageValue<'_>],
+        max_bytes: usize,
     ) -> Result<(u64, usize), crate::RuntimeError> {
-        Self::validate_types(
+        Self::validate_types_bounded(
             handler.schema().parameters.iter().map(|(_, ty)| *ty),
             handler.module.manifest().schema_set(),
             values,
+            max_bytes,
         )
     }
 
-    fn validate_types(
+    fn validate_types_bounded(
         types: impl ExactSizeIterator<Item = ValueType>,
         schemas: SchemaSet<'_>,
         values: &[MessageValue<'_>],
+        max_bytes: usize,
     ) -> Result<(u64, usize), crate::RuntimeError> {
         if values.len() > 64 || values.len() != types.len() {
             return Err(crate::RuntimeError::InvalidArguments(
@@ -71,9 +76,9 @@ impl HostMessage {
                     schemas.is_int_list(expected)
                 }
                 MessageValue::Bytes(bytes) => {
-                    if bytes.len() > MAX_MESSAGE_BYTES - byte_count {
+                    if bytes.len() > max_bytes - byte_count {
                         return Err(crate::RuntimeError::InvalidArguments(
-                            "host message bytes exceed 65536 total bytes",
+                            "host message bytes exceed configured message byte budget",
                         ));
                     }
                     byte_count += bytes.len();
@@ -81,9 +86,9 @@ impl HostMessage {
                     expected == ValueType::BytesRef
                 }
                 MessageValue::String(text) => {
-                    if text.len() > MAX_MESSAGE_BYTES - byte_count {
+                    if text.len() > max_bytes - byte_count {
                         return Err(crate::RuntimeError::InvalidArguments(
-                            "host message strings and bytes exceed 65536 total bytes",
+                            "host message strings and bytes exceed configured message byte budget",
                         ));
                     }
                     byte_count += text.len();
@@ -100,30 +105,53 @@ impl HostMessage {
         Ok((byte_mask, byte_count))
     }
 
+    #[cfg(test)]
     pub(crate) fn copy(
         handler: &HandlerId,
         values: &[MessageValue<'_>],
         account: &ResourceAccount,
     ) -> Result<Self, crate::RuntimeError> {
-        Self::copy_types(
+        Self::copy_bounded(handler, values, account, MAX_MESSAGE_BYTES)
+    }
+
+    pub(crate) fn copy_bounded(
+        handler: &HandlerId,
+        values: &[MessageValue<'_>],
+        account: &ResourceAccount,
+        max_bytes: usize,
+    ) -> Result<Self, crate::RuntimeError> {
+        Self::copy_types_bounded(
             handler.schema().parameters.iter().map(|(_, ty)| *ty),
             handler.module.manifest().schema_set(),
             values,
             account,
+            max_bytes,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn copy_types(
         types: impl ExactSizeIterator<Item = ValueType>,
         schemas: SchemaSet<'_>,
         values: &[MessageValue<'_>],
         account: &ResourceAccount,
     ) -> Result<Self, crate::RuntimeError> {
-        let (byte_mask, byte_count) = Self::validate_types(types, schemas, values)?;
+        Self::copy_types_bounded(types, schemas, values, account, MAX_MESSAGE_BYTES)
+    }
+
+    pub(crate) fn copy_types_bounded(
+        types: impl ExactSizeIterator<Item = ValueType>,
+        schemas: SchemaSet<'_>,
+        values: &[MessageValue<'_>],
+        account: &ResourceAccount,
+        max_bytes: usize,
+    ) -> Result<Self, crate::RuntimeError> {
+        let (byte_mask, byte_count) =
+            Self::validate_types_bounded(types, schemas, values, max_bytes)?;
         let bytes = if byte_mask == 0 {
             BytePayload::default()
         } else {
-            BytePayload::new(account, byte_mask, byte_count)?
+            BytePayload::new_bounded(account, byte_mask, byte_count, max_bytes)?
         };
         let mut message = Self {
             arguments: [0; 64],
