@@ -369,7 +369,7 @@ pub(super) unsafe fn string_literal(
 ) -> Result<u64, u32> {
     let length = usize::try_from(arguments[1])
         .ok()
-        .filter(|length| *length <= crate::heap::MAX_BYTES)
+        .filter(|length| *length <= crate::heap::MAX_LITERAL_BYTES)
         .ok_or(wings_abi::STATUS_INVALID_STRING)?;
     if arguments[0] == 0 {
         return Err(wings_abi::STATUS_INVALID_STRING);
@@ -409,7 +409,7 @@ pub(super) unsafe fn bytes_literal(
 ) -> Result<u64, u32> {
     let length = usize::try_from(arguments[1])
         .ok()
-        .filter(|length| *length <= crate::heap::MAX_BYTES)
+        .filter(|length| *length <= crate::heap::MAX_LITERAL_BYTES)
         .ok_or(wings_abi::STATUS_INVALID_BYTES)?;
     if arguments[0] == 0 {
         return Err(wings_abi::STATUS_INVALID_BYTES);

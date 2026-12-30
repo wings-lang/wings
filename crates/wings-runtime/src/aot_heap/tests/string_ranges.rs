@@ -16,13 +16,27 @@ fn literal(context: &mut ScalarContext, text: &str) -> u64 {
 
 #[test]
 fn byte_encoders_reject_expansion_and_refund_interrupted_buffers() {
-    let (runtime, mut heap) = fixture(8);
+    let limits = Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let account = runtime.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = AotHeap::new(&account, 8).unwrap();
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
     context.slow_path = Some(resume_one_step);
+    context.remaining_steps = 1_000_000;
+    // 3 MiB + 1 byte expands past 4 MiB under hex (2x), base64 (4/3x), and url (3x).
+    let oversize_input_len = (3 << 20) + 1;
     // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
-    let (status, input) =
-        unsafe { bytes(&mut context, wings_abi::HEAP_FILL_BYTES, [65536, 255, 0]) };
+    let (status, input) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_FILL_BYTES,
+            [oversize_input_len, 255, 0],
+        )
+    };
     assert_eq!(status, STATUS_OK);
     // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
     let (status, shorter) =
@@ -38,7 +52,7 @@ fn byte_encoders_reject_expansion_and_refund_interrupted_buffers() {
     let baseline = runtime.used();
     for function in [Runtime::Hex, Runtime::Base64, Runtime::Url] {
         let operation = wings_abi::HEAP_STDLIB_BASE + function as u32;
-        context.remaining_steps = 100000;
+        context.remaining_steps = 1_000_000;
         assert_eq!(
             // SAFETY: `context` is bound to `heap` with `input` rooted in `frame`.
             unsafe { bytes(&mut context, operation, [input as i64, 0, 0]) },
@@ -71,20 +85,62 @@ fn byte_encoders_reject_expansion_and_refund_interrupted_buffers() {
 
 #[test]
 fn string_methods_bound_output_and_restore_roots_on_failure() {
-    let (runtime, mut heap) = fixture(32);
+    let limits = Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let account = runtime.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = AotHeap::new(&account, 32).unwrap();
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
     context.slow_path = Some(resume_one_step);
-    let inputs = [
-        "a".repeat(65536),
-        "a".into(),
-        "aa".into(),
-        "".into(),
-        "İ".repeat(32768),
-        "a中a".into(),
+    context.remaining_steps = 1_000_000;
+    let half_plus_one = (crate::heap::MAX_BYTES / 2) + 1;
+    let long_bytes = raw_bytes(&mut heap, &vec![b'a'; half_plus_one]);
+    let expanding_bytes = raw_bytes(
+        &mut heap,
+        "İ".repeat((crate::heap::MAX_BYTES / 3) + 1).as_bytes(),
+    );
+    let init_roots = [long_bytes, expanding_bytes];
+    let init_frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: init_roots.as_ptr(),
+        count: init_roots.len(),
+    };
+    context.roots = &init_frame;
+    rebind_heap(&mut context, &mut heap);
+    let (st, long_u64) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STRING_FROM_BYTES,
+            [long_bytes as i64, 0, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    let (st, expanding_u64) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STRING_FROM_BYTES,
+            [expanding_bytes as i64, 0, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    let split_long = literal(&mut context, &"a".repeat(2048));
+    let single_u64 = literal(&mut context, "a");
+    let double_u64 = literal(&mut context, "aa");
+    let empty_u64 = literal(&mut context, "");
+    let short_u64 = literal(&mut context, "a中a");
+    let roots = [
+        long_u64,
+        single_u64,
+        double_u64,
+        empty_u64,
+        expanding_u64,
+        short_u64,
+        split_long,
     ];
-    let roots = inputs.map(|text| literal(&mut context, &text));
-    let [long, single, double, empty, expanding, short] = roots.map(|word| word as i64);
+    let [long, single, double, empty, expanding, short, split_long] = roots.map(|word| word as i64);
     let frame = ShadowFrame {
         previous: std::ptr::null(),
         slots: roots.as_ptr(),
@@ -101,10 +157,10 @@ fn string_methods_bound_output_and_restore_roots_on_failure() {
         (Runtime::Replace, [long, single, double]),
         (Runtime::Replace, [short, empty, empty]),
         (Runtime::Split, [short, empty, 0]),
-        (Runtime::Split, [long, single, 0]),
+        (Runtime::Split, [split_long, single, 0]),
         (Runtime::Lowercase, [expanding, 0, 0]),
     ] {
-        context.remaining_steps = 100000;
+        context.remaining_steps = 10_000_000;
         context.slow_path = Some(resume_one_step);
         assert_eq!(
             call(&mut context, &mut heap, function, args),
@@ -448,17 +504,51 @@ fn join_uppercase_try_to_str_and_index_of_enforce_bounds_budget_and_cancel() {
             ],
         },
     ];
-    let (runtime, mut heap) = named_fixture(&records);
+    let limits = Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let account = runtime.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = AotHeap::new_with_records(&account, 32, &records).unwrap();
     let opt_int = 0i64;
     let opt_str = 1i64;
     let flag = std::sync::atomic::AtomicU32::new(0);
     let mut context = context(&mut heap, &flag);
     context.slow_path = Some(resume_one_step);
+    context.remaining_steps = 1_000_000;
 
-    let expanding_upper = literal(&mut context, &"ΐ".repeat(16385));
+    let expanding_upper_bytes = raw_bytes(
+        &mut heap,
+        "ΐ".repeat((crate::heap::MAX_BYTES / 6) + 1).as_bytes(),
+    );
+    let half_bytes = raw_bytes(&mut heap, &vec![b'a'; crate::heap::MAX_BYTES / 2]);
+    let init_roots = [expanding_upper_bytes, half_bytes];
+    let init_frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: init_roots.as_ptr(),
+        count: init_roots.len(),
+    };
+    context.roots = &init_frame;
+    rebind_heap(&mut context, &mut heap);
+    let (st, expanding_upper) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STRING_FROM_BYTES,
+            [expanding_upper_bytes as i64, 0, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    let (st, half) = unsafe {
+        bytes(
+            &mut context,
+            wings_abi::HEAP_STRING_FROM_BYTES,
+            [half_bytes as i64, 0, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
     let sample_str = literal(&mut context, "甲a");
     let needle_a = literal(&mut context, "a");
-    let half = literal(&mut context, &"a".repeat(32768));
     let empty_str = literal(&mut context, "");
     let one_byte = literal(&mut context, ",");
     // SAFETY: `context` is bound to `heap` with live `flag` and null roots.
@@ -515,8 +605,8 @@ fn join_uppercase_try_to_str_and_index_of_enforce_bounds_budget_and_cancel() {
     };
     context.roots = &frame;
 
-    // [str].join: exact 65,536 bytes succeeds; 65,537 bytes fails with STATUS_INVALID_STRING.
-    context.remaining_steps = 100000;
+    // [str].join: exact 4 MiB succeeds; 4 MiB + 1 byte fails with STATUS_INVALID_STRING.
+    context.remaining_steps = 1_000_000;
     rebind_heap(&mut context, &mut heap);
     // SAFETY: `context` is freshly bound to `heap` with all inputs rooted in `frame`.
     let (status, joined_exact) = unsafe {
@@ -528,9 +618,12 @@ fn join_uppercase_try_to_str_and_index_of_enforce_bounds_budget_and_cancel() {
     };
     assert_eq!(status, STATUS_OK);
     let joined_ref = heap.heap.import_reference(joined_exact).unwrap();
-    assert_eq!(heap.heap.string_bytes(joined_ref).unwrap().len(), 65536);
+    assert_eq!(
+        heap.heap.string_bytes(joined_ref).unwrap().len(),
+        crate::heap::MAX_BYTES
+    );
 
-    context.remaining_steps = 100000;
+    context.remaining_steps = 1_000_000;
     rebind_heap(&mut context, &mut heap);
     assert_eq!(
         // SAFETY: `context` is freshly bound to `heap` with all inputs rooted in `frame`.
@@ -544,8 +637,8 @@ fn join_uppercase_try_to_str_and_index_of_enforce_bounds_budget_and_cancel() {
         (wings_abi::STATUS_INVALID_STRING, 79)
     );
 
-    // Uppercase expansion over 65,536 bytes fails with STATUS_INVALID_STRING.
-    context.remaining_steps = 100000;
+    // Uppercase expansion over 4 MiB fails with STATUS_INVALID_STRING.
+    context.remaining_steps = 1_000_000;
     assert_eq!(
         // SAFETY: `context` is bound to `heap` with `expanding_upper` rooted in `frame`.
         unsafe {

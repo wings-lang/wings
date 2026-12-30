@@ -137,9 +137,15 @@ fn single_state_root_grows_and_hibernates_without_external_storage() {
 
 #[test]
 fn byte_leaf_ownership_transitive_roots_gc_and_generation_are_accounted() {
-    let (runtime, mut heap, mut roots, _) = fixture();
-    roots.replace(&[]);
-    heap.collect(&roots).unwrap();
+    let limit = Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limit);
+    let tenant = runtime.tenant(limit).unwrap();
+    let account = tenant.process(limit).unwrap();
+    let mut heap = RecordHeap::new(&account, 64, 2).unwrap();
+    let mut roots = ShadowRoots::new(&heap, 4).unwrap();
     let baseline = runtime.used();
     let mut buffer = heap.prepare_bytes(MAX_BYTES).unwrap();
     buffer.as_mut_vec().resize(MAX_BYTES, 255);

@@ -45,7 +45,7 @@ fn byte_calls_keep_source_live_through_every_copy_checkpoint_and_validate_shape(
     let baseline = runtime.used();
     for (operation, arguments) in [
         (HEAP_FILL_BYTES, [-1, 0, 0]),
-        (HEAP_FILL_BYTES, [65537, 0, 0]),
+        (HEAP_FILL_BYTES, [crate::heap::MAX_BYTES as i64 + 1, 0, 0]),
         (HEAP_FILL_BYTES, [0, -1, 0]),
         (HEAP_FILL_BYTES, [1, 256, 0]),
         (HEAP_BYTE_AT, [original as i64, -1, 0]),
@@ -621,6 +621,208 @@ fn byte_long_op_separates_slice_resume_budget_exhaustion_and_mid_chunk_cancel() 
             (STATUS_OK, 5)
         );
     }
+
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+}
+
+#[test]
+fn large_runtime_bytes_and_json_ops_up_to_4_mib_account_reclaim_and_reject_over_limit() {
+    use wings_abi::{
+        HEAP_BYTES_LEN, HEAP_BYTES_SLICE, HEAP_CONCAT_BYTES, HEAP_FILL_BYTES, HEAP_JSON_AS_STR,
+        HEAP_JSON_GET, HEAP_JSON_KEYS, HEAP_JSON_PARSE, HEAP_PACK_OBJECT, HEAP_STRING_FROM_BYTES,
+        HEAP_STRING_LEN, STATUS_HEAP_EXHAUSTED, STATUS_INVALID_BYTES, ValueType,
+    };
+
+    let records = [
+        wings_abi::RecordSchema {
+            name: "$Opt$json".into(),
+            fields: vec![
+                ("present".into(), ValueType::Bool),
+                ("value".into(), ValueType::JsonRef),
+            ],
+        },
+        wings_abi::RecordSchema {
+            name: "$Opt$str".into(),
+            fields: vec![
+                ("present".into(), ValueType::Bool),
+                ("value".into(), ValueType::StringRef),
+            ],
+        },
+    ];
+    let limits = Resources {
+        bytes: 32 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let account = tenant.process(limits).unwrap();
+    let mut heap = AotHeap::new_with_records(&account, 64, &records).unwrap();
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut ctx = super::context(&mut heap, &flag);
+    ctx.slow_path = Some(resume_one_step);
+    ctx.remaining_steps = 10_000_000;
+
+    // 1. Construct, slice, concat, read, and reclaim 1–4 MiB bytes.
+    let (st, b1) = unsafe { bytes(&mut ctx, HEAP_FILL_BYTES, [2 << 20, 0x41, 0]) };
+    assert_eq!(st, STATUS_OK);
+    let (st, b2) = unsafe { bytes(&mut ctx, HEAP_FILL_BYTES, [2 << 20, 0x42, 0]) };
+    assert_eq!(st, STATUS_OK);
+    let roots = [b1, b2];
+    let frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots.as_ptr(),
+        count: roots.len(),
+    };
+    ctx.roots = &frame;
+    let (st, b4) = unsafe { bytes(&mut ctx, HEAP_CONCAT_BYTES, [b1 as i64, b2 as i64, 0]) };
+    assert_eq!(st, STATUS_OK);
+    assert_eq!(
+        unsafe { bytes(&mut ctx, HEAP_BYTES_LEN, [b4 as i64, 0, 0]) },
+        (STATUS_OK, 4 << 20)
+    );
+    let (st, sliced) = unsafe { bytes(&mut ctx, HEAP_BYTES_SLICE, [b4 as i64, 1 << 20, 2 << 20]) };
+    assert_eq!(st, STATUS_OK);
+    assert_eq!(
+        unsafe { bytes(&mut ctx, HEAP_BYTES_LEN, [sliced as i64, 0, 0]) },
+        (STATUS_OK, 2 << 20)
+    );
+    // Over 4 MiB rejected.
+    assert_eq!(
+        unsafe { bytes(&mut ctx, HEAP_CONCAT_BYTES, [b4 as i64, b1 as i64, 0]) }.0,
+        STATUS_INVALID_BYTES
+    );
+
+    // 2. Parse, query (via FieldIndex past 64 KiB), decode string, and list keys on >1.5 MiB JSON.
+    let pad = "a".repeat(200_000);
+    let mut big_json = String::from("{");
+    for i in 0..8 {
+        if i > 0 {
+            big_json.push(',');
+        }
+        big_json.push_str(&format!("\"k{i}\":\"{pad}\""));
+    }
+    big_json.push_str(",\"escaped\\nkey\":\"hello\"}");
+    let raw_json = raw_bytes(&mut heap, big_json.as_bytes());
+    let key_raw = raw_bytes(&mut heap, b"escaped\nkey");
+    let roots_j = [raw_json, key_raw];
+    let frame_j = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots_j.as_ptr(),
+        count: roots_j.len(),
+    };
+    ctx.roots = &frame_j;
+    rebind_heap(&mut ctx, &mut heap);
+    let (st, raw_str) = unsafe { bytes(&mut ctx, HEAP_STRING_FROM_BYTES, [raw_json as i64, 0, 0]) };
+    assert_eq!(st, STATUS_OK);
+    let (st, key_str) = unsafe { bytes(&mut ctx, HEAP_STRING_FROM_BYTES, [key_raw as i64, 0, 0]) };
+    assert_eq!(st, STATUS_OK);
+    let roots_j2 = [raw_str, key_str];
+    let frame_j2 = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots_j2.as_ptr(),
+        count: roots_j2.len(),
+    };
+    ctx.roots = &frame_j2;
+    let (st, opt_parsed) = unsafe { bytes(&mut ctx, HEAP_JSON_PARSE, [0, raw_str as i64, 0]) };
+    assert_eq!(st, STATUS_OK);
+    let parsed_ref = heap.heap.import_reference(opt_parsed).unwrap();
+    assert_eq!(
+        heap.heap.get(parsed_ref, 0).unwrap(),
+        RecordValue::Bool(true)
+    );
+    let RecordValue::Ref(doc_ref) = heap.heap.get(parsed_ref, 1).unwrap() else {
+        panic!("expected json doc");
+    };
+    let doc = doc_ref.encoded();
+    let roots_j3 = [doc, key_str];
+    let frame_j3 = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots_j3.as_ptr(),
+        count: roots_j3.len(),
+    };
+    ctx.roots = &frame_j3;
+    // Repeated lookups trigger FieldIndex construction over >1.6 MiB object.
+    let mut got_val = 0u64;
+    for _ in 0..3 {
+        let (st, opt_got) =
+            unsafe { bytes(&mut ctx, HEAP_JSON_GET, [0, doc as i64, key_str as i64]) };
+        assert_eq!(st, STATUS_OK);
+        let got_ref = heap.heap.import_reference(opt_got).unwrap();
+        assert_eq!(heap.heap.get(got_ref, 0).unwrap(), RecordValue::Bool(true));
+        let RecordValue::Ref(vref) = heap.heap.get(got_ref, 1).unwrap() else {
+            panic!("expected value");
+        };
+        got_val = vref.encoded();
+    }
+    let (st, opt_str) = unsafe { bytes(&mut ctx, HEAP_JSON_AS_STR, [1, got_val as i64, 0]) };
+    assert_eq!(st, STATUS_OK);
+    let sref = heap.heap.import_reference(opt_str).unwrap();
+    assert_eq!(heap.heap.get(sref, 0).unwrap(), RecordValue::Bool(true));
+    let RecordValue::Ref(decoded_ref) = heap.heap.get(sref, 1).unwrap() else {
+        panic!("expected str");
+    };
+    assert_eq!(heap.heap.string_bytes(decoded_ref).unwrap(), b"hello");
+
+    let (st, keys_list) = unsafe { bytes(&mut ctx, HEAP_JSON_KEYS, [doc as i64, 0, 0]) };
+    assert_eq!(st, STATUS_OK);
+    assert!(heap.list_reference(keys_list).is_ok());
+
+    // Pack object with an escaped key verifies exact pre-computed escaped_len charge.
+    let mut pack_scratch = [1u64, key_str, got_val];
+    let mut packed_out = 0u64;
+    let st = unsafe {
+        crate::aot_heap::heap_call(
+            &mut ctx,
+            HEAP_PACK_OBJECT,
+            pack_scratch.as_mut_ptr() as usize as u64,
+            &mut packed_out,
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    assert_eq!(
+        unsafe { bytes(&mut ctx, HEAP_STRING_LEN, [packed_out as i64, 0, 0]) }.0,
+        STATUS_OK
+    );
+
+    // 3. Tight quota during HEAP_JSON_PARSE returns STATUS_HEAP_EXHAUSTED and refunds cleanly.
+    let tight_limits = Resources {
+        bytes: 256 << 10,
+        ..Resources::default()
+    };
+    let rt_tight = ResourceAccount::runtime(tight_limits);
+    let ac_tight = rt_tight
+        .tenant(tight_limits)
+        .unwrap()
+        .process(tight_limits)
+        .unwrap();
+    let mut tight_heap = AotHeap::new_with_records(&ac_tight, 16, &records).unwrap();
+    let mut tight_ctx = super::context(&mut tight_heap, &flag);
+    tight_ctx.slow_path = Some(resume_one_step);
+    tight_ctx.remaining_steps = 10_000_000;
+    let medium_json = format!("\"{}\"", "b".repeat(150_000));
+    let medium_raw = raw_bytes(&mut tight_heap, medium_json.as_bytes());
+    let tight_roots = [medium_raw];
+    let tight_frame = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: tight_roots.as_ptr(),
+        count: 1,
+    };
+    tight_ctx.roots = &tight_frame;
+    rebind_heap(&mut tight_ctx, &mut tight_heap);
+    assert_eq!(
+        unsafe {
+            bytes(
+                &mut tight_ctx,
+                HEAP_STRING_FROM_BYTES,
+                [medium_raw as i64, 0, 0],
+            )
+        }
+        .0,
+        STATUS_HEAP_EXHAUSTED
+    );
+    drop(tight_heap);
+    assert_eq!(rt_tight.used(), Resources::default());
 
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());

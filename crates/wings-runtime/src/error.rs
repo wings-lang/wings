@@ -141,7 +141,7 @@ impl RuntimeError {
             Self::ArgumentCountMismatch => "handler argument count mismatch",
             Self::ScalarArgumentMismatch => "scalar argument mismatch",
             Self::ReferencePayloadMismatch => "reference payload mismatch",
-            Self::ByteBufferTooLarge => "byte buffer exceeds 65536 bytes",
+            Self::ByteBufferTooLarge => "byte buffer exceeds 4 MiB",
             Self::OneWayHandlerRequired => "send requires a one-way handler",
             Self::RequestDeadlineOverflow => "request deadline overflow",
             Self::SupervisorCapacityExhausted => "supervisor child capacity exhausted",
@@ -332,7 +332,7 @@ mod tests {
             ),
             (
                 RuntimeError::ByteBufferTooLarge,
-                "byte buffer exceeds 65536 bytes",
+                "byte buffer exceeds 4 MiB",
             ),
             (
                 RuntimeError::OneWayHandlerRequired,

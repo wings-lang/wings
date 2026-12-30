@@ -63,7 +63,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
 use buffer_storage::BufferStorage;
-pub(crate) use byte_view::ByteStorage;
+pub(crate) use byte_view::{
+    ByteStorage, decode_int_slice_all, decode_int_slice_at, encode_int_slice,
+};
 use free_bits::{FreeBits, StoredBuffer};
 use map::release_map_nodes;
 #[cfg(any(test, feature = "transfer-probe"))]
@@ -84,28 +86,9 @@ const SPARE_BUFFER_SLOTS: usize = 4;
 const BYTES_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_BYTES;
 const STRING_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_STRING;
 pub(crate) const MAP_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_MAP;
-pub(crate) fn decode_int_slice_at(bytes: &[u8], index: usize) -> i64 {
-    let off = index * 8;
-    let raw: [u8; 8] = bytes[off..off + 8].try_into().expect("8-byte int slice");
-    i64::from_ne_bytes(raw)
-}
-
-pub(crate) fn encode_int_slice(values: &[i64]) -> Arc<[u8]> {
-    let mut raw = Vec::with_capacity(values.len() * 8);
-    for &v in values {
-        raw.extend_from_slice(&v.to_ne_bytes());
-    }
-    Arc::from(raw)
-}
-
-pub(crate) fn decode_int_slice_all(bytes: &[u8], start: usize, len: usize, out: &mut [i64]) {
-    for (i, slot) in out.iter_mut().enumerate().take(len) {
-        *slot = decode_int_slice_at(bytes, start + i);
-    }
-}
-
 pub(crate) const INT_SLICE_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_INT_SLICE;
-pub(crate) const MAX_BYTES: usize = 65536;
+pub(crate) const MAX_BYTES: usize = 4 << 20;
+pub(crate) const MAX_LITERAL_BYTES: usize = 65536;
 pub(crate) const SHARED_BYTES_THRESHOLD: usize = 256;
 pub(crate) const SHARED_INT_LIST_THRESHOLD: usize = 4;
 static NEXT_HEAP: AtomicU64 = AtomicU64::new(1);
@@ -321,32 +304,6 @@ pub(crate) struct ByteBuffer {
     pub(crate) storage: ByteStorage,
     heap: u64,
     _charge: Reservation,
-}
-
-impl ByteBuffer {
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        self.storage.as_slice()
-    }
-
-    pub(crate) fn as_mut_vec(&mut self) -> &mut Vec<u8> {
-        match &mut self.storage {
-            ByteStorage::Owned(vec) => vec,
-            _ => unreachable!("shared byte buffer is read-only"),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn charged_bytes(&self) -> u64 {
-        self._charge.amount().bytes
-    }
-
-    pub(in crate::heap) fn into_stored(self) -> StoredBuffer {
-        let charged = self._charge.into_raw_bytes();
-        StoredBuffer {
-            storage: self.storage,
-            charged_bytes: u32::try_from(charged).expect("byte buffer charge fits in u32"),
-        }
-    }
 }
 
 pub struct ShadowRoots {
@@ -611,6 +568,11 @@ impl RecordHeap {
     #[cfg(test)]
     pub(crate) fn set_slot_generation(&mut self, index: usize, generation: u32) {
         self.slots[index].generation = generation;
+    }
+
+    #[inline]
+    pub(crate) fn identity(&self) -> u64 {
+        self.identity
     }
 
     #[inline]

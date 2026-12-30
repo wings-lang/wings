@@ -5,20 +5,24 @@
 //! that document. Nullable accessors materialize the `$Opt$` record schema the
 //! compiler packs ahead of the operation arguments.
 
+use super::collect::GcEscalation;
 use super::context::HeapContext;
-use super::json_codec::{JsonKind, canonicalize};
+use super::json_codec::{JsonKind, canonicalize_accounted, escaped_len};
+use super::json_index::AccountedVec;
 use super::json_query::{
-    array_from, array_item, as_bool, as_float, as_int, decode_string, entry_count, keys, object_get,
+    array_from, array_item, as_bool, as_float, as_int, decode_string_accounted, entry_count,
+    key_spans, object_get,
 };
 use super::*;
 
 mod scalar;
 mod write;
 use write::{
-    snapshot, write_json_float, write_json_int, write_json_push, write_json_set, write_json_str,
+    commit_accounted_string, snapshot, write_json_array, write_json_float, write_json_int,
+    write_json_push, write_json_set, write_json_str,
 };
 
-const MAX_WALK_ITEMS: usize = 4096;
+pub(super) const MAX_WALK_ITEMS: usize = 4096;
 
 fn json_document<'a>(ctx: &'a HeapContext<'_>, encoded: i64) -> Result<(HeapRef, &'a [u8]), u32> {
     let heap = ctx.heap();
@@ -65,7 +69,10 @@ pub(super) fn write_opt(
             Some(Value::Reference(reference))
         }
         (Some(OptPayload::String(reference)), true)
-            if payload_ty == wings_abi::ValueType::StringRef =>
+            if matches!(
+                payload_ty,
+                wings_abi::ValueType::StringRef | wings_abi::ValueType::JsonRef
+            ) =>
         {
             Some(Value::Reference(reference))
         }
@@ -193,27 +200,37 @@ pub(super) fn extend_array(ctx: &mut HeapContext<'_>, values: &[u64]) -> Result<
 }
 
 pub(super) fn pack_object(ctx: &mut HeapContext<'_>, parts: &[[u64; 2]]) -> Result<u64, u32> {
-    let mut length = 2 + parts.len().saturating_sub(1) + 3 * parts.len();
+    let mut length = 2 + parts.len().saturating_sub(1);
     let mut chars = length;
     {
         let heap = ctx.heap();
         for &[key, value] in parts {
-            for encoded in [key, value] {
-                let reference = heap
-                    .heap
-                    .import_reference(encoded)
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                let (bytes, count) = heap
-                    .heap
-                    .string_view(reference)
-                    .map_err(|_| STATUS_INVALID_ROOT)?;
-                length += bytes.len();
-                chars += count;
-            }
+            let key_ref = heap
+                .heap
+                .import_reference(key)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            let (key_bytes, key_chars) = heap
+                .heap
+                .string_view(key_ref)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            let val_ref = heap
+                .heap
+                .import_reference(value)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            let (val_bytes, val_chars) = heap
+                .heap
+                .string_view(val_ref)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            let escaped_key_len = escaped_len(key_bytes);
+            let escaped_key_chars = key_chars + (escaped_key_len - key_bytes.len());
+            length = length
+                .checked_add(escaped_key_len)
+                .and_then(|n| n.checked_add(1))
+                .and_then(|n| n.checked_add(val_bytes.len()))
+                .filter(|&n| n <= super::json_codec::MAX_JSON_BYTES)
+                .ok_or(wings_abi::STATUS_INVALID_STRING)?;
+            chars += escaped_key_chars + 1 + val_chars;
         }
-    }
-    if length > super::json_codec::MAX_JSON_BYTES {
-        return Err(wings_abi::STATUS_INVALID_STRING);
     }
     let mut buffer = ctx.acquire_buffer(length)?;
     let document = buffer.as_mut_vec();
@@ -233,9 +250,7 @@ pub(super) fn pack_object(ctx: &mut HeapContext<'_>, parts: &[[u64; 2]]) -> Resu
         .map_err(|_| STATUS_INVALID_ROOT)?;
     }
     document.push(b'}');
-    let extra = document.len().saturating_sub(length);
-    let actual_chars = chars + extra;
-    ctx.commit_string(buffer, actual_chars)
+    ctx.commit_string(buffer, chars)
 }
 
 fn lookup<'a>(
@@ -308,10 +323,7 @@ pub(super) fn json_call(
         HeapOp::JsonFloat => write_json_float(ctx, arguments[0] as u64),
         HeapOp::JsonStr => write_json_str(ctx, arguments[0]),
         HeapOp::JsonObject => write_json(ctx, b"{}"),
-        HeapOp::JsonArray => {
-            let document = collect_json_elements(ctx, arguments[0])?;
-            write_json(ctx, &document)
-        }
+        HeapOp::JsonArray => write_json_array(ctx, arguments[0]),
         HeapOp::JsonRender => {
             // Identity conversion: the canonical document already is a
             // string-layout allocation.
@@ -337,9 +349,20 @@ pub(super) fn json_call(
         }
         HeapOp::JsonParse => {
             let text = snapshot(ctx, arguments[1])?;
-            let parsed = ctx.with_json_work(|work| canonicalize(&text, work).ok())?;
-            let payload = parsed.as_deref().map(OptPayload::Text);
-            write_opt(ctx, arguments[0], payload)
+            let parsed = run_accounted_json(ctx, |work| canonicalize_accounted(&text, work).ok())?;
+            if let Some(accounted) = parsed {
+                let encoded = commit_accounted_string(ctx, accounted)?;
+                let reference = ctx
+                    .heap()
+                    .heap
+                    .import_reference(encoded)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                ctx.with_root(encoded, |ctx| {
+                    write_opt(ctx, arguments[0], Some(OptPayload::String(reference)))
+                })
+            } else {
+                write_opt(ctx, arguments[0], None)
+            }
         }
         HeapOp::JsonGet => {
             let key = snapshot(ctx, arguments[2])?;
@@ -379,9 +402,20 @@ pub(super) fn json_call(
         }
         HeapOp::JsonAsStr => {
             let document = snapshot(ctx, arguments[1])?;
-            let raw = ctx.with_json_work(|work| decode_string(&document, work))?;
-            let payload = raw.as_deref().map(OptPayload::Text);
-            write_opt(ctx, arguments[0], payload)
+            let raw = run_accounted_json(ctx, |work| decode_string_accounted(&document, work))?;
+            if let Some(accounted) = raw {
+                let encoded = commit_accounted_string(ctx, accounted)?;
+                let reference = ctx
+                    .heap()
+                    .heap
+                    .import_reference(encoded)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                ctx.with_root(encoded, |ctx| {
+                    write_opt(ctx, arguments[0], Some(OptPayload::String(reference)))
+                })
+            } else {
+                write_opt(ctx, arguments[0], None)
+            }
         }
         HeapOp::JsonAsInt => {
             let (_, document) = json_document(ctx, arguments[1])?;
@@ -402,72 +436,48 @@ pub(super) fn json_call(
         HeapOp::JsonPush => write_json_push(ctx, arguments[0], arguments[1]),
         HeapOp::JsonKeys => {
             let document = snapshot(ctx, arguments[0])?;
-            let decoded = ctx.with_json_work(|work| keys(&document, work))?;
-            let mut keys = decoded.iter().rev();
-            build_string_list(ctx, keys.len(), |ctx| {
-                let item = keys.next().ok_or(STATUS_INVALID_ROOT)?;
-                ctx.allocate_string_slice(item)
+            let spans = run_accounted_json(ctx, |work| key_spans(&document, work).ok())?
+                .unwrap_or_else(AccountedVec::new);
+            let mut rev = spans.as_slice().iter().rev();
+            build_string_list(ctx, spans.len(), |ctx| {
+                let &(start, end) = rev.next().ok_or(STATUS_INVALID_ROOT)?;
+                let literal = &document[start as usize..end as usize];
+                let inner = &literal[1..literal.len() - 1];
+                if !inner.contains(&b'\\') {
+                    return ctx.allocate_string_slice(inner);
+                }
+                let decoded =
+                    run_accounted_json(ctx, |work| decode_string_accounted(literal, work))?
+                        .ok_or(STATUS_INVALID_ROOT)?;
+                commit_accounted_string(ctx, decoded)
             })
         }
         _ => Err(STATUS_INVALID_CONTROL),
     }
 }
 
-/// Copies canonical element documents out of a `[json]` typed list.
-fn collect_json_elements(ctx: &mut HeapContext<'_>, encoded_list: i64) -> Result<Vec<u8>, u32> {
-    let mut current = ctx
-        .heap()
-        .list_reference(encoded_list as u64)
-        .map_err(|_| STATUS_INVALID_ROOT)?;
-    let mut document = vec![b'['];
-    for index in 0..MAX_WALK_ITEMS {
-        ctx.checkpoint(true)?;
-        let (head, next_node, item_len) = {
-            let heap = ctx.heap();
-            if heap
-                .heap
-                .has_layout(current, heap.heap.layout_for_index(0))
-                .unwrap_or(false)
-            {
-                document.push(b']');
-                return Ok(document);
+fn run_accounted_json<T>(
+    ctx: &mut HeapContext<'_>,
+    mut execute: impl FnMut(&mut super::json_index::JsonWork<'_>) -> T,
+) -> Result<T, u32> {
+    let mut gc = GcEscalation::None;
+    loop {
+        match ctx.with_json_work(&mut execute) {
+            Ok(value) => return Ok(value),
+            Err(STATUS_HEAP_EXHAUSTED) => {
+                if gc == GcEscalation::None && ctx.heap().heap.has_spare_buffers() {
+                    ctx.heap_mut().heap.drop_spare_buffer();
+                    if let Ok(value) = ctx.with_json_work(&mut execute) {
+                        return Ok(value);
+                    }
+                }
+                if !ctx.collect_for_retry(&mut gc)? {
+                    return Err(STATUS_HEAP_EXHAUSTED);
+                }
             }
-            if !heap
-                .heap
-                .has_layout(current, heap.heap.layout_for_index(2))
-                .unwrap_or(false)
-            {
-                return Err(STATUS_INVALID_ROOT);
-            }
-            let head = match heap.heap.get(current, 0) {
-                Ok(RecordValue::Ref(reference)) => reference,
-                _ => return Err(STATUS_INVALID_ROOT),
-            };
-            let (bytes, _) = heap
-                .heap
-                .string_view(head)
-                .map_err(|_| STATUS_INVALID_ROOT)?;
-            let next_node = match heap.heap.get(current, 1) {
-                Ok(RecordValue::Ref(tail)) => tail,
-                _ => return Err(STATUS_INVALID_ROOT),
-            };
-            (head, next_node, bytes.len())
-        };
-        if index != 0 {
-            document.push(b',');
+            Err(status) => return Err(status),
         }
-        if document.len() + item_len + 1 > super::json_codec::MAX_JSON_BYTES {
-            return Err(wings_abi::STATUS_INVALID_STRING);
-        }
-        current = next_node;
-        let item = snapshot(ctx, head.encoded() as i64)?;
-        ctx.with_json_work(|work| {
-            super::json_query::check_child(&item, work)?;
-            super::json_query::append(&mut document, &item, work)
-        })?
-        .map_err(|_| wings_abi::STATUS_INVALID_STRING)?;
     }
-    Err(STATUS_INVALID_ROOT)
 }
 
 pub(super) fn build_string_list(

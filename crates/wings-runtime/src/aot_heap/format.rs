@@ -66,29 +66,46 @@ pub(super) fn try_concat_in_place(
         ctx.checkpoint(true)?;
         return Ok(Some(left.encoded()));
     }
-    let mut rem_chunks = right_len.div_ceil(256);
-    while rem_chunks > 0 {
-        let granted = ctx.checkpoint_batch(rem_chunks)?;
-        rem_chunks = rem_chunks.saturating_sub(granted);
-    }
     let mut stack_tmp = [0u8; 512];
     let mut heap_tmp: Vec<u8> = Vec::new();
-    let append_slice: &[u8] = {
+    let _heap_tmp_charge: Option<crate::Reservation>;
+    let append_slice: &[u8] = if right_len <= stack_tmp.len() {
+        let mut rem_chunks = right_len.div_ceil(256);
+        while rem_chunks > 0 {
+            let granted = ctx.checkpoint_batch(rem_chunks)?;
+            rem_chunks = rem_chunks.saturating_sub(granted);
+        }
         let right_bytes = ctx
             .heap()
             .heap
             .string_bytes(right)
             .map_err(|_| STATUS_INVALID_ROOT)?;
-        if right_len <= stack_tmp.len() {
-            stack_tmp[..right_len].copy_from_slice(right_bytes);
-            &stack_tmp[..right_len]
-        } else {
-            if heap_tmp.try_reserve_exact(right_len).is_err() {
-                return Ok(None);
-            }
-            heap_tmp.extend_from_slice(right_bytes);
-            heap_tmp.as_slice()
+        stack_tmp[..right_len].copy_from_slice(right_bytes);
+        _heap_tmp_charge = None;
+        &stack_tmp[..right_len]
+    } else {
+        let Ok(charge) = ctx.heap().account().reserve_bytes(right_len as u64) else {
+            return Ok(None);
+        };
+        if heap_tmp.try_reserve_exact(right_len).is_err() {
+            return Ok(None);
         }
+        _heap_tmp_charge = Some(charge);
+        let mut copied = 0usize;
+        while copied < right_len {
+            let granted = ctx.checkpoint_batch((right_len - copied).div_ceil(256))?;
+            let end = copied
+                .saturating_add(granted.saturating_mul(256))
+                .min(right_len);
+            let right_bytes = ctx
+                .heap()
+                .heap
+                .string_bytes(right)
+                .map_err(|_| STATUS_INVALID_ROOT)?;
+            heap_tmp.extend_from_slice(&right_bytes[copied..end]);
+            copied = end;
+        }
+        heap_tmp.as_slice()
     };
     match ctx
         .heap_mut()
@@ -120,7 +137,7 @@ pub(super) unsafe fn format_string(
     let blob_len = (header & 0xFFFF_FFFF) as usize;
     let piece_count = (header >> 32) as usize;
     if !(1..=wings_abi::MAX_FORMAT_PIECES).contains(&piece_count)
-        || blob_len > crate::heap::MAX_BYTES
+        || blob_len > crate::heap::MAX_LITERAL_BYTES
         || (blob_len > 0 && blob_ptr == 0)
     {
         return Err(STATUS_INVALID_CONTROL);
