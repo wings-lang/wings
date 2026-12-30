@@ -50,8 +50,11 @@ wings-abi = { version = "0.0.7", path = "crates/wings-abi" }
 wings-ir = { version = "0.0.7", path = "crates/wings-ir" }
 wings-artifact = { version = "0.0.7", path = "crates/wings-artifact" }
 wings-codegen = { version = "0.0.7", path = "crates/wings-codegen" }
+flate2 = "1.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
+tar = { version = "0.4.46", default-features = false }
 llvm-sys = { version = "=231.0.4", features = ["prefer-dynamic", "strict-versioning"] }
 
 [workspace.lints.rust]
