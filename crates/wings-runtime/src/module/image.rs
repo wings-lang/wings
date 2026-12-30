@@ -7,12 +7,10 @@ use std::io::Read;
 use std::path::Path;
 use std::ptr::NonNull;
 
-use object::{
-    Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionIndex, SectionKind, SymbolKind,
-};
+use object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SectionIndex, SymbolKind};
 use wings_artifact::MAX_LIBRARY_BYTES;
 
-use self::header::validate_object_header;
+use self::header::{classify_sections, validate_object_header};
 use self::reloc::{apply_relocation, emit_veneer, is_got_relocation, patch_width};
 use crate::{Reservation, ResourceAccount, Resources};
 
@@ -93,42 +91,7 @@ impl LoadedCodeImage {
         let obj = object::File::parse(bytes).map_err(|error| format!("parse object: {error}"))?;
         validate_object_header(&obj)?;
 
-        let mut text_sections = Vec::new();
-        let mut ro_sections = Vec::new();
-        let mut rw_sections = Vec::new();
-
-        for section in obj.sections() {
-            if section.size() == 0 {
-                continue;
-            }
-            let section_name = section.name().unwrap_or("");
-            if is_unwind_section(section_name, section.kind()) {
-                continue;
-            }
-            match section.kind() {
-                SectionKind::Text => text_sections.push(section.index()),
-                SectionKind::ReadOnlyData
-                | SectionKind::ReadOnlyString
-                | SectionKind::ReadOnlyDataWithRel => ro_sections.push(section.index()),
-                SectionKind::Data | SectionKind::UninitializedData => {
-                    rw_sections.push(section.index())
-                }
-                SectionKind::Metadata
-                | SectionKind::Debug
-                | SectionKind::DebugString
-                | SectionKind::Other
-                | SectionKind::OtherString
-                | SectionKind::Linker
-                | SectionKind::Note
-                | SectionKind::Unknown => {}
-                other => {
-                    return Err(format!("unsupported object section kind: {other:?}"));
-                }
-            }
-        }
-        if text_sections.is_empty() {
-            return Err("module object has no executable text section".into());
-        }
+        let (text_sections, ro_sections) = classify_sections(&obj)?;
 
         let mut external_addrs: HashMap<String, usize> = HashMap::new();
         let mut got_targets: Vec<GotKey> = Vec::new();
@@ -136,11 +99,7 @@ impl LoadedCodeImage {
         let mut veneer_targets: Vec<usize> = Vec::new();
         let mut veneer_index_map: HashMap<usize, usize> = HashMap::new();
 
-        for sec_idx in text_sections
-            .iter()
-            .chain(ro_sections.iter())
-            .chain(rw_sections.iter())
-        {
+        for sec_idx in text_sections.iter().chain(ro_sections.iter()) {
             let section = obj
                 .section_by_index(*sec_idx)
                 .map_err(|error| error.to_string())?;
@@ -225,23 +184,7 @@ impl LoadedCodeImage {
             code_len
         };
         let ro_len = ro_end - code_len;
-
-        cursor = ro_end;
-        for &sec_idx in &rw_sections {
-            let section = obj
-                .section_by_index(sec_idx)
-                .map_err(|error| error.to_string())?;
-            cursor = align_up(cursor, section_align(section.align())?)?;
-            section_offsets.insert(sec_idx, cursor);
-            let size = usize::try_from(section.size()).map_err(|_| "section size overflow")?;
-            section_sizes.insert(sec_idx, size);
-            cursor = cursor.checked_add(size).ok_or("rwdata layout overflow")?;
-        }
-        let total_len = if cursor > ro_end {
-            align_up(cursor, page)?
-        } else {
-            ro_end
-        };
+        let total_len = ro_end;
 
         if total_len as u64 > MAX_LIBRARY_BYTES {
             return Err("mapped module image exceeds 64 MiB".into());
@@ -295,9 +238,6 @@ impl LoadedCodeImage {
             let section = obj
                 .section_by_index(sec_idx)
                 .map_err(|error| error.to_string())?;
-            if section.kind() == SectionKind::UninitializedData {
-                continue;
-            }
             let data = section.data().map_err(|error| error.to_string())?;
             let sec_size = *section_sizes.get(&sec_idx).ok_or("missing section size")?;
             if data.len() > sec_size {
@@ -492,6 +432,7 @@ impl LoadedCodeImage {
             }
         }
 
+        debug_assert_eq!(code_len + ro_len, total_len);
         flush_icache(base.as_ptr(), code_len);
 
         Ok(image)
@@ -509,22 +450,6 @@ impl LoadedCodeImage {
     pub(crate) fn mapped_bytes(&self) -> u64 {
         self.mapped_bytes as u64
     }
-}
-
-fn is_unwind_section(name: &str, kind: SectionKind) -> bool {
-    if matches!(kind, SectionKind::Elf(object::elf::SHT_X86_64_UNWIND)) {
-        return true;
-    }
-    let name = name.rsplit(',').next().unwrap_or(name);
-    matches!(
-        name,
-        ".eh_frame"
-            | ".eh_frame_hdr"
-            | ".gcc_except_table"
-            | "__eh_frame"
-            | "__compact_unwind"
-            | "__unwind_info"
-    )
 }
 
 fn strip_symbol_prefix(name: &str) -> &str {
@@ -598,7 +523,8 @@ fn flush_icache(base: *mut u8, len: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_relocation_range, is_unwind_section};
+    use super::checked_relocation_range;
+    use super::header::is_unwind_section;
     use object::SectionKind;
 
     #[test]

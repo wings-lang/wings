@@ -1,6 +1,8 @@
 use super::{
-    LoadedCodeImage, align_up, resolve_builtin_external, section_align, strip_symbol_prefix,
+    LoadedCodeImage, align_up, classify_sections, resolve_builtin_external, section_align,
+    strip_symbol_prefix,
 };
+use crate::{ResourceAccount, Resources};
 use object::write::{Object, Relocation, SectionId, StandardSection, Symbol, SymbolSection};
 use object::{
     Architecture, BinaryFormat, Endianness, RelocationEncoding, RelocationFlags, RelocationKind,
@@ -67,6 +69,19 @@ fn absolute_flags() -> RelocationFlags {
     }
 }
 
+fn data_symbol(name: &[u8], section: SectionId, value: u64, size: u64) -> Symbol {
+    Symbol {
+        name: name.to_vec(),
+        value,
+        size,
+        kind: SymbolKind::Data,
+        scope: SymbolScope::Linkage,
+        weak: false,
+        section: SymbolSection::Section(section),
+        flags: SymbolFlags::None,
+    }
+}
+
 fn minimal_object() -> Vec<u8> {
     let mut obj = host_object();
     let text = obj.section_id(StandardSection::Text);
@@ -123,6 +138,229 @@ fn load_bytes_maps_text_and_reports_symbols() {
     assert!(image.mapped_bytes() >= 16);
     assert!(image.symbol("missing").is_none());
     assert_eq!(image.symbol_available("missing"), None);
+}
+
+#[test]
+fn load_bytes_rejects_non_empty_writable_data_and_bss_sections() {
+    let runtime = ResourceAccount::runtime(Resources {
+        bytes: 64 * 1024 * 1024,
+        ..Resources::default()
+    });
+
+    let mut data_obj = host_object();
+    let text = data_obj.section_id(StandardSection::Text);
+    data_obj.append_section_data(text, &[0u8; 16], 4);
+    data_obj.add_symbol(text_symbol(b"handler", text, 0, 8));
+    let data = data_obj.section_id(StandardSection::Data);
+    data_obj.append_section_data(data, &[1, 2, 3, 4], 4);
+    let data_bytes = data_obj.write().unwrap();
+
+    let data_err = LoadedCodeImage::load_bytes(&data_bytes, Some(&runtime))
+        .err()
+        .unwrap();
+    assert!(data_err.contains("writable section"), "{data_err}");
+    assert!(data_err.contains("Data"), "{data_err}");
+    assert!(
+        data_err.contains(".data") || data_err.contains("__data"),
+        "{data_err}"
+    );
+    assert_eq!(runtime.used().bytes, 0);
+
+    let mut bss_obj = host_object();
+    let text = bss_obj.section_id(StandardSection::Text);
+    bss_obj.append_section_data(text, &[0u8; 16], 4);
+    bss_obj.add_symbol(text_symbol(b"handler", text, 0, 8));
+    let bss = bss_obj.section_id(StandardSection::UninitializedData);
+    bss_obj.append_section_bss(bss, 16, 8);
+    let bss_bytes = bss_obj.write().unwrap();
+
+    let bss_err = LoadedCodeImage::load_bytes(&bss_bytes, Some(&runtime))
+        .err()
+        .unwrap();
+    assert!(bss_err.contains("writable section"), "{bss_err}");
+    assert!(bss_err.contains("UninitializedData"), "{bss_err}");
+    assert!(
+        bss_err.contains(".bss") || bss_err.contains("__bss"),
+        "{bss_err}"
+    );
+    assert_eq!(runtime.used().bytes, 0);
+}
+
+#[test]
+fn load_bytes_skips_zero_length_writable_sections_and_loads_readonly_sections() {
+    let runtime = ResourceAccount::runtime(Resources {
+        bytes: 64 * 1024 * 1024,
+        ..Resources::default()
+    });
+
+    let mut obj = host_object();
+    let text = obj.section_id(StandardSection::Text);
+    obj.append_section_data(text, &[0u8; 16], 4);
+    let handler_sym = obj.add_symbol(text_symbol(b"handler", text, 0, 8));
+
+    // Zero-length writable sections are harmless and skipped.
+    let _empty_data = obj.section_id(StandardSection::Data);
+    let _empty_bss = obj.section_id(StandardSection::UninitializedData);
+
+    // Read-only constant data, string, and relocatable read-only data all load into RO pages.
+    let rodata = obj.section_id(StandardSection::ReadOnlyData);
+    obj.append_section_data(rodata, &[0x11, 0x22, 0x33, 0x44], 4);
+    obj.add_symbol(data_symbol(b"const_bytes", rodata, 0, 4));
+
+    let rostr = obj.section_id(StandardSection::ReadOnlyString);
+    obj.append_section_data(rostr, b"wings\0", 1);
+    obj.add_symbol(data_symbol(b"const_str", rostr, 0, 6));
+
+    let relro = obj.section_id(StandardSection::ReadOnlyDataWithRel);
+    obj.append_section_data(relro, &[0u8; 8], 8);
+    obj.add_symbol(data_symbol(b"relro_ptr", relro, 0, 8));
+    obj.add_relocation(
+        relro,
+        Relocation {
+            offset: 0,
+            symbol: handler_sym,
+            addend: 0,
+            flags: absolute_flags(),
+        },
+    )
+    .unwrap();
+
+    let bytes = obj.write().unwrap();
+    let image = LoadedCodeImage::load_bytes(&bytes, Some(&runtime)).unwrap();
+    assert_eq!(runtime.used().bytes, image.mapped_bytes());
+
+    let handler = image.symbol("handler").unwrap();
+    let const_bytes = image.symbol("const_bytes").unwrap();
+    let const_str = image.symbol("const_str").unwrap();
+    let relro_ptr = image.symbol("relro_ptr").unwrap();
+
+    // SAFETY: Symbols point into valid mapped RO pages with at least the requested byte counts.
+    unsafe {
+        assert_eq!(
+            std::slice::from_raw_parts(const_bytes, 4),
+            &[0x11, 0x22, 0x33, 0x44]
+        );
+        assert_eq!(std::slice::from_raw_parts(const_str, 6), b"wings\0");
+        let relocated = relro_ptr.cast::<u64>().read_unaligned() as usize;
+        assert_eq!(relocated, handler as usize);
+    }
+
+    drop(image);
+    assert_eq!(runtime.used().bytes, 0);
+}
+
+#[test]
+fn load_bytes_refunds_runtime_charge_on_post_reservation_failure() {
+    let runtime = ResourceAccount::runtime(Resources {
+        bytes: 64 * 1024 * 1024,
+        ..Resources::default()
+    });
+    let mut obj = host_object();
+    let text = obj.section_id(StandardSection::Text);
+    obj.append_section_data(text, &[0u8; 8], 4);
+    obj.add_symbol(text_symbol(b"handler", text, 0, 8));
+    obj.add_symbol(text_symbol(b"handler", text, 0, 8));
+    let bytes = obj.write().unwrap();
+
+    let err = LoadedCodeImage::load_bytes(&bytes, Some(&runtime))
+        .err()
+        .unwrap();
+    assert!(err.contains("duplicate global module symbol"), "{err}");
+    assert_eq!(runtime.used().bytes, 0);
+}
+
+#[test]
+fn classify_sections_enforces_immutability_for_elf_and_macho_objects() {
+    for (format, arch) in [
+        (BinaryFormat::Elf, Architecture::X86_64),
+        (BinaryFormat::Elf, Architecture::Aarch64),
+        (BinaryFormat::MachO, Architecture::Aarch64),
+        (BinaryFormat::MachO, Architecture::X86_64),
+    ] {
+        // 1. Valid text + rodata + rostr + relro + empty data/bss.
+        let mut ok_obj = Object::new(format, arch, Endianness::Little);
+        let text = ok_obj.section_id(StandardSection::Text);
+        ok_obj.append_section_data(text, &[0u8; 16], 4);
+        let rodata = ok_obj.section_id(StandardSection::ReadOnlyData);
+        ok_obj.append_section_data(rodata, &[1, 2, 3, 4], 4);
+        let rostr = ok_obj.section_id(StandardSection::ReadOnlyString);
+        ok_obj.append_section_data(rostr, b"ok\0", 1);
+        let relro = ok_obj.section_id(StandardSection::ReadOnlyDataWithRel);
+        ok_obj.append_section_data(relro, &[0u8; 8], 8);
+        let extra_relro = if format == BinaryFormat::Elf {
+            let sec = ok_obj.add_section(
+                Vec::new(),
+                b".data.rel.ro.local".to_vec(),
+                object::SectionKind::Data,
+            );
+            ok_obj.append_section_data(sec, &[0u8; 8], 8);
+            1
+        } else {
+            let sec = ok_obj.add_section(
+                b"__DATA_CONST".to_vec(),
+                b"__const".to_vec(),
+                object::SectionKind::ReadOnlyData,
+            );
+            ok_obj.append_section_data(sec, &[0u8; 8], 8);
+            1
+        };
+        let _empty_data = ok_obj.section_id(StandardSection::Data);
+        let _empty_bss = ok_obj.section_id(StandardSection::UninitializedData);
+        let bytes = ok_obj.write().unwrap();
+        let parsed = object::File::parse(&bytes[..]).unwrap();
+        let (texts, ros) = classify_sections(&parsed).unwrap();
+        assert_eq!(texts.len(), 1, "{format:?}/{arch:?}");
+        // Note: on ELF, `object::write` merges ReadOnlyData + ReadOnlyString into `.rodata`.
+        let expected_ro = if format == BinaryFormat::Elf {
+            2 + extra_relro
+        } else {
+            3 + extra_relro
+        };
+        assert_eq!(ros.len(), expected_ro, "{format:?}/{arch:?}");
+
+        // 2. Non-empty writable Data rejected with section name and kind.
+        let mut data_obj = Object::new(format, arch, Endianness::Little);
+        let text = data_obj.section_id(StandardSection::Text);
+        data_obj.append_section_data(text, &[0u8; 16], 4);
+        let data = data_obj.section_id(StandardSection::Data);
+        data_obj.append_section_data(data, &[42u8; 4], 4);
+        let bytes = data_obj.write().unwrap();
+        let parsed = object::File::parse(&bytes[..]).unwrap();
+        let err = classify_sections(&parsed).err().unwrap();
+        assert!(err.contains("Data"), "{format:?}/{arch:?}: {err}");
+        let expected_data_name = if format == BinaryFormat::Elf {
+            ".data"
+        } else {
+            "__data"
+        };
+        assert!(
+            err.contains(expected_data_name),
+            "{format:?}/{arch:?}: {err}"
+        );
+
+        // 3. Non-empty UninitializedData (BSS) rejected with section name and kind.
+        let mut bss_obj = Object::new(format, arch, Endianness::Little);
+        let text = bss_obj.section_id(StandardSection::Text);
+        bss_obj.append_section_data(text, &[0u8; 16], 4);
+        let bss = bss_obj.section_id(StandardSection::UninitializedData);
+        bss_obj.append_section_bss(bss, 8, 8);
+        let bytes = bss_obj.write().unwrap();
+        let parsed = object::File::parse(&bytes[..]).unwrap();
+        let err = classify_sections(&parsed).err().unwrap();
+        assert!(
+            err.contains("UninitializedData"),
+            "{format:?}/{arch:?}: {err}"
+        );
+        let expected_bss_name = if format == BinaryFormat::Elf {
+            ".bss"
+        } else {
+            "__bss"
+        };
+        assert!(
+            err.contains(expected_bss_name),
+            "{format:?}/{arch:?}: {err}"
+        );
+    }
 }
 
 #[test]
