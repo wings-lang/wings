@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 type TypeParameter = (Name, Option<Name>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Generics {
     pub declarations: Vec<(Name, bool, TokenKind)>,
     templates: HashMap<String, Template>,

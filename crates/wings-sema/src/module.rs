@@ -2,6 +2,8 @@ mod api;
 pub use api::public_api_with;
 mod editor;
 mod generics;
+mod parse_cache;
+pub use parse_cache::ModuleParseCache;
 mod resolve;
 mod scope;
 mod signature;
@@ -97,13 +99,27 @@ pub fn analyze_project_with<F>(
 where
     F: FnMut(&Path) -> Result<String, String>,
 {
-    analyze_project(entry, project, loader, index, None, None)
+    analyze_project(entry, project, loader, None, index, None, None)
+}
+
+pub fn analyze_project_with_cache<F>(
+    entry: &Path,
+    project: &dyn ProjectView,
+    loader: F,
+    cache: &mut ModuleParseCache,
+    index: Option<&mut EditorIndex>,
+) -> ModuleAnalysis
+where
+    F: FnMut(&Path) -> Result<String, String>,
+{
+    analyze_project(entry, project, loader, Some(cache), index, None, None)
 }
 
 fn analyze_project(
     entry: &Path,
     project: &dyn ProjectView,
     mut loader: impl FnMut(&Path) -> Result<String, String>,
+    mut parse_cache: Option<&mut ModuleParseCache>,
     mut index: Option<&mut EditorIndex>,
     tests: Option<testsuite::TestOptions<'_>>,
     signatures: Option<&mut Vec<String>>,
@@ -121,10 +137,22 @@ fn analyze_project(
         diagnostics: Vec::new(),
     };
 
-    state.load_recursive(&entry_path, LoadOrigin::Entry, 0, &mut loader);
+    state.load_recursive(
+        &entry_path,
+        LoadOrigin::Entry,
+        0,
+        &mut loader,
+        &mut parse_cache,
+    );
     if tests.is_none() {
         for (alias, export_path) in project.root_exports(&entry_path) {
-            state.load_recursive(&export_path, LoadOrigin::Export(&alias), 0, &mut loader);
+            state.load_recursive(
+                &export_path,
+                LoadOrigin::Export(&alias),
+                0,
+                &mut loader,
+                &mut parse_cache,
+            );
         }
     }
     if let (Some(options), Some(entry)) = (tests, state.modules.get_mut(&entry_path)) {
@@ -259,6 +287,7 @@ impl LoaderState<'_> {
         origin: LoadOrigin<'_>,
         depth: usize,
         loader: &mut F,
+        parse_cache: &mut Option<&mut ModuleParseCache>,
     ) where
         F: FnMut(&Path) -> Result<String, String>,
     {
@@ -336,7 +365,10 @@ impl LoaderState<'_> {
         let source = SourceId(self.source_paths.len() as u32);
         self.source_paths.push(normalized.clone());
         self.visiting.insert(normalized.clone());
-        let (parsed, generics) = parse_module(&text);
+        let (parsed, generics) = match parse_cache.as_deref_mut() {
+            Some(cache) => cache.parse(&normalized, &text),
+            None => parse_module(&text),
+        };
         for diagnostic in &parsed.diagnostics {
             self.diagnostics.push(ModuleDiagnostic {
                 path: normalized.clone(),
@@ -374,6 +406,7 @@ impl LoaderState<'_> {
                 LoadOrigin::Import(&normalized, &import.path, import.path_span),
                 depth + 1,
                 loader,
+                parse_cache,
             );
             if self.modules.contains_key(&target) {
                 resolved_imports.push(Some(target));

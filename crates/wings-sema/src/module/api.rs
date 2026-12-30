@@ -11,7 +11,15 @@ where
     F: FnMut(&Path) -> Result<String, String>,
 {
     let mut signatures = Vec::new();
-    let result = analyze_project(entry, project, loader, None, None, Some(&mut signatures));
+    let result = analyze_project(
+        entry,
+        project,
+        loader,
+        None,
+        None,
+        None,
+        Some(&mut signatures),
+    );
     (result, signatures)
 }
 
