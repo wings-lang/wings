@@ -10,7 +10,9 @@ use wings_abi::{
     ShadowFrame,
 };
 
-use crate::message_values::{BytePayload, ListPayload, MAX_MESSAGE_BYTES};
+use crate::message_values::{
+    BytePayload, DEFAULT_MESSAGE_BYTES, ListPayload, MessageTransferBudget,
+};
 use crate::{
     FieldType, HeapRef, HeapStats, RecordHeap, RecordLayout, RecordReply, RecordValue,
     ResourceAccount, Resources, ShadowRoots,
@@ -155,7 +157,7 @@ struct ByteUndoBuf {
 
 /// Cold side storage for `AotHeap` fields rarely used by idle actors:
 /// multi-parameter incoming roots, in-place byte undo journal, map iteration
-/// cache, and fault message.
+/// cache, non-default transfer budget, and fault message.
 struct AotHeapCold {
     incoming: Option<Box<[u64; 64]>>,
     byte_undos: Option<ByteUndoBuf>,
@@ -164,7 +166,21 @@ struct AotHeapCold {
     map_iter: Option<Box<map_ops::MapWindow>>,
     lookup: Option<(u64, u64, u64)>,
     query: Option<json_query::QueryCache>,
+    transfer_budget: MessageTransferBudget,
     _charge: crate::Reservation,
+}
+
+impl AotHeapCold {
+    #[inline]
+    fn has_transient_state(&self) -> bool {
+        self.incoming.is_some()
+            || self.byte_undos.is_some()
+            || self.byte_undo_len != 0
+            || self.fault_message.is_some()
+            || self.map_iter.is_some()
+            || self.lookup.is_some()
+            || self.query.is_some()
+    }
 }
 
 pub(crate) struct AotHeap {
@@ -235,11 +251,15 @@ pub(crate) use transfer::export_bytes;
 #[cfg(test)]
 pub(crate) use transfer::import_arguments;
 pub(crate) use transfer::{
-    export_buffers, export_lists, import_arguments_typed, import_single_shared_bytes,
-    import_single_shared_int_list,
+    export_buffers, export_buffers_with_limit, export_lists, import_arguments_typed,
+    import_single_shared_bytes, import_single_shared_int_list,
 };
+#[cfg(test)]
 pub(crate) use typed_map::export_typed_map_root;
+pub(crate) use typed_map::export_typed_map_root_charged;
+#[cfg(test)]
 pub(crate) use typed_transfer::export_typed_list_root;
+pub(crate) use typed_transfer::export_typed_list_root_charged;
 
 #[derive(Clone, Copy)]
 struct NamedLayout {
@@ -268,11 +288,26 @@ impl AotHeap {
     }
 
     pub(crate) fn park(&mut self) -> Option<Box<crate::heap::DormantHeap>> {
-        if self.incoming_mask != 0 || self.cold.is_some() || self.committed == 0 {
+        if self.incoming_mask != 0
+            || self.committed == 0
+            || self
+                .cold
+                .as_deref()
+                .is_some_and(AotHeapCold::has_transient_state)
+        {
             return None;
         }
-        self.heap
-            .park(&mut self.roots, self.committed, self.cached_empty_list)
+        // Non-default transfer budgets are re-applied from `MailboxShared` on resume.
+        let saved_budget = self.cold.take().map(|c| c.transfer_budget);
+        let parked = self
+            .heap
+            .park(&mut self.roots, self.committed, self.cached_empty_list);
+        if parked.is_none()
+            && let Some(budget) = saved_budget
+        {
+            let _ = self.set_transfer_budget(budget);
+        }
+        parked
     }
 
     pub(crate) fn resume(
@@ -331,6 +366,31 @@ impl AotHeap {
             });
             Ok(Box::from_raw(pointer))
         }
+    }
+
+    #[inline]
+    pub(crate) fn transfer_budget(&self) -> MessageTransferBudget {
+        self.cold
+            .as_deref()
+            .map_or_else(MessageTransferBudget::default, |c| c.transfer_budget)
+    }
+
+    pub(crate) fn set_transfer_budget(
+        &mut self,
+        budget: MessageTransferBudget,
+    ) -> Result<(), &'static str> {
+        if budget == MessageTransferBudget::default() {
+            if let Some(cold) = self.cold.as_deref_mut() {
+                cold.transfer_budget = budget;
+                self.prune_cold_if_empty();
+            }
+            return Ok(());
+        }
+        let cold = self
+            .try_ensure_cold()
+            .map_err(|_| "heap exhausted configuring transfer budget")?;
+        cold.transfer_budget = budget;
+        Ok(())
     }
 
     #[inline]
@@ -409,6 +469,7 @@ impl AotHeap {
                 map_iter: None,
                 lookup: None,
                 query: None,
+                transfer_budget: MessageTransferBudget::default(),
                 _charge: charge,
             })
             .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
@@ -420,13 +481,7 @@ impl AotHeap {
     #[inline]
     fn prune_cold_if_empty(&mut self) {
         if self.cold.as_deref().is_some_and(|c| {
-            c.incoming.is_none()
-                && c.byte_undos.is_none()
-                && c.byte_undo_len == 0
-                && c.fault_message.is_none()
-                && c.map_iter.is_none()
-                && c.lookup.is_none()
-                && c.query.is_none()
+            !c.has_transient_state() && c.transfer_budget == MessageTransferBudget::default()
         }) {
             self.cold = None;
         }

@@ -12,7 +12,9 @@ impl Shared {
         if args.len() != 2
             || effect.timeout_ms < 0
             || effect.timeout_ms > MAX_SYNC_HOSTCALL_TIMEOUT_MS
-            || !effect.bytes.valid(args, 0b11)
+            || !effect
+                .bytes
+                .valid_with_limit(args, 0b11, crate::MAX_HOSTCALL_PAYLOAD_BYTES)
             || effect.bytes.string_mask != 0b01
         {
             return Err(wings_abi::STATUS_INVALID_CONTROL);
@@ -474,7 +476,7 @@ impl EffectSendTarget {
                     }
                     if handler.fast_meta().is_system()
                         || schema.reply.is_some()
-                        || crate::message_values::validate_message_payload_with_schemas(
+                        || crate::message_values::validate_message_payload_with_budget(
                             &schema.parameters,
                             arguments.as_slice(),
                             false,
@@ -482,6 +484,7 @@ impl EffectSendTarget {
                             &lists,
                             &bytes,
                             target.inner.module.manifest().schema_set(),
+                            self.shared.config.transfer_budget,
                         )
                         .is_err()
                         || !Arc::ptr_eq(

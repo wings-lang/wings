@@ -1,4 +1,7 @@
-use super::map::{MAX_MAP_ENTRIES, MapEntry, NodeKind, bucket, build_hamt_bulk, next_shift};
+use super::map::{
+    MAX_MAP_ENTRIES, MapEntry, NodeKind, RemoveOutcome, bucket, build_hamt_bulk, insert_into_node,
+    next_shift, remove_from_node,
+};
 use super::map_insert::replace_shared_path;
 use super::map_node::HamtNodeRef;
 use super::map_storage::{PreparedMap, StoredMap};
@@ -19,10 +22,107 @@ pub(super) enum InplaceReplace {
 }
 
 impl PreparedMap {
+    pub(crate) fn from_insert(
+        base: &StoredMap,
+        entry: MapEntry,
+        account: &ResourceAccount,
+        eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
+    ) -> Result<Self, u32> {
+        let mut charge = None;
+        match &base.root {
+            None => {
+                let root = HamtNodeRef::new_singleton(entry, account, &mut charge)?;
+                #[cfg(feature = "transfer-probe")]
+                super::map_probe::record_root_rebuild(root.charged_bytes());
+                Ok(Self {
+                    map: StoredMap {
+                        root: Some(root),
+                        flags: base.flags,
+                        len: 1,
+                    },
+                    charge,
+                })
+            }
+            Some(root) => {
+                let (new_root, added) = insert_into_node(root, entry, 0, account, &mut charge, eq)?;
+                let new_len = (base.len as usize) + usize::from(added);
+                if new_len > MAX_MAP_ENTRIES {
+                    return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
+                }
+                #[cfg(feature = "transfer-probe")]
+                super::map_probe::record_root_rebuild(new_root.charged_bytes());
+                Ok(Self {
+                    map: StoredMap {
+                        root: Some(new_root),
+                        flags: base.flags,
+                        len: new_len as u32,
+                    },
+                    charge,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn from_remove(
+        base: &StoredMap,
+        hash: u64,
+        key: u64,
+        account: &ResourceAccount,
+        eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
+    ) -> Result<Self, u32> {
+        let Some(root) = &base.root else {
+            return Ok(Self {
+                map: StoredMap::empty(base.flags),
+                charge: None,
+            });
+        };
+        let mut charge = None;
+        match remove_from_node(root, hash, key, 0, account, &mut charge, eq)? {
+            RemoveOutcome::Unchanged => Ok(Self {
+                map: StoredMap {
+                    root: Some(root.clone()),
+                    flags: base.flags,
+                    len: base.len,
+                },
+                charge: None,
+            }),
+            RemoveOutcome::RemovedEmpty => Ok(Self {
+                map: StoredMap::empty(base.flags),
+                charge: None,
+            }),
+            RemoveOutcome::SingleEntry(sole) => {
+                let new_root = HamtNodeRef::new_singleton(sole, account, &mut charge)?;
+                #[cfg(feature = "transfer-probe")]
+                super::map_probe::record_root_rebuild(new_root.charged_bytes());
+                Ok(Self {
+                    map: StoredMap {
+                        root: Some(new_root),
+                        flags: base.flags,
+                        len: 1,
+                    },
+                    charge,
+                })
+            }
+            RemoveOutcome::Updated(new_root) => {
+                #[cfg(feature = "transfer-probe")]
+                super::map_probe::record_root_rebuild(new_root.charged_bytes());
+                Ok(Self {
+                    map: StoredMap {
+                        root: Some(new_root),
+                        flags: base.flags,
+                        len: base.len - 1,
+                    },
+                    charge,
+                })
+            }
+        }
+    }
+
     pub(crate) fn from_bulk_entries(
         flags: u8,
-        entries: &[MapEntry],
+        entries: &mut [MapEntry],
         account: &ResourceAccount,
+        checkpoint: &mut dyn FnMut() -> Result<(), u32>,
     ) -> Result<Self, u32> {
         if entries.is_empty() {
             return Ok(Self::empty(flags));
@@ -31,12 +131,12 @@ impl PreparedMap {
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         }
         let mut charge = None;
-        let root = build_hamt_bulk(entries, 0, account, &mut charge)?;
+        let root = build_hamt_bulk(entries, 0, account, &mut charge, checkpoint)?;
         Ok(Self {
             map: StoredMap {
                 root: Some(root),
                 flags,
-                len: entries.len() as u16,
+                len: entries.len() as u32,
             },
             charge,
         })
@@ -49,6 +149,17 @@ impl StoredMap {
         if let Some(root) = &self.root {
             root.visit_all(visit);
         }
+    }
+
+    #[inline]
+    pub(crate) fn try_visit_all(
+        &self,
+        visit: &mut impl FnMut(&MapEntry) -> Result<(), u32>,
+    ) -> Result<(), u32> {
+        if let Some(root) = &self.root {
+            root.try_visit_all(visit)?;
+        }
+        Ok(())
     }
 
     /// Rewrites `HeapRef` keys and/or values across this map's HAMT nodes in
@@ -190,6 +301,40 @@ impl HamtNodeRef {
                 }
             }
         }
+    }
+
+    /// Fallible variant of `visit_all` so callers can run preemption/cancel
+    /// checkpoints in chunks while streaming large maps without extra copies.
+    pub(crate) fn try_visit_all(
+        &self,
+        visit: &mut impl FnMut(&MapEntry) -> Result<(), u32>,
+    ) -> Result<(), u32> {
+        match self.kind() {
+            NodeKind::Flat | NodeKind::Collision => {
+                for entry in self.entries() {
+                    visit(entry)?;
+                }
+            }
+            NodeKind::Branch => {
+                let entry_bitmap = self.entry_bitmap();
+                let mut remaining = self.bitmap();
+                let (entries, children) = self.branch_parts();
+                let mut entry_idx = 0usize;
+                let mut child_idx = 0usize;
+                while remaining != 0 {
+                    let bit = 1u32 << remaining.trailing_zeros();
+                    remaining &= remaining - 1;
+                    if entry_bitmap & bit != 0 {
+                        visit(&entries[entry_idx])?;
+                        entry_idx += 1;
+                    } else {
+                        children[child_idx].try_visit_all(visit)?;
+                        child_idx += 1;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn visit_window(

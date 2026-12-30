@@ -156,7 +156,7 @@ fn table_breakdown_reconciles_budget_and_materialized_storage() {
     roots.replace(&[Some(handles[0])]);
     small.collect(&roots).unwrap();
     let tbl_after_gc = small.table_breakdown();
-    assert_eq!(tbl_after_gc.worklist_materialized_bytes, 128 * 2);
+    assert_eq!(tbl_after_gc.worklist_materialized_bytes, 128 * 4);
     assert_eq!(
         tbl_after_gc.total_budget_bytes(),
         small.charge_breakdown().table_charged_bytes
@@ -193,7 +193,7 @@ fn table_budget_covers_both_bitmaps_across_63_64_65_slots_and_grow_shrink_cycles
         };
         let expected_slot_bytes = (cap * std::mem::size_of::<Slot>()) as u64;
         let expected_schema_bytes = (2 * std::mem::size_of::<Schema>()) as u64;
-        let expected_worklist_bytes = (cap * std::mem::size_of::<u16>()) as u64;
+        let expected_worklist_bytes = (cap * std::mem::size_of::<u32>()) as u64;
 
         let before = heap.table_breakdown();
         assert_eq!(before.bitmap_materialized_bytes, expected_bitmap_bytes);

@@ -8,15 +8,19 @@ use wings_runtime::{Reservation, ResourceAccount, ResourceLevel, Resources};
 mod network;
 mod platform;
 pub use network::{AdminConfig, ConnectionLimits, ListenEndpoint, Network};
-use platform::{Arguments, MAX_ARGUMENTS, MAX_BYTES, native};
+use platform::{
+    Arguments, MAX_ARGUMENTS, MAX_BYTES, env_admin_token, native, parse_bounded,
+    parse_non_empty_utf8, parse_socket_addr,
+};
 
 macro_rules! serve_usage {
     ($prefix:literal) => {
         concat!(
             $prefix,
-            " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=1024>]",
-            " [--spawn-heap <Actor=1..=1024>]",
+            " [--workers <1..=16>] [--spin-us <0..=1500>] [--max-steps <u64>] [--heap-records <1..=65536>]",
+            " [--spawn-heap <Actor=1..=65536>]",
             " [--actors <1..=2097152>] [--messages <1..=16384>] [--requests <1..=16384>]",
+            " [--message-nodes <1..=262144>] [--message-bytes <1..=4194304>]",
             " [--entry-instances <1..=16>] [--reactors <1..=workers>] [--tcp <ip:port> | --http <ip:port>]",
             " [--admin-http <ip:port>] [--admin-token <token>]",
             " [--max-connections <1..=1048576>] [--idle-timeout-secs <1..=86400>]",
@@ -30,7 +34,7 @@ macro_rules! serve_usage {
 }
 
 pub const USAGE: &str = serve_usage!(
-    "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=1024>]\n       wings-runtime inspect <ip:port> [--token <token>] [--json]\n       wings-runtime serve --trusted <bundle-or-artifact>"
+    "Usage: wings-runtime run --trusted <artifact-directory> [--max-steps <u64>] [--heap-records <1..=65536>]\n       wings-runtime inspect <ip:port> [--token <token>] [--json]\n       wings-runtime serve --trusted <bundle-or-artifact>"
 );
 pub const APP_USAGE: &str = serve_usage!("Usage: <application>");
 /// Scheduler actor slot hard cap (`wings_abi::MAX_ACTOR_SLOTS`).
@@ -85,6 +89,7 @@ pub enum Command {
         actors: usize,
         messages: usize,
         requests: usize,
+        transfer_budget: wings_runtime::MessageTransferBudget,
         entry_instances: usize,
         rpc: Option<Box<str>>,
         http_route: Option<Box<str>>,
@@ -215,6 +220,8 @@ struct ParsedOptions {
     actors: Option<usize>,
     messages: Option<usize>,
     requests: Option<usize>,
+    message_nodes: Option<usize>,
+    message_bytes: Option<usize>,
     entry_instances: Option<usize>,
     rpc: Option<Box<str>>,
     http_route: Option<Box<str>>,
@@ -244,7 +251,11 @@ impl ParsedOptions {
                 );
             }
             b"--heap-records" if self.heap_records.is_none() => {
-                self.heap_records = Some(parse_bounded(value, 1..=1024, "--heap-records")?);
+                self.heap_records = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_HEAP_RECORDS,
+                    "--heap-records",
+                )?);
             }
             b"--spawn-heap" if is_serve => {
                 let (actor, raw) = std::str::from_utf8(value)
@@ -255,7 +266,11 @@ impl ParsedOptions {
                 if self.spawn_heaps.iter().any(|(name, _)| name == actor) {
                     return Err(format!("duplicate --spawn-heap for {actor}"));
                 }
-                let records = parse_bounded(raw.as_bytes(), 1..=1024, "--spawn-heap")?;
+                let records = parse_bounded(
+                    raw.as_bytes(),
+                    1..=wings_runtime::MAX_HEAP_RECORDS,
+                    "--spawn-heap",
+                )?;
                 self.spawn_heaps.push((actor.to_owned(), records));
             }
             b"--workers" if is_serve && self.workers.is_none() => {
@@ -303,6 +318,20 @@ impl ParsedOptions {
                     value,
                     1..=MAX_INGRESS_REQUESTS,
                     "--requests",
+                )?);
+            }
+            b"--message-nodes" if is_serve && self.message_nodes.is_none() => {
+                self.message_nodes = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_MESSAGE_NODES_LIMIT,
+                    "--message-nodes",
+                )?);
+            }
+            b"--message-bytes" if is_serve && self.message_bytes.is_none() => {
+                self.message_bytes = Some(parse_bounded(
+                    value,
+                    1..=wings_runtime::MAX_MESSAGE_BYTES_LIMIT,
+                    "--message-bytes",
                 )?);
             }
             b"--entry-instances" if is_serve && self.entry_instances.is_none() => {
@@ -520,6 +549,14 @@ impl ParsedOptions {
             actors,
             messages: self.messages.unwrap_or(DEFAULT_ENTRY_MESSAGES),
             requests: self.requests.unwrap_or(DEFAULT_INGRESS_REQUESTS),
+            transfer_budget: wings_runtime::MessageTransferBudget {
+                max_nodes: self
+                    .message_nodes
+                    .unwrap_or(wings_runtime::DEFAULT_MESSAGE_NODES),
+                max_bytes: self
+                    .message_bytes
+                    .unwrap_or(wings_runtime::DEFAULT_MESSAGE_BYTES),
+            },
             entry_instances,
             rpc: self.rpc,
             http_route: self.http_route,
@@ -544,39 +581,6 @@ impl ParsedOptions {
             trace_capacity: self.trace_capacity.unwrap_or(0),
         })
     }
-}
-
-fn parse_socket_addr(raw: &[u8], error: &str) -> Result<SocketAddr, String> {
-    std::str::from_utf8(raw)
-        .ok()
-        .and_then(|value| value.parse::<SocketAddr>().ok())
-        .ok_or_else(|| error.into())
-}
-
-fn parse_non_empty_utf8(raw: &[u8], flag: &str) -> Result<String, String> {
-    let text = std::str::from_utf8(raw).map_err(|_| format!("{flag} requires valid UTF-8"))?;
-    if text.is_empty() {
-        return Err(format!("{flag} must not be empty"));
-    }
-    Ok(text.to_owned())
-}
-
-fn env_admin_token() -> Option<String> {
-    std::env::var("WINGS_ADMIN_TOKEN")
-        .ok()
-        .filter(|v| !v.is_empty())
-}
-
-fn parse_bounded(
-    raw: &[u8],
-    range: std::ops::RangeInclusive<usize>,
-    name: &str,
-) -> Result<usize, String> {
-    std::str::from_utf8(raw)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| range.contains(value))
-        .ok_or_else(|| format!("{name} must be within {}..={}", range.start(), range.end()))
 }
 
 #[cfg(test)]
@@ -690,7 +694,7 @@ mod tests {
                 b"--max-steps",
                 b"18446744073709551615",
                 b"--heap-records",
-                b"1024",
+                b"65536",
             ],
             vec![
                 b"run",
@@ -719,7 +723,7 @@ mod tests {
                 }
                 _ if values[3] == b"--max-steps" => {
                     assert_eq!(*max_steps, u64::MAX);
-                    assert_eq!(*heap_records, Some(1024));
+                    assert_eq!(*heap_records, Some(65536));
                 }
                 _ => {
                     assert_eq!(*max_steps, 0);
@@ -773,7 +777,7 @@ mod tests {
             ),
             (
                 b"--heap-records",
-                vec![b"0".as_slice(), b"1025", b"-1", b"", b"\xff"],
+                vec![b"0".as_slice(), b"65537", b"-1", b"", b"\xff"],
             ),
         ] {
             for value in values {

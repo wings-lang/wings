@@ -34,6 +34,8 @@ mod stack_boundary;
 mod string_replies;
 mod string_values;
 mod supervisor_declarative;
+mod transfer_budgets;
+mod transfer_budgets_io;
 mod virtual_time;
 
 fn limits(bytes: u64) -> Resources {

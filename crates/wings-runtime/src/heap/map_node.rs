@@ -2,7 +2,7 @@ use std::alloc::{Layout, alloc, dealloc};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::map::{MAX_MAP_BYTES, MapEntry, NodeKind};
+use super::map::{MAX_MAP_BYTES, MAX_MAP_ENTRIES, MapEntry, NodeKind};
 use super::map_insert::reserve_node_bytes;
 use crate::{Reservation, ResourceAccount};
 
@@ -25,10 +25,8 @@ pub(super) struct HamtNodeHeader {
     bitmap: u32,
     charged_bytes: u32,
     subtree_bytes: u32,
-    /// Total entries in this subtree.
-    count: u16,
-    /// Occupied buckets for Branch; entry count for Flat/Collision.
-    payload_len: u16,
+    /// Total entries in this subtree (also the direct entry count for Flat/Collision).
+    count: u32,
     /// Branch buckets holding a direct `MapEntry`; zero for Flat/Collision.
     entry_bitmap: u32,
     kind: NodeKind,
@@ -135,7 +133,7 @@ impl HamtNodeRef {
 
     #[inline]
     pub(super) fn len(&self) -> usize {
-        usize::from(self.header().count)
+        self.header().count as usize
     }
 
     #[inline]
@@ -153,7 +151,7 @@ impl HamtNodeRef {
     pub(super) fn entries(&self) -> &[MapEntry] {
         let hdr = self.header();
         debug_assert!(matches!(hdr.kind, NodeKind::Flat | NodeKind::Collision));
-        let len = usize::from(hdr.payload_len);
+        let len = hdr.count as usize;
         debug_assert_eq!(node_layout_entries(len).1, HEADER_BYTES);
         // SAFETY: Flat/Collision nodes store `len` initialized `MapEntry`s immediately after header.
         unsafe {
@@ -233,7 +231,7 @@ impl HamtNodeRef {
     pub(super) fn entries_raw_mut(&self) -> (*mut MapEntry, usize) {
         let hdr = self.header();
         let len = match hdr.kind {
-            NodeKind::Flat | NodeKind::Collision => usize::from(hdr.payload_len),
+            NodeKind::Flat | NodeKind::Collision => hdr.count as usize,
             NodeKind::Branch => hdr.entry_bitmap.count_ones() as usize,
         };
         // SAFETY: Direct `MapEntry` items always start at `HEADER_BYTES` with count `len`.
@@ -259,7 +257,7 @@ impl HamtNodeRef {
         debug_assert!(self.is_unique());
         let hdr = self.header();
         debug_assert!(matches!(hdr.kind, NodeKind::Flat | NodeKind::Collision));
-        debug_assert!(index < usize::from(hdr.payload_len));
+        debug_assert!(index < hdr.count as usize);
         // SAFETY: Unique refcount + `&mut self` guarantees exclusive access to in-bounds `MapEntry`.
         unsafe {
             &mut *self
@@ -372,7 +370,6 @@ impl HamtNodeRef {
         unsafe {
             let hdr = ptr.as_ref();
             let charged = u64::from(hdr.charged_bytes);
-            let len = usize::from(hdr.payload_len);
             let layout = match hdr.kind {
                 NodeKind::Branch => {
                     let entry_count = hdr.entry_bitmap.count_ones() as usize;
@@ -388,7 +385,7 @@ impl HamtNodeRef {
                     }
                     layout
                 }
-                NodeKind::Flat | NodeKind::Collision => node_layout_entries(len).0,
+                NodeKind::Flat | NodeKind::Collision => node_layout_entries(hdr.count as usize).0,
             };
             std::ptr::drop_in_place(ptr.as_ptr());
             dealloc(ptr.as_ptr().cast::<u8>(), layout);
@@ -457,7 +454,7 @@ impl HamtNodeRef {
         charge: &mut Option<Reservation>,
     ) -> Result<Self, u32> {
         let (layout, offset) = node_layout_entries(entries.len());
-        if (layout.size() as u64) > MAX_MAP_BYTES || entries.len() > usize::from(u16::MAX) {
+        if (layout.size() as u64) > MAX_MAP_BYTES || entries.len() > MAX_MAP_ENTRIES {
             return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
         }
         let charged_bytes = layout.size() as u32;
@@ -475,8 +472,7 @@ impl HamtNodeRef {
                 bitmap: 0,
                 charged_bytes,
                 subtree_bytes: charged_bytes,
-                count: entries.len() as u16,
-                payload_len: entries.len() as u16,
+                count: entries.len() as u32,
                 entry_bitmap: 0,
                 kind,
             });
@@ -559,7 +555,7 @@ impl HamtNodeRef {
             count += child.len();
             subtree_bytes = subtree_bytes.saturating_add(child.subtree_bytes());
         }
-        if u64::from(subtree_bytes) > MAX_MAP_BYTES || count > usize::from(u16::MAX) {
+        if u64::from(subtree_bytes) > MAX_MAP_BYTES || count > MAX_MAP_ENTRIES {
             // SAFETY: Dropping initialized children and freeing `raw` with matching `layout`; `MapEntry: Copy`.
             unsafe {
                 let children_dst = raw.add(child_offset).cast::<HamtNodeRef>();
@@ -578,8 +574,7 @@ impl HamtNodeRef {
                 bitmap,
                 charged_bytes,
                 subtree_bytes,
-                count: count as u16,
-                payload_len: (entry_count + child_count) as u16,
+                count: count as u32,
                 entry_bitmap,
                 kind: NodeKind::Branch,
             });

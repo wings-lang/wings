@@ -17,8 +17,8 @@ pub(crate) struct DormantHeap {
     table_bytes: u32,
     collections: u32,
     minor_collections: u32,
-    max_capacity: u16,
-    free_hint: u16,
+    max_capacity: u32,
+    free_hint: u8,
     old: u8,
     capacity: u8,
     map_flags: u8,
@@ -37,7 +37,7 @@ pub(crate) struct InitHeapTemplate {
     empty_list: u64,
     table_bytes: u32,
     overflow_bytes: u32,
-    free_hint: u16,
+    free_hint: u8,
     old: u8,
     capacity: u8,
     map_flags: u8,
@@ -108,7 +108,7 @@ impl InitHeapTemplate {
                 table_bytes: self.table_bytes,
                 collections: 0,
                 minor_collections: 0,
-                max_capacity: max_capacity as u16,
+                max_capacity: max_capacity as u32,
                 free_hint: self.free_hint,
                 old: self.old,
                 capacity: self.capacity,
@@ -217,8 +217,8 @@ struct DormantParts<'a> {
     table_bytes: u32,
     collections: u32,
     minor_collections: u32,
-    max_capacity: u16,
-    free_hint: u16,
+    max_capacity: u32,
+    free_hint: u8,
     old: u8,
     capacity: u8,
     map_flags: u8,
@@ -303,17 +303,20 @@ fn restore_from_parts(
         map_bytes: 0,
         collections,
         minor_collections,
-        layout_count: layouts.schemas.len() as u16,
-        min_capacity: max_capacity.min(2).min(u16::from(capacity)),
-        max_capacity,
+        min_capacity_m1: (max_capacity.min(2).min(u32::from(capacity)) - 1) as u16,
+        max_capacity_m1: (max_capacity - 1) as u16,
         allocated,
         retired: 0,
-        free_hint,
-        hibernate_needed: (flags & FLAG_HIBERNATE_NEEDED) != 0,
-        wrap_generations: true,
+        free_hint: u32::from(free_hint),
+        layout_count: layouts.schemas.len() as u8,
         shrink_deferrals: 0,
         shrink_backoff: RecordHeap::ACTIVE_SHRINK_BASE_DEFERRALS,
-        shrink_flags: 0,
+        flags: RecordHeap::FLAG_WRAP_GENERATIONS
+            | if (flags & FLAG_HIBERNATE_NEEDED) != 0 {
+                RecordHeap::FLAG_HIBERNATE_NEEDED
+            } else {
+                0
+            },
     };
     let roots = ShadowRoots::prepaid_state_root(&heap);
     Ok((heap, roots, committed, empty_list))
@@ -344,10 +347,10 @@ impl RecordHeap {
         };
         if self.slots.len() > 8
             || self.retired != 0
-            || self.min_capacity != self.max_capacity.min(2)
+            || self.min_capacity() != self.max_capacity().min(2)
             || self.spare_buffers.is_some()
             || self.worklist.is_some()
-            || !self.wrap_generations
+            || !self.wrap_generations()
             || !roots.is_empty()
             || roots.capacity != 1
             || self.buffer_bytes != 0
@@ -385,7 +388,7 @@ impl RecordHeap {
         if empty_text {
             flags |= FLAG_EMPTY_TEXT;
         }
-        if self.hibernate_needed {
+        if self.hibernate_needed() {
             flags |= FLAG_HIBERNATE_NEEDED;
         }
         if has_map {
@@ -399,8 +402,8 @@ impl RecordHeap {
             table_bytes: 0,
             collections: self.collections,
             minor_collections: self.minor_collections,
-            max_capacity: self.max_capacity,
-            free_hint: self.free_hint,
+            max_capacity: self.max_capacity() as u32,
+            free_hint: self.free_hint.min(self.slots.len() as u32) as u8,
             old: self.nursery.word(self.slots.len(), 0) as u8,
             capacity: self.slots.len() as u8,
             map_flags,

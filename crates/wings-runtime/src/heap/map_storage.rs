@@ -1,8 +1,10 @@
-use super::map::{HamtNodeRef, MapEntry, RemoveOutcome, insert_into_node, remove_from_node};
+use super::map::{
+    HamtNodeRef, MapEntry, drain_map_nodes_chunk, release_map_nodes, release_map_nodes_chunk,
+};
 use super::map_traverse::InplaceReplace;
 use super::storage::{SlotExtraHandle, try_box};
-use super::{HeapRef, MAP_LAYOUT, RecordHeap, Slot, WORK_CHUNK, map::MAX_MAP_ENTRIES};
-use crate::{Reservation, ResourceAccount};
+use super::{HeapRef, MAP_LAYOUT, RecordHeap, Slot, WORK_CHUNK};
+use crate::Reservation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InplaceOutcome {
@@ -30,8 +32,10 @@ impl InplaceOutcome {
 pub(crate) struct StoredMap {
     pub(super) root: Option<HamtNodeRef>,
     pub(crate) flags: u8,
-    pub(crate) len: u16,
+    pub(crate) len: u32,
 }
+
+const _: () = assert!(std::mem::size_of::<StoredMap>() <= 16);
 
 impl StoredMap {
     #[inline]
@@ -55,7 +59,7 @@ impl StoredMap {
 
     #[inline]
     pub(crate) fn len(&self) -> usize {
-        usize::from(self.len)
+        self.len as usize
     }
 
     #[inline]
@@ -107,102 +111,6 @@ impl PreparedMap {
             charge: None,
         }
     }
-
-    pub(crate) fn from_insert(
-        base: &StoredMap,
-        entry: MapEntry,
-        account: &ResourceAccount,
-        eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
-    ) -> Result<Self, u32> {
-        let mut charge = None;
-        match &base.root {
-            None => {
-                let root = HamtNodeRef::new_singleton(entry, account, &mut charge)?;
-                #[cfg(feature = "transfer-probe")]
-                super::map_probe::record_root_rebuild(root.charged_bytes());
-                Ok(Self {
-                    map: StoredMap {
-                        root: Some(root),
-                        flags: base.flags,
-                        len: 1,
-                    },
-                    charge,
-                })
-            }
-            Some(root) => {
-                let (new_root, added) = insert_into_node(root, entry, 0, account, &mut charge, eq)?;
-                let new_len = usize::from(base.len) + usize::from(added);
-                if new_len > MAX_MAP_ENTRIES {
-                    return Err(wings_abi::STATUS_HEAP_EXHAUSTED);
-                }
-                #[cfg(feature = "transfer-probe")]
-                super::map_probe::record_root_rebuild(new_root.charged_bytes());
-                Ok(Self {
-                    map: StoredMap {
-                        root: Some(new_root),
-                        flags: base.flags,
-                        len: new_len as u16,
-                    },
-                    charge,
-                })
-            }
-        }
-    }
-
-    pub(crate) fn from_remove(
-        base: &StoredMap,
-        hash: u64,
-        key: u64,
-        account: &ResourceAccount,
-        eq: &mut dyn FnMut(u64, u64) -> Result<bool, u32>,
-    ) -> Result<Self, u32> {
-        let Some(root) = &base.root else {
-            return Ok(Self {
-                map: StoredMap::empty(base.flags),
-                charge: None,
-            });
-        };
-        let mut charge = None;
-        match remove_from_node(root, hash, key, 0, account, &mut charge, eq)? {
-            RemoveOutcome::Unchanged => Ok(Self {
-                map: StoredMap {
-                    root: Some(root.clone()),
-                    flags: base.flags,
-                    len: base.len,
-                },
-                charge: None,
-            }),
-            RemoveOutcome::RemovedEmpty => Ok(Self {
-                map: StoredMap::empty(base.flags),
-                charge: None,
-            }),
-            RemoveOutcome::SingleEntry(sole) => {
-                let new_root = HamtNodeRef::new_singleton(sole, account, &mut charge)?;
-                #[cfg(feature = "transfer-probe")]
-                super::map_probe::record_root_rebuild(new_root.charged_bytes());
-                Ok(Self {
-                    map: StoredMap {
-                        root: Some(new_root),
-                        flags: base.flags,
-                        len: 1,
-                    },
-                    charge,
-                })
-            }
-            RemoveOutcome::Updated(new_root) => {
-                #[cfg(feature = "transfer-probe")]
-                super::map_probe::record_root_rebuild(new_root.charged_bytes());
-                Ok(Self {
-                    map: StoredMap {
-                        root: Some(new_root),
-                        flags: base.flags,
-                        len: base.len - 1,
-                    },
-                    charge,
-                })
-            }
-        }
-    }
 }
 
 pub(super) enum MapStorage {
@@ -217,8 +125,13 @@ impl MapStorage {
         match self {
             Self::Empty => true,
             Self::One(_) => false,
-            Self::Pool(pool) => pool.live == 0,
+            Self::Pool(pool) => pool.live == 0 && pool.deferred.is_empty(),
         }
+    }
+
+    #[inline]
+    pub(super) fn has_deferred(&self) -> bool {
+        matches!(self, Self::Pool(pool) if !pool.deferred.is_empty())
     }
 
     #[inline]
@@ -226,10 +139,90 @@ impl MapStorage {
         match self {
             Self::Empty | Self::One(_) => false,
             Self::Pool(pool) => {
-                pool.entries.capacity() > 4
-                    && (pool.live == 0 || pool.entries.capacity() > pool.live * 2)
+                !pool.deferred.is_empty()
+                    || (pool.entries.capacity() > 4
+                        && (pool.live == 0 || pool.entries.capacity() > pool.live * 2))
             }
         }
+    }
+
+    pub(super) fn release_root_chunked(&mut self, root: Option<HamtNodeRef>, limit: usize) -> u64 {
+        let Some(root) = root else {
+            return 0;
+        };
+        if let Self::Pool(pool) = self {
+            let eff_limit = if pool.deferred.is_empty() { limit } else { 0 };
+            return release_map_nodes_chunk(Some(root), eff_limit, &mut pool.deferred);
+        }
+        let mut overflow = Vec::new();
+        let refunded = release_map_nodes_chunk(Some(root), limit, &mut overflow);
+        if overflow.is_empty() {
+            return refunded;
+        }
+        match self {
+            Self::Empty => {
+                if let Ok(mut pool) = try_box(MapPool {
+                    entries: Vec::new(),
+                    free: Vec::new(),
+                    live: 0,
+                    deferred: Vec::new(),
+                }) {
+                    pool.deferred = overflow;
+                    *self = Self::Pool(pool);
+                    refunded
+                } else {
+                    refunded
+                        + overflow
+                            .into_iter()
+                            .map(|node| release_map_nodes(Some(node)))
+                            .sum::<u64>()
+                }
+            }
+            Self::One(_) => {
+                let Ok(mut pool) = try_box(MapPool {
+                    entries: Vec::new(),
+                    free: Vec::new(),
+                    live: 0,
+                    deferred: Vec::new(),
+                }) else {
+                    return refunded
+                        + overflow
+                            .into_iter()
+                            .map(|node| release_map_nodes(Some(node)))
+                            .sum::<u64>();
+                };
+                if pool.entries.try_reserve(1).is_err() || pool.free.try_reserve(1).is_err() {
+                    return refunded
+                        + overflow
+                            .into_iter()
+                            .map(|node| release_map_nodes(Some(node)))
+                            .sum::<u64>();
+                }
+                let Self::One(first) = std::mem::replace(self, Self::Empty) else {
+                    unreachable!()
+                };
+                pool.entries.push(Some(first));
+                pool.live = 1;
+                pool.deferred = overflow;
+                *self = Self::Pool(pool);
+                refunded
+            }
+            Self::Pool(_) => unreachable!(),
+        }
+    }
+
+    pub(super) fn drain_deferred(&mut self, limit: usize) -> u64 {
+        let Self::Pool(pool) = self else {
+            return 0;
+        };
+        if pool.deferred.is_empty() {
+            return 0;
+        }
+        let refunded = drain_map_nodes_chunk(&mut pool.deferred, limit);
+        if pool.deferred.is_empty() {
+            pool.deferred.shrink_to_fit();
+        }
+        refunded
     }
 
     #[inline]
@@ -252,6 +245,7 @@ impl MapStorage {
                     entries: Vec::new(),
                     free: Vec::new(),
                     live: 0,
+                    deferred: Vec::new(),
                 })?;
                 pool.entries
                     .try_reserve(2)
@@ -291,6 +285,9 @@ impl MapStorage {
         let Self::Pool(pool) = self else {
             return false;
         };
+        if !pool.deferred.is_empty() {
+            return false;
+        }
         let live = pool.live;
         if live == 0 {
             if force_demote || pool.entries.capacity() > 4 {
@@ -342,6 +339,7 @@ pub(super) struct MapPool {
     entries: Vec<Option<StoredMap>>,
     free: Vec<u32>,
     live: usize,
+    deferred: Vec<HamtNodeRef>,
 }
 
 impl MapPool {
@@ -377,7 +375,7 @@ impl RecordHeap {
     pub(super) fn trace_map_window(
         &mut self,
         window: super::map::MapTraceWindow,
-        state: super::map::MarkState<'_>,
+        state: &mut super::map::MarkState<'_>,
     ) -> (usize, bool) {
         let Some(stored) = self.maps.get(window.map_index) else {
             return (0, false);
@@ -390,23 +388,23 @@ impl RecordHeap {
         }
         let remaining = stored.len().saturating_sub(window.start);
         let count = window.limit.min(WORK_CHUNK).min(remaining);
-        let mut targets = [0u16; WORK_CHUNK * 2];
+        let mut targets = [0u32; WORK_CHUNK * 2];
         let mut used = 0;
         root.visit_window(window.start, count, &mut |entry| {
             if stored.key_is_str() {
-                targets[used] = self.decode_reference(entry.key).slot as u16;
+                targets[used] = self.decode_reference(entry.key).slot;
                 used += 1;
             }
             if stored.val_is_ref() {
-                targets[used] = self.decode_reference(entry.value).slot as u16;
+                targets[used] = self.decode_reference(entry.value).slot;
                 used += 1;
             }
         });
         let cap = self.slots.len();
         for &target in &targets[..used] {
-            let index = usize::from(target);
+            let index = target as usize;
             if !window.young_only || !self.nursery.is_old(cap, index) {
-                self.mark(index, state.marks, state.pending, state.worklist);
+                self.mark(index, state);
             }
         }
         (count, count < remaining)
@@ -551,7 +549,7 @@ impl RecordHeap {
             None => {
                 *cursor = end;
                 if end == self.slots.len() {
-                    if self.slots.len() < usize::from(self.max_capacity) {
+                    if self.slots.len() < self.max_capacity() {
                         self.grow()?;
                         self.find_free_slot(0, self.slots.len())
                             .ok_or(crate::RuntimeError::HeapCapacityExhausted)?
@@ -588,7 +586,7 @@ impl RecordHeap {
         self.allocated += 1;
         #[cfg(feature = "transfer-probe")]
         super::slot_probe::record_slow_new_slot(MAP_LAYOUT);
-        self.free_hint = (index + 1) as u16;
+        self.free_hint = (index + 1) as u32;
         Ok(Some(HeapRef {
             heap: self.identity,
             slot: index as u32,

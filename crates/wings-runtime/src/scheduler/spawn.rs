@@ -173,9 +173,9 @@ impl Shared {
                 .unwrap_or_else(|| {
                     parent
                         .inner
-                        .heap_records
+                        .heap_records()
                         .map_or(CHILD_HEAP_RECORDS, |records| {
-                            usize::from(records.get()).min(CHILD_HEAP_RECORDS)
+                            (records.get() as usize).min(CHILD_HEAP_RECORDS)
                         })
                 })
         });
@@ -303,18 +303,25 @@ impl Shared {
                         )
                     })
                     .transpose()?;
-                let process =
-                    module.instantiate_owned_with_args(&bound, heap, arguments, lists, bytes)?;
+                let process = module.instantiate_owned_with_args_budget(
+                    &bound,
+                    heap,
+                    arguments,
+                    lists,
+                    bytes,
+                    self.config.transfer_budget,
+                )?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(process.state);
                 (Some(process.detach()), None, committed_state)
             } else {
-                let image = module.instantiate_detached_with_args(
+                let image = module.instantiate_detached_with_args_budget(
                     &account,
                     heap_records,
                     arguments,
                     lists,
                     bytes,
+                    self.config.transfer_budget,
                 )?;
                 let committed_state =
                     (!module.manifest().state.is_reference()).then_some(image.state());
@@ -323,8 +330,8 @@ impl Shared {
             let capability = wings_abi::encode_capability(self.identity, pid.slot, pid.generation)
                 .ok_or("scheduler actor capabilities exhausted")?;
             let heap_records_nz = heap_records
-                .and_then(|n| u16::try_from(n).ok())
-                .and_then(std::num::NonZeroU16::new);
+                .and_then(|n| u32::try_from(n).ok())
+                .and_then(std::num::NonZeroU32::new);
             let charge_bytes =
                 u32::try_from(charge.into_raw_actor_bytes()).expect("actor charge bytes fits");
             if let Some(reservation) = template_charge {

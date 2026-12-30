@@ -599,11 +599,7 @@ impl RunQueues {
             exec.set_last_worker(Some(worker));
         }
         let image = exec
-            .take_claimed_image(
-                &mailbox.inner.account,
-                &mailbox.inner.module,
-                mailbox.inner.heap_records,
-            )
+            .take_claimed_image_for(&mailbox.inner)
             .expect("unowned actor image");
         drop(exec);
         self.inc_active(worker);

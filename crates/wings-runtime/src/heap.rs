@@ -40,6 +40,8 @@ mod charge_tests;
 #[cfg(test)]
 mod free_hint_tests;
 #[cfg(test)]
+mod large_heap_tests;
+#[cfg(test)]
 mod map_layout_tests;
 #[cfg(test)]
 #[cfg(feature = "transfer-probe")]
@@ -63,7 +65,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Reservation, ResourceAccount, ResourceLevel, Resources};
 use buffer_storage::BufferStorage;
-pub(crate) use byte_view::ByteStorage;
+pub(crate) use byte_view::{
+    ByteStorage, decode_int_slice_all, decode_int_slice_at, encode_int_slice,
+};
 use free_bits::{FreeBits, StoredBuffer};
 use map::release_map_nodes;
 #[cfg(any(test, feature = "transfer-probe"))]
@@ -76,7 +80,7 @@ use storage::{OverflowStorage, SlotExtraHandle, allocate_array};
 
 const MAX_FIELDS: usize = wings_abi::MAX_RECORD_FIELDS;
 const INLINE_RECORD_FIELDS: usize = 2;
-pub(crate) const MAX_RECORDS: usize = 1024;
+pub const MAX_RECORDS: usize = 65_536;
 const MAX_LAYOUTS: usize = 128;
 const MAX_ROOTS: usize = 64;
 const WORK_CHUNK: usize = 16;
@@ -84,28 +88,9 @@ const SPARE_BUFFER_SLOTS: usize = 4;
 const BYTES_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_BYTES;
 const STRING_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_STRING;
 pub(crate) const MAP_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_MAP;
-pub(crate) fn decode_int_slice_at(bytes: &[u8], index: usize) -> i64 {
-    let off = index * 8;
-    let raw: [u8; 8] = bytes[off..off + 8].try_into().expect("8-byte int slice");
-    i64::from_ne_bytes(raw)
-}
-
-pub(crate) fn encode_int_slice(values: &[i64]) -> Arc<[u8]> {
-    let mut raw = Vec::with_capacity(values.len() * 8);
-    for &v in values {
-        raw.extend_from_slice(&v.to_ne_bytes());
-    }
-    Arc::from(raw)
-}
-
-pub(crate) fn decode_int_slice_all(bytes: &[u8], start: usize, len: usize, out: &mut [i64]) {
-    for (i, slot) in out.iter_mut().enumerate().take(len) {
-        *slot = decode_int_slice_at(bytes, start + i);
-    }
-}
-
 pub(crate) const INT_SLICE_LAYOUT: u16 = wings_abi::HEAP_LAYOUT_INT_SLICE;
-pub(crate) const MAX_BYTES: usize = 65536;
+pub(crate) const MAX_BYTES: usize = 4 << 20;
+pub(crate) const MAX_LITERAL_BYTES: usize = 65536;
 pub(crate) const SHARED_BYTES_THRESHOLD: usize = 256;
 pub(crate) const SHARED_INT_LIST_THRESHOLD: usize = 4;
 static NEXT_HEAP: AtomicU64 = AtomicU64::new(1);
@@ -272,7 +257,7 @@ pub struct RecordHeap {
     nursery: nursery::Nursery,
     schemas: SchemaTable,
     /// Compact worklist pointer (`len == slots.len()`, allocated lazily on GC).
-    worklist: Option<std::ptr::NonNull<u16>>,
+    worklist: Option<std::ptr::NonNull<u32>>,
     overflow: OverflowStorage,
     buffers: BufferStorage,
     #[allow(clippy::box_collection)]
@@ -284,17 +269,15 @@ pub struct RecordHeap {
     map_bytes: u32,
     collections: u32,
     minor_collections: u32,
-    layout_count: u16,
-    min_capacity: u16,
-    max_capacity: u16,
-    allocated: u16,
-    retired: u16,
-    free_hint: u16,
-    hibernate_needed: bool,
-    wrap_generations: bool,
+    min_capacity_m1: u16,
+    max_capacity_m1: u16,
+    allocated: u32,
+    retired: u32,
+    free_hint: u32,
+    layout_count: u8,
     shrink_deferrals: u8,
     shrink_backoff: u8,
-    shrink_flags: u8,
+    flags: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<RecordHeap>() <= 184);
@@ -323,32 +306,6 @@ pub(crate) struct ByteBuffer {
     _charge: Reservation,
 }
 
-impl ByteBuffer {
-    pub(crate) fn as_slice(&self) -> &[u8] {
-        self.storage.as_slice()
-    }
-
-    pub(crate) fn as_mut_vec(&mut self) -> &mut Vec<u8> {
-        match &mut self.storage {
-            ByteStorage::Owned(vec) => vec,
-            _ => unreachable!("shared byte buffer is read-only"),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn charged_bytes(&self) -> u64 {
-        self._charge.amount().bytes
-    }
-
-    pub(in crate::heap) fn into_stored(self) -> StoredBuffer {
-        let charged = self._charge.into_raw_bytes();
-        StoredBuffer {
-            storage: self.storage,
-            charged_bytes: u32::try_from(charged).expect("byte buffer charge fits in u32"),
-        }
-    }
-}
-
 pub struct ShadowRoots {
     heap: u64,
     slots: roots::RootSlots,
@@ -374,7 +331,6 @@ pub struct RootFrame<'roots> {
     base: usize,
 }
 
-const MARK_BITMAP_WORDS: usize = MAX_RECORDS.div_ceil(64);
 const INLINE_WORKLIST_CAP: usize = 64;
 
 pub(crate) struct Collection {
@@ -385,9 +341,11 @@ pub(crate) struct Collection {
     before: usize,
     retained: usize,
     reclaimed: usize,
-    mark_bits: [u64; MARK_BITMAP_WORDS],
-    inline_worklist: [u16; INLINE_WORKLIST_CAP],
+    mark_bits: oom_reserve::MarkBits,
+    inline_worklist: [u32; INLINE_WORKLIST_CAP],
     emergency_worklist: Option<oom_reserve::EmergencyWorklistGuard>,
+    worklist_overflowed: bool,
+    rescan_found: bool,
     map_trace: Option<(u32, usize)>,
 }
 
@@ -395,6 +353,7 @@ pub(crate) struct Collection {
 impl Collection {
     pub(super) fn marked_count(&self) -> usize {
         self.mark_bits
+            .as_slice()
             .iter()
             .map(|word| word.count_ones() as usize)
             .sum()
@@ -405,6 +364,7 @@ impl Collection {
 enum CollectionPhase {
     Roots,
     Trace,
+    Rescan,
     Sweep,
 }
 
@@ -414,20 +374,35 @@ impl RecordHeap {
         self.validate(reference)?;
         Ok(reference)
     }
-    fn external_bitmap_bytes(capacity: usize) -> usize {
+
+    fn external_bitmap_budget_bytes(capacity: usize) -> usize {
         if capacity <= 64 {
             0
         } else {
-            // Both `free_bits` and `nursery.old_bits` spill to heap allocations
-            // of `ceil(capacity / 64)` u64 words once capacity exceeds 64.
+            // `free_bits` and `nursery.old_bits` spill to heap allocations once
+            // capacity > 64; heaps above `INLINE_MARK_SLOTS` also pre-account for
+            // the GC mark bitmap so collection never escapes admission.
+            let bitmaps = if capacity > oom_reserve::INLINE_MARK_SLOTS {
+                3
+            } else {
+                2
+            };
+            bitmaps * capacity.div_ceil(64) * std::mem::size_of::<u64>()
+        }
+    }
+
+    fn external_bitmap_materialized_bytes(capacity: usize) -> usize {
+        if capacity <= 64 {
+            0
+        } else {
             2 * capacity.div_ceil(64) * std::mem::size_of::<u64>()
         }
     }
 
     fn table_bytes(capacity: usize, layout_capacity: usize) -> usize {
         std::mem::size_of::<Self>()
-            + capacity * (std::mem::size_of::<Slot>() + std::mem::size_of::<u16>())
-            + Self::external_bitmap_bytes(capacity)
+            + capacity * (std::mem::size_of::<Slot>() + std::mem::size_of::<u32>())
+            + Self::external_bitmap_budget_bytes(capacity)
             + layout_capacity * std::mem::size_of::<Schema>()
     }
 
@@ -452,7 +427,9 @@ impl RecordHeap {
             || !(initial_capacity..=MAX_RECORDS).contains(&max_capacity)
             || !(1..=MAX_LAYOUTS).contains(&layout_capacity)
         {
-            return Err("record heap requires 1..=1024 records and 1..=128 layouts".into());
+            return Err(format!(
+                "record heap requires 1..={MAX_RECORDS} records and 1..={MAX_LAYOUTS} layouts"
+            ));
         }
         let capacity = initial_capacity;
         let bytes = Self::table_bytes(capacity, layout_capacity);
@@ -508,17 +485,15 @@ impl RecordHeap {
             map_bytes: 0,
             collections: 0,
             minor_collections: 0,
-            layout_count: 0,
-            min_capacity: initial_capacity as u16,
-            max_capacity: max_capacity as u16,
+            min_capacity_m1: (initial_capacity - 1) as u16,
+            max_capacity_m1: (max_capacity - 1) as u16,
             allocated: 0,
             retired: 0,
             free_hint: 0,
-            hibernate_needed: false,
-            wrap_generations: false,
+            layout_count: 0,
             shrink_deferrals: 0,
             shrink_backoff: Self::ACTIVE_SHRINK_BASE_DEFERRALS,
-            shrink_flags: 0,
+            flags: 0,
         })
     }
 
@@ -550,7 +525,9 @@ impl RecordHeap {
             || !(initial_capacity..=MAX_RECORDS).contains(&max_capacity)
             || !(1..=MAX_LAYOUTS).contains(&layouts.schemas.len())
         {
-            return Err("record heap requires 1..=1024 records and 1..=128 layouts".into());
+            return Err(format!(
+                "record heap requires 1..={MAX_RECORDS} records and 1..={MAX_LAYOUTS} layouts"
+            ));
         }
         let capacity = initial_capacity;
         let bytes = Self::table_bytes(capacity, 0);
@@ -575,7 +552,7 @@ impl RecordHeap {
                 return Err(err);
             }
         };
-        let layout_count = layouts.schemas.len() as u16;
+        let layout_count = layouts.schemas.len() as u8;
         Ok(Self {
             identity,
             slots: slots.into_boxed_slice(),
@@ -594,23 +571,26 @@ impl RecordHeap {
             map_bytes: 0,
             collections: 0,
             minor_collections: 0,
-            layout_count,
-            min_capacity: initial_capacity as u16,
-            max_capacity: max_capacity as u16,
+            min_capacity_m1: (initial_capacity - 1) as u16,
+            max_capacity_m1: (max_capacity - 1) as u16,
             allocated: 0,
             retired: 0,
             free_hint: 0,
-            hibernate_needed: false,
-            wrap_generations: true,
+            layout_count,
             shrink_deferrals: 0,
             shrink_backoff: Self::ACTIVE_SHRINK_BASE_DEFERRALS,
-            shrink_flags: 0,
+            flags: Self::FLAG_WRAP_GENERATIONS,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn set_slot_generation(&mut self, index: usize, generation: u32) {
         self.slots[index].generation = generation;
+    }
+
+    #[inline]
+    pub(crate) fn identity(&self) -> u64 {
+        self.identity
     }
 
     #[inline]

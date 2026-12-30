@@ -53,29 +53,38 @@ fn merge_two_entries(
 }
 
 /// Builds an immutable HAMT node directly from a deduplicated slice of
-/// `MapEntry` values in one pass without creating intermediate root versions
-/// or temporary heap slots.
+/// `MapEntry` values in place via radix partitioning (zero temporary heap
+/// allocations) while checking preemption budgets periodically.
 pub(super) fn build_hamt_bulk(
-    entries: &[MapEntry],
+    entries: &mut [MapEntry],
     shift: u32,
     account: &ResourceAccount,
     charge: &mut Option<Reservation>,
+    checkpoint: &mut dyn FnMut() -> Result<(), u32>,
 ) -> Result<HamtNodeRef, u32> {
+    checkpoint()?;
     if entries.len() <= FLAT_MAP_MAX_ENTRIES {
         return HamtNodeRef::new_flat(entries, account, charge);
     }
     if shift >= 64 {
         return HamtNodeRef::new_collision(entries[0].hash, entries, account, charge);
     }
-    let mut bucket_counts = [0u16; HAMT_WIDTH];
-    for &entry in entries {
+    let mut bucket_counts = [0u32; HAMT_WIDTH];
+    for (index, entry) in entries.iter().enumerate() {
+        if index != 0 && (index & 63) == 0 {
+            checkpoint()?;
+        }
         bucket_counts[bucket(entry.hash, shift) as usize] += 1;
     }
     let mut bitmap = 0u32;
     let mut entry_bitmap = 0u32;
     let mut entry_count = 0usize;
     let mut child_count = 0usize;
+    let mut starts = [0usize; HAMT_WIDTH];
+    let mut offset = 0usize;
     for (slot_idx, &cnt) in bucket_counts.iter().enumerate() {
+        starts[slot_idx] = offset;
+        offset += cnt as usize;
         if cnt > 0 {
             bitmap |= 1u32 << slot_idx;
             if cnt == 1 {
@@ -83,6 +92,27 @@ pub(super) fn build_hamt_bulk(
                 entry_count += 1;
             } else {
                 child_count += 1;
+            }
+        }
+    }
+    // In-place American Flag radix partition: O(N) swaps, zero auxiliary heap.
+    let mut next_write = starts;
+    let mut steps = 0usize;
+    for b in 0..HAMT_WIDTH {
+        let end = starts[b] + bucket_counts[b] as usize;
+        while next_write[b] < end {
+            let i = next_write[b];
+            let target = bucket(entries[i].hash, shift) as usize;
+            if target == b {
+                next_write[b] += 1;
+            } else {
+                let dst = next_write[target];
+                entries.swap(i, dst);
+                next_write[target] += 1;
+            }
+            steps += 1;
+            if (steps & 63) == 0 {
+                checkpoint()?;
             }
         }
     }
@@ -94,30 +124,23 @@ pub(super) fn build_hamt_bulk(
     let mut staged_children: [Option<HamtNodeRef>; HAMT_WIDTH] = [const { None }; HAMT_WIDTH];
     let mut entry_idx = 0usize;
     let mut child_idx = 0usize;
-    let mut bucket_buf = Vec::new();
     for (nibble, &cnt) in bucket_counts.iter().enumerate() {
         if cnt == 0 {
             continue;
         }
+        let start = starts[nibble];
+        let end = start + cnt as usize;
         if cnt == 1 {
-            for &entry in entries {
-                if bucket(entry.hash, shift) as usize == nibble {
-                    staged_entries[entry_idx] = entry;
-                    entry_idx += 1;
-                    break;
-                }
-            }
+            staged_entries[entry_idx] = entries[start];
+            entry_idx += 1;
         } else {
-            bucket_buf.clear();
-            bucket_buf
-                .try_reserve(usize::from(cnt))
-                .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
-            for &entry in entries {
-                if bucket(entry.hash, shift) as usize == nibble {
-                    bucket_buf.push(entry);
-                }
-            }
-            let sub = build_hamt_bulk(&bucket_buf, next_shift(shift), account, charge)?;
+            let sub = build_hamt_bulk(
+                &mut entries[start..end],
+                next_shift(shift),
+                account,
+                charge,
+                checkpoint,
+            )?;
             staged_children[child_idx] = Some(sub);
             child_idx += 1;
         }
@@ -379,7 +402,9 @@ pub(super) fn insert_into_node(
                 return Err(wings_abi::STATUS_INVALID_ROOT);
             }
             let entries = node.entries();
-            let mut next = Vec::with_capacity(entries.len() + 1);
+            let mut next = Vec::new();
+            next.try_reserve_exact(entries.len() + 1)
+                .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
             next.extend_from_slice(entries);
             for slot in &mut next {
                 if eq(slot.key, entry.key)? {
@@ -434,7 +459,9 @@ pub(super) fn replace_shared_path(
             else {
                 return Ok(None);
             };
-            let mut next = Vec::with_capacity(entries.len());
+            let mut next = Vec::new();
+            next.try_reserve_exact(entries.len())
+                .map_err(|_| wings_abi::STATUS_HEAP_EXHAUSTED)?;
             next.extend_from_slice(entries);
             next[index].value = replacement.value;
             let built = HamtNodeRef::new_collision(node.collision_hash(), &next, account, charge)?;

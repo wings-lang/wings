@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 rustix = { version = "1.1", features = ["fs"] }
 serde_json.workspace = true
-sha2 = "0.10"
+sha2.workspace = true
 tempfile = "3"
 wings-source.workspace = true
 wings-analysis.workspace = true
@@ -29,8 +29,8 @@ wings-artifact.workspace = true
 wings-codegen.workspace = true
 
 [dev-dependencies]
-flate2 = "1.1"
-tar = { version = "0.4.46", default-features = false }
+flate2.workspace = true
+tar.workspace = true
 
 [features]
 transfer-probe = ["wings-codegen/transfer-probe"]

@@ -26,7 +26,13 @@ fn constructor_validates_account_level_and_capacity_before_charging() {
     for account in &accounts[..2] {
         assert!(RecordHeap::new(account, 1, 1).is_err());
     }
-    for (capacity, layouts) in [(0, 1), (1025, 1), (1, 0), (1, 129), (usize::MAX, 1)] {
+    for (capacity, layouts) in [
+        (0, 1),
+        (wings_runtime::MAX_HEAP_RECORDS + 1, 1),
+        (1, 0),
+        (1, 129),
+        (usize::MAX, 1),
+    ] {
         assert!(RecordHeap::new(&accounts[2], capacity, layouts).is_err());
     }
     assert!(

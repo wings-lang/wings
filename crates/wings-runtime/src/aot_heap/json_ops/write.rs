@@ -1,5 +1,6 @@
 use super::super::context::HeapContext;
 use super::super::json_codec::{MAX_JSON_BYTES, escape_into, escaped_len};
+use super::super::json_index::AccountedVec;
 use super::super::json_query::{
     ObjectSetPlan, plan_array_push, plan_object_set, write_array_push_into, write_object_set_into,
 };
@@ -93,6 +94,34 @@ fn utf8_char_count(bytes: &[u8]) -> usize {
     }
 }
 
+pub(super) fn commit_accounted_string(
+    ctx: &mut HeapContext<'_>,
+    accounted: AccountedVec<u8>,
+) -> Result<u64, u32> {
+    let (data, charge) = accounted.into_parts();
+    if let Some(charge) = charge
+        && data.len() == data.capacity()
+        && charge.amount().bytes == data.len() as u64
+    {
+        let mut char_len = 0usize;
+        let mut offset = 0usize;
+        while offset < data.len() {
+            let batch_chunks = ctx.checkpoint_batch((data.len() - offset).div_ceil(256))?;
+            let end = offset
+                .saturating_add(batch_chunks.saturating_mul(256))
+                .min(data.len());
+            let (valid, chars) =
+                super::super::strings::utf8_chunk_chars(&data[offset..end], end < data.len())?;
+            char_len += chars;
+            offset += valid.len();
+        }
+        let heap_id = ctx.heap().heap.identity();
+        let buffer = crate::heap::ByteBuffer::from_exact_owned(heap_id, data, charge);
+        return ctx.commit_string(buffer, char_len);
+    }
+    ctx.allocate_string_slice(&data)
+}
+
 pub(super) fn write_json_int(ctx: &mut HeapContext<'_>, value: i64) -> Result<u64, u32> {
     let mut buf = [0u8; 24];
     let text = format_i64_decimal(value, &mut buf);
@@ -177,5 +206,98 @@ pub(super) fn write_json_push(
         .map_err(|_| STATUS_INVALID_ROOT)?;
     debug_assert_eq!(buffer.as_slice().len(), total_len);
     debug_assert_eq!(utf8_char_count(buffer.as_slice()), total_chars);
+    ctx.commit_string(buffer, total_chars)
+}
+
+/// Copies canonical element documents out of a `[json]` typed list directly into an
+/// exact accounted string buffer.
+pub(super) fn write_json_array(ctx: &mut HeapContext<'_>, encoded_list: i64) -> Result<u64, u32> {
+    let head_list = ctx
+        .heap()
+        .list_reference(encoded_list as u64)
+        .map_err(|_| STATUS_INVALID_ROOT)?;
+    let mut current = head_list;
+    let mut total_len = 2usize;
+    let mut total_chars = 2usize;
+    let mut count = 0usize;
+    loop {
+        ctx.checkpoint(true)?;
+        let (done, item_len, item_chars, next_node) = {
+            let heap = ctx.heap();
+            if heap
+                .heap
+                .has_layout(current, heap.heap.layout_for_index(0))
+                .unwrap_or(false)
+            {
+                (true, 0, 0, current)
+            } else {
+                if count >= super::MAX_WALK_ITEMS {
+                    return Err(STATUS_INVALID_ROOT);
+                }
+                if !heap
+                    .heap
+                    .has_layout(current, heap.heap.layout_for_index(2))
+                    .unwrap_or(false)
+                {
+                    return Err(STATUS_INVALID_ROOT);
+                }
+                let head = match heap.heap.get(current, 0) {
+                    Ok(RecordValue::Ref(reference)) => reference,
+                    _ => return Err(STATUS_INVALID_ROOT),
+                };
+                let (bytes, chars) = heap
+                    .heap
+                    .string_view(head)
+                    .map_err(|_| STATUS_INVALID_ROOT)?;
+                let next_node = match heap.heap.get(current, 1) {
+                    Ok(RecordValue::Ref(tail)) => tail,
+                    _ => return Err(STATUS_INVALID_ROOT),
+                };
+                (false, bytes.len(), chars, next_node)
+            }
+        };
+        if done {
+            break;
+        }
+        let sep = usize::from(count != 0);
+        total_len = total_len
+            .checked_add(sep)
+            .and_then(|n| n.checked_add(item_len))
+            .filter(|&n| n <= MAX_JSON_BYTES)
+            .ok_or(wings_abi::STATUS_INVALID_STRING)?;
+        total_chars += sep + item_chars;
+        count += 1;
+        current = next_node;
+    }
+    let mut buffer = ctx.acquire_buffer(total_len)?;
+    let document = buffer.as_mut_vec();
+    document.push(b'[');
+    current = head_list;
+    for index in 0..count {
+        ctx.checkpoint(true)?;
+        let (head, next_node) = {
+            let heap = ctx.heap();
+            let head = match heap.heap.get(current, 0) {
+                Ok(RecordValue::Ref(reference)) => reference,
+                _ => return Err(STATUS_INVALID_ROOT),
+            };
+            let next_node = match heap.heap.get(current, 1) {
+                Ok(RecordValue::Ref(tail)) => tail,
+                _ => return Err(STATUS_INVALID_ROOT),
+            };
+            (head, next_node)
+        };
+        if index != 0 {
+            document.push(b',');
+        }
+        let item = snapshot(ctx, head.encoded() as i64)?;
+        ctx.with_json_work(|work| {
+            super::super::json_query::check_child(&item, work)?;
+            super::super::json_query::append(document, &item, work)
+        })?
+        .map_err(|_| wings_abi::STATUS_INVALID_STRING)?;
+        current = next_node;
+    }
+    document.push(b']');
     ctx.commit_string(buffer, total_chars)
 }

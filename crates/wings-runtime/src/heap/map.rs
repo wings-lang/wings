@@ -1,7 +1,8 @@
-pub(crate) const MAX_MAP_ENTRIES: usize = 1024;
-pub(crate) const MAX_MAP_BYTES: u64 = 65536;
+pub(crate) const MAX_MAP_ENTRIES: usize = 65_536;
+pub(crate) const MAX_MAP_BYTES: u64 = 8 << 20;
 pub(super) const FLAT_MAP_MAX_ENTRIES: usize = 8;
 pub(super) const HAMT_WIDTH: usize = 32;
+pub(super) const MAP_RELEASE_CHUNK: usize = 32;
 
 #[inline]
 pub(super) fn next_shift(shift: u32) -> u32 {
@@ -64,11 +65,16 @@ pub(super) struct MapTraceWindow {
 }
 
 pub(super) struct MarkState<'a> {
-    pub marks: &'a mut [u64; super::MARK_BITMAP_WORDS],
+    pub marks: &'a mut [u64],
     pub pending: &'a mut usize,
-    pub worklist: *mut u16,
+    pub worklist: *mut u32,
+    pub worklist_cap: usize,
+    pub overflowed: &'a mut bool,
 }
 
 pub(super) use super::map_insert::{build_hamt_bulk, insert_into_node};
 pub(super) use super::map_node::HamtNodeRef;
-pub(super) use super::map_remove::{RemoveOutcome, release_map_nodes, remove_from_node};
+pub(super) use super::map_remove::{
+    RemoveOutcome, drain_map_nodes_chunk, release_map_nodes, release_map_nodes_chunk,
+    remove_from_node,
+};

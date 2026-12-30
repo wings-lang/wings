@@ -4,8 +4,8 @@ use crate::heap::Slot;
 
 pub(super) struct OverflowPool<const N: usize> {
     pub(super) entries: Box<[[u64; N]]>,
-    pub(super) free: Vec<u16>,
-    pub(super) used: u16,
+    pub(super) free: Vec<u32>,
+    pub(super) used: u32,
     pub(super) charged_bytes: u32,
 }
 
@@ -17,7 +17,7 @@ impl<const N: usize> OverflowPool<N> {
 
     #[inline]
     pub(super) fn live_count(&self) -> usize {
-        usize::from(self.used) - self.free.len()
+        (self.used as usize) - self.free.len()
     }
 
     #[inline]
@@ -37,7 +37,7 @@ impl<const N: usize> OverflowPool<N> {
 
     #[inline]
     pub(super) fn free_entry(&mut self, index: u32) {
-        self.free.push(index as u16);
+        self.free.push(index);
     }
 
     pub(super) fn allocate(
@@ -46,10 +46,10 @@ impl<const N: usize> OverflowPool<N> {
         max_capacity: usize,
     ) -> Result<u32, String> {
         if let Some(index) = self.free.pop() {
-            return Ok(u32::from(index));
+            return Ok(index);
         }
-        if usize::from(self.used) < self.entries.len() {
-            let index = u32::from(self.used);
+        if (self.used as usize) < self.entries.len() {
+            let index = self.used;
             self.used += 1;
             return Ok(index);
         }
@@ -81,7 +81,7 @@ impl<const N: usize> OverflowPool<N> {
         self.entries = new_entries;
         self.charged_bytes +=
             u32::try_from(delta_charge.into_raw_bytes()).expect("overflow pool charge fits in u32");
-        let index = u32::from(self.used);
+        let index = self.used;
         self.used += 1;
         Ok(index)
     }
@@ -122,7 +122,7 @@ impl<const N: usize> OverflowPool<N> {
         #[cfg(feature = "transfer-probe")]
         super::probe::events::record_compact(live as u64 * std::mem::size_of::<[u64; N]>() as u64);
         self.entries = new_entries;
-        self.used = live as u16;
+        self.used = live as u32;
         self.free.clear();
         self.free.shrink_to_fit();
         let target_bytes = (target_cap as u64 * std::mem::size_of::<[u64; N]>() as u64) as u32;

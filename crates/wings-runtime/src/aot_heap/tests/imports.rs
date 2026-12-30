@@ -1,4 +1,5 @@
 use super::*;
+use crate::message_values::MAX_MESSAGE_BYTES;
 
 #[test]
 fn string_exports_retain_types_and_enforce_combined_limits_and_cleanup() {

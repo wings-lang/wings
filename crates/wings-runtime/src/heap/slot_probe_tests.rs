@@ -15,7 +15,7 @@ fn slot_probe_records_inline_and_slow_new_slots() {
     let before = probe.stats();
 
     // Simulate one generated inline allocation at heap_free_hint.
-    let hint = u32::from(heap.free_hint);
+    let hint = heap.free_hint;
     let index = hint as usize;
     let capacity = heap.slots.len();
     heap.free_bits.as_mut_slice(capacity)[index >> 6] &= !(1u64 << (index & 63));

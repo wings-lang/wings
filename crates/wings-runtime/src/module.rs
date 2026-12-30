@@ -421,12 +421,13 @@ impl ScalarModule {
         pool: &crate::StackPool,
         heap: Option<Box<crate::aot_heap::AotHeap>>,
     ) -> Result<ScalarProcess, String> {
-        self.instantiate_owned_with_args(
+        self.instantiate_owned_with_args_budget(
             pool,
             heap,
             &[],
             crate::message_values::ListPayload::empty_ref(),
             &crate::message_values::BytePayload::default(),
+            crate::MessageTransferBudget::default(),
         )
     }
 
@@ -435,8 +436,9 @@ impl ScalarModule {
         arguments: &[i64],
         lists: &crate::message_values::ListPayload,
         bytes: &crate::message_values::BytePayload,
+        budget: crate::MessageTransferBudget,
     ) -> Result<bool, String> {
-        crate::message_values::validate_message_payload_with_schemas(
+        crate::message_values::validate_message_payload_with_budget(
             &self.inner.manifest.init_parameters,
             arguments,
             false,
@@ -444,34 +446,29 @@ impl ScalarModule {
             lists,
             bytes,
             self.inner.manifest.schema_set(),
+            budget,
         )
         .map_err(String::from)?;
-        Ok(self.inner.manifest.uses_heap
-            || self.inner.manifest.state.is_reference()
-            || self
-                .inner
-                .manifest
-                .init_parameters
-                .iter()
-                .any(|(_, ty)| ty.is_reference()))
+        let m = &self.inner.manifest;
+        Ok(m.uses_heap
+            || m.state.is_reference()
+            || m.init_parameters.iter().any(|(_, ty)| ty.is_reference()))
     }
 
-    pub(crate) fn instantiate_owned_with_args(
+    pub(crate) fn instantiate_owned_with_args_budget(
         &self,
         pool: &crate::StackPool,
         heap: Option<Box<crate::aot_heap::AotHeap>>,
         arguments: &[i64],
         lists: &crate::message_values::ListPayload,
         bytes: &crate::message_values::BytePayload,
+        budget: crate::MessageTransferBudget,
     ) -> Result<ScalarProcess, String> {
         self.validate_pool(pool)?;
-        let needs_heap = self.validate_init_payload(arguments, lists, bytes)?;
-        let heap = match heap {
+        let needs_heap = self.validate_init_payload(arguments, lists, bytes, budget)?;
+        let mut heap = match heap {
             Some(heap) => Some(heap),
             None if needs_heap => {
-                // Heap-using modules must never execute without a heap: codegen
-                // null-checks the heap callback and would otherwise surface the
-                // misleading INVALID_CONTROL status mid-execution.
                 let account = pool
                     .account()
                     .filter(|account| account.level() == ResourceLevel::Process)
@@ -483,6 +480,9 @@ impl ScalarModule {
             }
             None => None,
         };
+        if let Some(h) = heap.as_deref_mut() {
+            h.set_transfer_budget(budget)?;
+        }
         let (status, output, mut heap) =
             crate::execution::initialize_with_args(self, pool, heap, arguments, lists, bytes)?;
         check_status(status)?;
@@ -534,20 +534,24 @@ impl ScalarModule {
         self.instantiate_owned(pool, Some(heap))
     }
 
-    pub(crate) fn instantiate_detached_with_args(
+    pub(crate) fn instantiate_detached_with_args_budget(
         &self,
         account: &crate::ResourceAccount,
         heap_records: Option<usize>,
         arguments: &[i64],
         lists: &crate::message_values::ListPayload,
         bytes: &crate::message_values::BytePayload,
+        budget: crate::MessageTransferBudget,
     ) -> Result<crate::DetachedProcess, String> {
         self.validate_runtime(account)?;
-        let needs_heap = self.validate_init_payload(arguments, lists, bytes)?;
+        let needs_heap = self.validate_init_payload(arguments, lists, bytes, budget)?;
         let heap_records = heap_records.or(needs_heap.then_some(crate::DEFAULT_HEAP_RECORDS));
-        let heap = heap_records
+        let mut heap = heap_records
             .map(|capacity| self.allocate_heap(account, capacity))
             .transpose()?;
+        if let Some(h) = heap.as_deref_mut() {
+            h.set_transfer_budget(budget)?;
+        }
         let (status, output, mut heap) =
             crate::execution::initialize_direct_with_args(self, heap, arguments, lists, bytes)?;
         check_status(status)?;

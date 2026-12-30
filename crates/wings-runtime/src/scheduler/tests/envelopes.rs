@@ -31,6 +31,7 @@ fn scheduler_message_validation_rejects_forged_reference_masks_and_completion_ph
         mask: 2,
         ..ListPayload::default()
     };
+    let budget = crate::MessageTransferBudget::default();
     assert!(
         validate(
             actor,
@@ -38,7 +39,8 @@ fn scheduler_message_validation_rejects_forged_reference_masks_and_completion_ph
             &arguments,
             false,
             &lists,
-            &BytePayload::default()
+            &BytePayload::default(),
+            budget
         )
         .is_ok()
     );
@@ -54,7 +56,8 @@ fn scheduler_message_validation_rejects_forged_reference_masks_and_completion_ph
                 &arguments,
                 false,
                 &invalid,
-                &BytePayload::default()
+                &BytePayload::default(),
+                budget
             )
             .is_err()
         );
@@ -66,7 +69,8 @@ fn scheduler_message_validation_rejects_forged_reference_masks_and_completion_ph
             &[7, -1],
             false,
             &lists,
-            &BytePayload::default()
+            &BytePayload::default(),
+            budget
         )
         .is_err()
     );
@@ -77,7 +81,8 @@ fn scheduler_message_validation_rejects_forged_reference_masks_and_completion_ph
             &[1, 0, 2],
             false,
             &ListPayload::default(),
-            &BytePayload::default()
+            &BytePayload::default(),
+            budget
         )
         .is_err()
     );
@@ -88,7 +93,8 @@ fn scheduler_message_validation_rejects_forged_reference_masks_and_completion_ph
             &[1, 0, 2],
             true,
             &ListPayload::default(),
-            &BytePayload::default()
+            &BytePayload::default(),
+            budget
         )
         .is_ok()
     );
@@ -150,13 +156,14 @@ fn scheduler_byte_envelopes_validate_mixed_masks_transfer_and_rollback_before_pu
     let actor = state.actor_mut(handle.shared.identity, pid).unwrap();
     let mut bytes = BytePayload::new(&source, 17, 8).unwrap();
     bytes.data.extend_from_slice(b"abcdefgh");
-    assert!(validate(actor, &store, &arguments, false, &lists, &bytes).is_ok());
+    let budget = crate::MessageTransferBudget::default();
+    assert!(validate(actor, &store, &arguments, false, &lists, &bytes, budget).is_ok());
     for mask in [0, 1, 9, 17] {
         let invalid = ListPayload {
             mask,
             ..lists.clone()
         };
-        assert!(validate(actor, &store, &arguments, false, &invalid, &bytes).is_err());
+        assert!(validate(actor, &store, &arguments, false, &invalid, &bytes, budget).is_err());
     }
     let filler = actor
         .account()

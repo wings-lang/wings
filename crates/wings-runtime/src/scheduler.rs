@@ -111,20 +111,14 @@ const CHILD_DEFAULT_BYTES: u64 = 4 << 20;
 const CHILD_DEFAULT_REQUESTS: u64 = 64;
 
 const MAX_ACTORS: usize = wings_abi::MAX_ACTOR_SLOTS as usize;
-/// Suspended tasks a worker can hold at once; each pins a coroutine stack
-/// from the worker's `StackPool`, whose capacity is capped at this value.
+/// Suspended tasks a worker can hold at once, capped by `StackPool` slots.
 const MAX_SUSPENDED_PER_WORKER: usize = crate::stack_pool::MAX_STACK_POOL_SLOTS;
 const MAX_REQUESTS: usize = wings_abi::MAX_REQUEST_SLOTS as usize;
-// Envelopes each claim prefetch drains from the shared ring into the owner
-// stash, amortizing `head_atomic` stores across that many messages (the same
-// trick BEAM uses when it moves a run of msgin items into the private queue).
+// Envelopes drained per claim prefetch into the owner stash to amortize `head_atomic` stores.
 const CLAIM_PREFETCH: usize = 8;
-/// Default message quota for actors created by language `spawn` when no
-/// policy sets `limits`: the parent's quota clamped to this, so a wide entry
-/// quota (such as the `serve` gateway's) is not copied into every leaf actor.
+/// Default child message quota when no policy sets `limits` (clamped from parent).
 const CHILD_DEFAULT_MESSAGES: u64 = 16;
-/// Heap records given to a spawned child whose actor type needs a heap when
-/// its parent has none to copy.
+/// Default child heap records when its actor type needs a heap and parent has none.
 const CHILD_HEAP_RECORDS: usize = 64;
 const THREAD_STACK: usize = 2 << 20;
 static NEXT_SCHEDULER: AtomicU64 = AtomicU64::new(1);
@@ -143,21 +137,20 @@ pub struct SchedulerConfig {
     pub slice_samples: usize,
     pub lock_statistics: bool,
     pub lock_statistics_sample_stride: u64,
-    /// Scheduler-wide ceiling for `send_after` timers; scales with the
-    /// actor fleet a deployment supervises instead of staying hard-coded.
+    /// Scheduler-wide `send_after` timer ceiling.
     pub max_timers: usize,
-    /// Scheduler-wide ceiling for live `monitor` entries.
+    /// Scheduler-wide live `monitor` ceiling.
     pub max_monitors: usize,
     /// Scheduler-wide socket limit for `io.tcp.listen`, including listeners.
     pub inbound_max_sockets: usize,
-    /// Opt-in diagnostic tracing for selected external requests. Disabled by
-    /// default and never used by the normal benchmark measurement path.
+    /// Opt-in diagnostic tracing for selected external requests (disabled by default).
     pub request_trace: Option<crate::RequestTraceConfig>,
-    /// Test-mode virtual clock: timers, request deadlines, and supervision
-    /// windows advance only through `SchedulerHandle::advance_time`.
+    /// Test-mode virtual clock advancing only via `SchedulerHandle::advance_time`.
     pub virtual_time: bool,
     /// Bounded deterministic trace capacity (`0` disables recording).
     pub trace_capacity: usize,
+    /// Cross-actor message node and byte budget (`tell`, `ask`, reply, `spawn`).
+    pub transfer_budget: crate::MessageTransferBudget,
 }
 
 impl Default for SchedulerConfig {
@@ -187,6 +180,7 @@ impl SchedulerConfig {
             request_trace: None,
             virtual_time: false,
             trace_capacity: 0,
+            transfer_budget: crate::MessageTransferBudget::default(),
         }
     }
 }
@@ -332,6 +326,7 @@ impl Scheduler {
                 "scheduler requires a tenant, 1..=16 workers, 1..=8 I/O workers, 1..={MAX_ACTORS} actor slots, 1..={MAX_REQUESTS} request slots, nonzero bounded slices, 0..=65536 yield/slice samples per worker and nonzero timer/monitor ceilings"
             ));
         }
+        config.transfer_budget.validate().map_err(String::from)?;
         let bytes = std::mem::size_of::<Shared>()
             + queue_gauge::QueueGauge::ALLOCATION_BYTES
             + std::mem::size_of::<slot_pool::SlotPool>()
@@ -430,6 +425,7 @@ impl Scheduler {
             gauge: queue_gauge.clone(),
             slot_pool: slot_pool.clone(),
             contention_observation: contention_observation.clone(),
+            transfer_budget: config.transfer_budget,
         });
         let host_capabilities = config
             .drivers

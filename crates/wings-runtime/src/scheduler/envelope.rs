@@ -501,6 +501,7 @@ pub(super) fn validate(
     system: bool,
     lists: &ListPayload,
     bytes: &BytePayload,
+    budget: crate::MessageTransferBudget,
 ) -> Result<(), crate::RuntimeError> {
     let schema = handler.schema();
     if actor.mailbox.is_stopping() {
@@ -509,7 +510,7 @@ pub(super) fn validate(
     if !Arc::ptr_eq(&actor.module().inner, &handler.module.inner) || schema.is_system() != system {
         return Err(crate::RuntimeError::InvalidHandler);
     }
-    crate::message_values::validate_message_payload_with_schemas(
+    crate::message_values::validate_message_payload_with_budget(
         &schema.parameters,
         arguments,
         system,
@@ -517,6 +518,7 @@ pub(super) fn validate(
         lists,
         bytes,
         actor.module().manifest().schema_set(),
+        budget,
     )
     .map_err(crate::RuntimeError::InvalidArguments)
 }

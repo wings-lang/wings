@@ -1,5 +1,61 @@
 use super::*;
 
+pub(crate) fn decode_int_slice_at(bytes: &[u8], index: usize) -> i64 {
+    let off = index * 8;
+    let raw: [u8; 8] = bytes[off..off + 8].try_into().expect("8-byte int slice");
+    i64::from_ne_bytes(raw)
+}
+
+pub(crate) fn encode_int_slice(values: &[i64]) -> Arc<[u8]> {
+    let mut raw = Vec::with_capacity(values.len() * 8);
+    for &v in values {
+        raw.extend_from_slice(&v.to_ne_bytes());
+    }
+    Arc::from(raw)
+}
+
+pub(crate) fn decode_int_slice_all(bytes: &[u8], start: usize, len: usize, out: &mut [i64]) {
+    for (i, slot) in out.iter_mut().enumerate().take(len) {
+        *slot = decode_int_slice_at(bytes, start + i);
+    }
+}
+
+impl ByteBuffer {
+    pub(crate) fn from_exact_owned(heap: u64, data: Vec<u8>, charge: Reservation) -> Self {
+        debug_assert_eq!(data.len(), data.capacity());
+        debug_assert_eq!(data.len() as u64, charge.amount().bytes);
+        Self {
+            storage: ByteStorage::Owned(data),
+            heap,
+            _charge: charge,
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[u8] {
+        self.storage.as_slice()
+    }
+
+    pub(crate) fn as_mut_vec(&mut self) -> &mut Vec<u8> {
+        match &mut self.storage {
+            ByteStorage::Owned(vec) => vec,
+            _ => unreachable!("shared byte buffer is read-only"),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn charged_bytes(&self) -> u64 {
+        self._charge.amount().bytes
+    }
+
+    pub(in crate::heap) fn into_stored(self) -> StoredBuffer {
+        let charged = self._charge.into_raw_bytes();
+        StoredBuffer {
+            storage: self.storage,
+            charged_bytes: u32::try_from(charged).expect("byte buffer charge fits in u32"),
+        }
+    }
+}
+
 pub(crate) enum ByteStorage {
     Owned(Vec<u8>),
     Shared(Arc<[u8]>),

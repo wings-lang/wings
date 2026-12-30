@@ -109,7 +109,7 @@ impl RecordHeap {
             || slot.generation != reference.generation
             || slot.layout != STRING_LAYOUT
             || slot.unique == 0
-            || advance_generation(slot.generation, self.wrap_generations) == 0
+            || advance_generation(slot.generation, self.wrap_generations()) == 0
         {
             return false;
         }
@@ -139,7 +139,7 @@ impl RecordHeap {
         {
             return Ok(None);
         }
-        let next_gen = advance_generation(slot.generation, self.wrap_generations);
+        let next_gen = advance_generation(slot.generation, self.wrap_generations());
         if next_gen == 0 {
             return Ok(None);
         }
@@ -158,7 +158,7 @@ impl RecordHeap {
             .checked_add(append_bytes.len())
             .filter(|&n| n <= MAX_BYTES)
         else {
-            return Err("string exceeds 64 KiB".into());
+            return Err("string exceeds 4 MiB".into());
         };
         let cur_charged = stored.charged_bytes as usize;
         if new_len > cur_charged {

@@ -6,8 +6,10 @@
 
 #[cfg(test)]
 use super::format::format_f64;
-use super::json_codec::{JsonKind, MAX_JSON_BYTES, MAX_JSON_DEPTH, Parser, escape_into, kind};
-use super::json_index::JsonWork;
+use super::json_codec::{
+    JsonKind, MAX_JSON_BYTES, MAX_JSON_DEPTH, Parser, escape_into, kind, visit_decoded_string,
+};
+use super::json_index::{AccountedVec, JsonWork};
 #[cfg(test)]
 use super::strings::format_i64_decimal;
 
@@ -135,11 +137,19 @@ pub(super) fn entry_count(text: &[u8], work: &mut JsonWork<'_>) -> usize {
     count
 }
 
-/// Decodes a canonical string literal span (including quotes) into raw bytes.
-pub(super) fn decode_string(literal: &[u8], work: &mut JsonWork<'_>) -> Option<Vec<u8>> {
+/// Decodes a canonical string literal span (including quotes) into an accounted buffer.
+pub(super) fn decode_string_accounted(
+    literal: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Option<AccountedVec<u8>> {
     let mut parser = Parser::new(literal, work);
-    let raw = parser.string_literal().ok()?;
+    let raw = parser.string_literal_accounted().ok()?;
     (parser.at_end()).then_some(raw)
+}
+
+#[cfg(test)]
+pub(super) fn decode_string(literal: &[u8], work: &mut JsonWork<'_>) -> Option<Vec<u8>> {
+    decode_string_accounted(literal, work).map(AccountedVec::into_vec)
 }
 
 pub(crate) fn as_bool(text: &[u8]) -> Option<bool> {
@@ -190,10 +200,29 @@ fn object_span(text: &[u8], key: &[u8], work: &mut JsonWork<'_>) -> Option<Span>
 fn key_matches(literal: &[u8], key: &[u8], work: &mut JsonWork<'_>) -> bool {
     let bytes = &literal[1..literal.len() - 1];
     if bytes.contains(&b'\\') {
-        decode_string(literal, work).as_deref() == Some(key)
-    } else {
-        bytes == key
+        let mut matched = 0usize;
+        let completed = visit_decoded_string(literal, work, |chunk| {
+            let end = matched.saturating_add(chunk.len());
+            if end > key.len() || &key[matched..end] != chunk {
+                return false;
+            }
+            matched = end;
+            true
+        });
+        return completed == Some(true) && matched == key.len();
     }
+    if bytes.len() != key.len() {
+        return false;
+    }
+    for (index, (left, right)) in bytes.chunks(256).zip(key.chunks(256)).enumerate() {
+        if index != 0 && work.checkpoint().is_err() {
+            return false;
+        }
+        if left != right {
+            return false;
+        }
+    }
+    true
 }
 
 pub(super) fn array_item<'a>(
@@ -279,9 +308,9 @@ impl QueryCache {
 
 #[derive(Default, Clone, Copy)]
 struct Field {
-    key: u16,
-    value: u16,
-    end: u16,
+    key: u32,
+    value: u32,
+    end: u32,
 }
 
 pub(super) struct FieldIndex {
@@ -292,8 +321,24 @@ pub(super) struct FieldIndex {
 
 impl FieldIndex {
     fn slot(&self, key: &[u8]) -> usize {
-        use std::hash::BuildHasher;
-        self.hash.hash_one(key) as usize & (self.fields.len() - 1)
+        use std::hash::{BuildHasher, Hasher};
+        let mut hasher = self.hash.build_hasher();
+        hasher.write(key);
+        hasher.finish() as usize & (self.fields.len() - 1)
+    }
+
+    fn slot_literal(&self, literal: &[u8], work: &mut JsonWork<'_>) -> Option<usize> {
+        use std::hash::{BuildHasher, Hasher};
+        let inner = &literal[1..literal.len() - 1];
+        if !inner.contains(&b'\\') {
+            return Some(self.slot(inner));
+        }
+        let mut hasher = self.hash.build_hasher();
+        let completed = visit_decoded_string(literal, work, |chunk| {
+            hasher.write(chunk);
+            true
+        })?;
+        completed.then_some(hasher.finish() as usize & (self.fields.len() - 1))
     }
 
     pub fn build(
@@ -325,11 +370,7 @@ impl FieldIndex {
             work.checkpoint().ok()?;
             let (key, value) = iter.next_entry(work)?;
             let literal = slice(text, key);
-            let mut slot = if literal.contains(&b'\\') {
-                table.slot(&decode_string(literal, work)?)
-            } else {
-                table.slot(&literal[1..literal.len() - 1])
-            };
+            let mut slot = table.slot_literal(literal, work)?;
             while table.fields[slot].key != 0 {
                 work.checkpoint().ok()?;
                 slot = (slot + 1) & (capacity - 1);
@@ -360,7 +401,24 @@ impl FieldIndex {
     }
 }
 
+/// Object key spans in insertion order stored in an accounted vector; empty for non-objects.
+pub(super) fn key_spans(
+    text: &[u8],
+    work: &mut JsonWork<'_>,
+) -> Result<AccountedVec<(u32, u32)>, ()> {
+    let mut out = AccountedVec::new();
+    if kind(text) != JsonKind::Obj {
+        return Ok(out);
+    }
+    let mut entries = entries(text);
+    while let Some((key_span, _)) = entries.next_entry(work) {
+        out.push((key_span.0 as u32, key_span.1 as u32), MAX_JSON_BYTES, work)?;
+    }
+    Ok(out)
+}
+
 /// Decoded object keys in insertion order; empty for non-objects.
+#[cfg(test)]
 pub(super) fn keys(text: &[u8], work: &mut JsonWork<'_>) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     if kind(text) != JsonKind::Obj {

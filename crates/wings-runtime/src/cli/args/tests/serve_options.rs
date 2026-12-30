@@ -4,17 +4,20 @@ use super::*;
 fn spawn_heaps_are_bounded_and_unique_per_actor() {
     let (_, _, account) = accounts();
     let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle", b"--spawn-heap"];
-    for invalid in ["=5", "View", "View=", "View=0", "View=1025", "View=-1"] {
+    for invalid in ["=5", "View", "View=", "View=0", "View=65537", "View=-1"] {
         assert!(parse(&account, &[base, &[invalid.as_bytes()]].concat()).is_err());
     }
-    let options: &[&[u8]] = &[b"View=512", b"--spawn-heap"];
+    let options: &[&[u8]] = &[b"View=65536", b"--spawn-heap"];
     assert!(parse(&account, &[base, options, &[b"View=1"]].concat()).is_err());
     let args = [base, options, &[b"Outbox=64"]].concat();
     let startup = parse(&account, &args).unwrap();
     let Command::Serve { spawn_heaps, .. } = startup.command() else {
         panic!("expected serve");
     };
-    assert_eq!(spawn_heaps, &[("View".into(), 512), ("Outbox".into(), 64)]);
+    assert_eq!(
+        spawn_heaps,
+        &[("View".into(), 65536), ("Outbox".into(), 64)]
+    );
 }
 
 #[test]
@@ -268,4 +271,52 @@ fn serve_capacity_flags_default_validate_and_bind_entry_instances_to_workers() {
         "--entry-instances must not exceed --actors"
     );
     assert_eq!(account.used(), before);
+}
+
+#[test]
+fn message_transfer_budget_flags_validate_bounds_and_defaults() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let default_startup = parse(&account, base).unwrap();
+    assert!(matches!(
+        default_startup.command(),
+        Command::Serve {
+            transfer_budget,
+            ..
+        } if *transfer_budget == wings_runtime::MessageTransferBudget::default()
+    ));
+
+    let custom = parse(
+        &account,
+        &[
+            base,
+            &[
+                b"--message-nodes",
+                b"262144",
+                b"--message-bytes",
+                b"4194304",
+            ],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert!(matches!(
+        custom.command(),
+        Command::Serve {
+            transfer_budget,
+            ..
+        } if transfer_budget.max_nodes == wings_runtime::MAX_MESSAGE_NODES_LIMIT
+            && transfer_budget.max_bytes == wings_runtime::MAX_MESSAGE_BYTES_LIMIT
+    ));
+
+    for bad in [
+        &[b"--message-nodes".as_slice(), b"0"][..],
+        &[b"--message-nodes", b"262145"],
+        &[b"--message-bytes", b"0"],
+        &[b"--message-bytes", b"4194305"],
+        &[b"--message-nodes", b"1024", b"--message-nodes", b"2048"],
+        &[b"--message-bytes", b"65536", b"--message-bytes", b"131072"],
+    ] {
+        assert!(parse(&account, &[base, bad].concat()).is_err());
+    }
 }

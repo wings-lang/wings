@@ -261,9 +261,9 @@ fn map_quota_exhaustion_fails_cleanly_leaving_old_snapshot_intact() {
 }
 
 #[test]
-fn bytes_slice_and_concat_enforce_bounds_and_64k_cap() {
+fn bytes_slice_and_concat_enforce_bounds_and_max_cap() {
     let limits = Resources {
-        bytes: 1 << 20,
+        bytes: 16 << 20,
         ..Resources::default()
     };
     let runtime = ResourceAccount::runtime(limits);
@@ -305,14 +305,26 @@ fn bytes_slice_and_concat_enforce_bounds_and_64k_cap() {
         STATUS_INVALID_BYTES
     );
 
-    // Concat exceeding 64 KiB cap fails cleanly.
+    // Concat above 64 KiB succeeds within the 4 MiB runtime ceiling.
     let (st, big1) = harness.call_triple(HEAP_FILL_BYTES, [40_000, 1, 0]);
     assert_eq!(st, STATUS_OK);
     let (st, big2) = harness.call_triple(HEAP_FILL_BYTES, [30_000, 2, 0]);
     assert_eq!(st, STATUS_OK);
+    let (st, mid_joined) = harness.call_triple(HEAP_CONCAT_BYTES, [big1 as i64, big2 as i64, 0]);
+    assert_eq!(st, STATUS_OK);
+    assert_eq!(
+        harness.call_triple(wings_abi::HEAP_BYTES_LEN, [mid_joined as i64, 0, 0]),
+        (STATUS_OK, 70_000)
+    );
+
+    // Concat exceeding the 4 MiB ceiling fails cleanly.
+    let (st, half1) = harness.call_triple(HEAP_FILL_BYTES, [2_100_000, 1, 0]);
+    assert_eq!(st, STATUS_OK);
+    let (st, half2) = harness.call_triple(HEAP_FILL_BYTES, [2_100_000, 2, 0]);
+    assert_eq!(st, STATUS_OK);
     assert_eq!(
         harness
-            .call_triple(HEAP_CONCAT_BYTES, [big1 as i64, big2 as i64, 0])
+            .call_triple(HEAP_CONCAT_BYTES, [half1 as i64, half2 as i64, 0])
             .0,
         STATUS_INVALID_BYTES
     );

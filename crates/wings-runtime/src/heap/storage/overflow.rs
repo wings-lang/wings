@@ -464,7 +464,7 @@ impl OverflowStorage {
             return Ok(());
         };
         if pool.free.is_empty()
-            && usize::from(pool.used) >= pool.entries.len()
+            && (pool.used as usize) >= pool.entries.len()
             && pool.entries.len() >= max_capacity
         {
             return Err(crate::RuntimeError::HeapCapacityExhausted.into());

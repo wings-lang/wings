@@ -278,8 +278,13 @@ mod tests {
         let mut image = {
             let mut exec = owner_mailbox.exec_lock();
             exec.set_owner(Some(0));
-            exec.take_claimed_image(&owner_account, &module, owner_mailbox.inner.heap_records)
-                .expect("idle actor has image")
+            exec.take_claimed_image(
+                &owner_account,
+                &module,
+                owner_mailbox.inner.heap_records(),
+                owner_mailbox.inner.shared.transfer_budget,
+            )
+            .expect("idle actor has image")
         };
         image.failed = true;
         handle.shared.run_queues.inc_active(0);
@@ -439,8 +444,13 @@ mod tests {
         let image = {
             let mut exec = owner_mailbox.exec_lock();
             exec.set_owner(Some(0));
-            exec.take_claimed_image(&owner_account, &module, owner_mailbox.inner.heap_records)
-                .expect("idle actor has image")
+            exec.take_claimed_image(
+                &owner_account,
+                &module,
+                owner_mailbox.inner.heap_records(),
+                owner_mailbox.inner.shared.transfer_budget,
+            )
+            .expect("idle actor has image")
         };
         handle.shared.run_queues.inc_active(0);
         owner_account

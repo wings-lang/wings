@@ -76,8 +76,8 @@ pub use host::drivers::{HostDrivers, SchedulerDrivers};
 pub const SLOT_PROBE_LAYOUT_BUCKETS: usize = 136; // heap slot probe layout buckets
 pub use heap::{
     ByteStateSnapshot, CollectionStats, FieldType, HeapChargeBreakdown, HeapRef, HeapStats,
-    HeapTableBreakdown, OverflowSnapshot, RecordHeap, RecordLayout, RecordValue, RootFrame,
-    ShadowRoots,
+    HeapTableBreakdown, MAX_RECORDS as MAX_HEAP_RECORDS, OverflowSnapshot, RecordHeap,
+    RecordLayout, RecordValue, RootFrame, ShadowRoots,
 };
 pub use host::hostcall::{
     CapabilityGrant, ClockCapability, HostCapability, HostCapabilityRegistry, HostcallContext,
@@ -90,7 +90,10 @@ pub use host::tcp_listen::TCP_LISTEN_CAPABILITY;
 pub use host::values::MessageValue;
 pub use ingress_requests::{IngressRequest, MAX_REACTOR_SHARDS, REACTOR_READY_QUEUE_CAP};
 pub use latency::HistogramSnapshot;
-pub use message_values::TypedListReply;
+pub use message_values::{
+    DEFAULT_MESSAGE_BYTES, DEFAULT_MESSAGE_NODES, MAX_MESSAGE_BYTES_LIMIT, MAX_MESSAGE_NODES_LIMIT,
+    MessageTransferBudget, TypedListReply,
+};
 pub use module::{HandlerId, ScalarModule};
 pub use native::memory::{
     NativeMemoryLedger, NativeProcessMemory, native_memory_ledger, sample_process_memory,

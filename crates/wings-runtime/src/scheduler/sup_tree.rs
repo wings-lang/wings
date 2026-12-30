@@ -441,7 +441,8 @@ impl Shared {
             exec.take_claimed_image(
                 &sup_mailbox.inner.account,
                 &sup_mailbox.inner.module,
-                sup_mailbox.inner.heap_records,
+                sup_mailbox.inner.heap_records(),
+                self.config.transfer_budget,
             )
             .ok_or_else(|| String::from("supervisor image missing during boot"))?
         };

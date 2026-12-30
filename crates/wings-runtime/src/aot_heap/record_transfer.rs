@@ -42,6 +42,7 @@ pub(crate) unsafe fn export_record_reply(
     }
 
     let mut typed_entries: Vec<(u8, crate::message_values::TypedValue)> = Vec::new();
+    let mut prepaid = None;
     for (index, ty) in expansion.fields[..count].iter().enumerate() {
         if !ty.uses_list_payload() {
             continue;
@@ -52,6 +53,7 @@ pub(crate) unsafe fn export_record_reply(
                 &mut ctx,
                 references[index] as i64,
                 STATUS_REPLY_REJECTED,
+                &mut prepaid,
             )?;
             typed_entries.push((index as u8, exported));
             arguments[index] = ListPayload::encode(0, 0);
@@ -71,6 +73,7 @@ pub(crate) unsafe fn export_record_reply(
                 &mut ctx,
                 references[index] as i64,
                 STATUS_REPLY_REJECTED,
+                &mut prepaid,
             )?;
             typed_entries.push((index as u8, exported));
             arguments[index] = ListPayload::encode(0, 0);
@@ -110,8 +113,12 @@ pub(crate) unsafe fn export_record_reply(
         arguments[index] = ListPayload::encode(start, scratch_len);
     }
     if !typed_entries.is_empty() {
-        let typed = crate::message_values::TypedListPayload::from_entries(&account, typed_entries)
-            .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
+        let typed = crate::message_values::TypedListPayload::from_entries_charged(
+            &account,
+            typed_entries,
+            prepaid,
+        )
+        .map_err(|_| STATUS_HEAP_EXHAUSTED)?;
         lists.typed = Some(Box::new(typed));
     }
 
@@ -138,12 +145,14 @@ pub(crate) unsafe fn export_record_reply(
             bytes_mask |= 1u64 << index;
         }
     }
+    let max_bytes = ctx.heap().transfer_budget().max_bytes;
     let bytes = super::transfer::export_heap_buffers(
         &mut ctx,
         &mut arguments[..count],
         &refs[..count],
         bytes_mask,
         string_mask,
+        max_bytes,
         STATUS_REPLY_REJECTED,
     )?;
     let payload = crate::host::values::HostMessage {
@@ -152,7 +161,7 @@ pub(crate) unsafe fn export_record_reply(
         lists,
         bytes,
     };
-    RecordReply::from_parts(lease, payload).map_err(|_| STATUS_INVALID_ROOT)
+    RecordReply::from_parts_bounded(lease, payload, max_bytes).map_err(|_| STATUS_INVALID_ROOT)
 }
 
 fn collect_record_fields(

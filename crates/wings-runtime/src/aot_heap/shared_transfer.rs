@@ -156,12 +156,11 @@ pub(super) fn export_typed_shared_int_slice(
     total_bytes: &mut usize,
     overflow_status: u32,
 ) -> Result<crate::message_values::TypedValue, u32> {
-    use crate::message_values::{
-        MAX_MESSAGE_BYTES, MAX_TYPED_LIST_NODES, SharedIntSlice, TypedValue,
-    };
+    use crate::message_values::{SharedIntSlice, TypedValue};
+    let budget = ctx.heap().transfer_budget();
     *nodes = nodes.saturating_add(slice_len);
     *total_bytes = total_bytes.saturating_add(slice_len.saturating_mul(8));
-    if *nodes > MAX_TYPED_LIST_NODES || *total_bytes > MAX_MESSAGE_BYTES {
+    if *nodes > budget.max_nodes || *total_bytes > budget.max_bytes {
         return Err(overflow_status);
     }
     if slice_len >= crate::heap::SHARED_INT_LIST_THRESHOLD

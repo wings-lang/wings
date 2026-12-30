@@ -332,11 +332,25 @@ impl ClaimedImage {
 
 impl ActorExecState {
     #[inline]
+    pub(in crate::scheduler) fn take_claimed_image_for(
+        &mut self,
+        inner: &SharedMailboxInner,
+    ) -> Option<ClaimedImage> {
+        self.take_claimed_image(
+            &inner.account,
+            &inner.module,
+            inner.heap_records(),
+            inner.shared.transfer_budget,
+        )
+    }
+
+    #[inline]
     pub(in crate::scheduler) fn take_claimed_image(
         &mut self,
         account: &ResourceAccount,
         module: &ScalarModule,
-        heap_records: Option<std::num::NonZeroU16>,
+        heap_records: Option<std::num::NonZeroU32>,
+        transfer_budget: crate::MessageTransferBudget,
     ) -> Option<ClaimedImage> {
         if (self.flags & EXEC_FLAG_HAS_IMAGE) == 0 {
             return None;
@@ -351,8 +365,11 @@ impl ActorExecState {
                 .and_then(|layouts| {
                     let template = layouts.init_template().ok_or("missing init template")?;
                     let max_cap =
-                        heap_records.map_or(crate::DEFAULT_HEAP_RECORDS, |n| usize::from(n.get()));
-                    AotHeap::materialize_template(template, account, &layouts, max_cap)
+                        heap_records.map_or(crate::DEFAULT_HEAP_RECORDS, |n| n.get() as usize);
+                    let mut h =
+                        AotHeap::materialize_template(template, account, &layouts, max_cap)?;
+                    h.set_transfer_budget(transfer_budget)?;
+                    Ok(h)
                 });
             failed |= restored.is_err();
             restored.ok()
@@ -360,7 +377,11 @@ impl ActorExecState {
             let restored = module
                 .shared_aot_layouts()
                 .map_err(|_| "missing layouts")
-                .and_then(|layouts| AotHeap::resume(&mut parked, account, &layouts));
+                .and_then(|layouts| {
+                    let mut h = AotHeap::resume(&mut parked, account, &layouts)?;
+                    h.set_transfer_budget(transfer_budget)?;
+                    Ok(h)
+                });
             if restored.is_err() {
                 parked.release(account);
                 failed = true;
@@ -475,5 +496,37 @@ impl std::ops::DerefMut for ActorExecGuard<'_> {
 impl Drop for ActorExecGuard<'_> {
     fn drop(&mut self) {
         self.inner.exec_locked.unlock();
+    }
+}
+
+impl SharedMailboxInner {
+    #[inline]
+    pub(in crate::scheduler) fn heap_records(&self) -> Option<std::num::NonZeroU32> {
+        self.has_heap_records.then(|| {
+            std::num::NonZeroU32::new(u32::from(self.heap_records_m1) + 1)
+                .expect("heap_records_m1 + 1 is non-zero")
+        })
+    }
+}
+
+impl SharedMailbox {
+    pub(in crate::scheduler) fn keep_active_if_nonempty(&self) -> bool {
+        if self.inner.stopping.load(Ordering::Acquire) {
+            self.inner.active_or_queued.store(false, Ordering::Release);
+            return false;
+        }
+        // Dekker pair with `try_push_fast` (which publishes `tail` then
+        // `fence(SeqCst)` then loads `active_or_queued`): clear
+        // `active_or_queued` with `SeqCst` before reading `tail` with `SeqCst`
+        // so a concurrent producer cannot miss both the active flag and our
+        // emptiness check.
+        self.inner.active_or_queued.store(false, Ordering::SeqCst);
+        let tail = self.inner.tail_pos_seqcst();
+        let keep = tail != self.inner.queue().popped.load(Ordering::Relaxed)
+            && !self.inner.stopping.load(Ordering::Acquire);
+        if keep {
+            self.inner.active_or_queued.store(true, Ordering::Release);
+        }
+        keep
     }
 }

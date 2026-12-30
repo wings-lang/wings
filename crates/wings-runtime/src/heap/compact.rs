@@ -1,5 +1,56 @@
 use super::*;
 
+const INLINE_REMAP_CAP: usize = 1024;
+
+/// Tiered slot-relocation table: stays stack-inline (2 KiB) for heaps up to
+/// 1,024 slots and spills to a three-level-admitted `Vec<u32>` for larger heaps
+/// so coroutine stack frames never grow with `MAX_RECORDS`.
+#[allow(clippy::large_enum_variant)]
+enum RemapTable {
+    Inline([u16; INLINE_REMAP_CAP]),
+    Heap {
+        base: usize,
+        entries: Vec<u32>,
+        _charge: Reservation,
+    },
+}
+
+impl RemapTable {
+    fn new(account: &ResourceAccount, target_cap: usize, old_cap: usize) -> Option<Self> {
+        if old_cap <= INLINE_REMAP_CAP {
+            return Some(Self::Inline([0u16; INLINE_REMAP_CAP]));
+        }
+        let high_len = old_cap.saturating_sub(target_cap);
+        let bytes = (high_len.saturating_mul(std::mem::size_of::<u32>())) as u64;
+        let charge = account.reserve_bytes(bytes).ok()?;
+        let mut entries = Vec::new();
+        entries.try_reserve_exact(high_len).ok()?;
+        entries.resize(high_len, 0);
+        Some(Self::Heap {
+            base: target_cap,
+            entries,
+            _charge: charge,
+        })
+    }
+
+    #[inline]
+    fn set(&mut self, src_idx: usize, dst_idx: usize) {
+        match self {
+            Self::Inline(arr) => arr[src_idx] = (dst_idx + 1) as u16,
+            Self::Heap { base, entries, .. } => entries[src_idx - *base] = (dst_idx + 1) as u32,
+        }
+    }
+
+    #[inline]
+    fn get(&self, src_idx: usize) -> Option<usize> {
+        let mapped = match self {
+            Self::Inline(arr) => usize::from(arr[src_idx]),
+            Self::Heap { base, entries, .. } => entries[src_idx - *base] as usize,
+        };
+        mapped.checked_sub(1)
+    }
+}
+
 impl RecordHeap {
     /// Relocates live slots above the target shrunk capacity into free low slots
     /// while the actor is idle and `root` is the sole external reference.
@@ -8,14 +59,14 @@ impl RecordHeap {
     /// slot was relocated.
     pub(crate) fn compact_for_shrink(&mut self, root: &mut Option<HeapRef>) -> bool {
         let old_cap = self.slots.len();
-        let min_cap = usize::from(self.min_capacity);
+        let min_cap = self.min_capacity();
         if old_cap <= min_cap || self.retired > 0 {
             return false;
         }
         // Compute the tightest capacity >= min_capacity that fits all live slots,
         // but only compact below the current capacity when it cuts the table by
         // at least half so steady-state growth does not thrash between handlers.
-        let target_cap = usize::from(self.allocated).max(min_cap);
+        let target_cap = (self.allocated as usize).max(min_cap);
         if target_cap >= old_cap || target_cap * 2 > old_cap {
             return false;
         }
@@ -60,22 +111,33 @@ impl RecordHeap {
         ref_maps: usize,
         root: &mut Option<HeapRef>,
     ) -> bool {
-        let mut visited_map_nodes = if ref_maps >= 2 {
+        let (_visited_charge, mut visited_map_nodes) = if ref_maps >= 2 {
             let max_nodes =
                 (self.map_bytes as usize / super::map_node::HAMT_NODE_HEADER_BYTES).max(1);
+            let buckets = max_nodes
+                .saturating_mul(8)
+                .div_ceil(7)
+                .max(8)
+                .next_power_of_two();
+            let est_bytes = (buckets.saturating_mul(std::mem::size_of::<usize>() + 1)) as u64;
+            let Ok(charge) = self.account.reserve_bytes(est_bytes) else {
+                return false;
+            };
             let mut set = std::collections::HashSet::new();
             if set.try_reserve(max_nodes).is_err() {
                 return false;
             }
-            Some(set)
+            (Some(charge), Some(set))
         } else {
-            None
+            (None, None)
         };
-        let mut remap = [0u16; MAX_RECORDS];
+        let Some(mut remap) = RemapTable::new(&self.account, target_cap, old_cap) else {
+            return false;
+        };
         let mut dst_cursor = 0usize;
         let mut moved = false;
 
-        for (src_idx, remap_slot) in remap.iter_mut().enumerate().take(old_cap).skip(target_cap) {
+        for src_idx in target_cap..old_cap {
             if !self.slots[src_idx].occupied {
                 continue;
             }
@@ -119,7 +181,7 @@ impl RecordHeap {
             self.mark_slot_free(src_idx);
 
             debug_assert!(dst_idx < MAX_RECORDS);
-            *remap_slot = (dst_idx + 1) as u16;
+            remap.set(src_idx, dst_idx);
             moved = true;
         }
 
@@ -129,7 +191,7 @@ impl RecordHeap {
 
         #[inline]
         fn remap_encoded(
-            remap: &[u16; MAX_RECORDS],
+            remap: &RemapTable,
             slots: &[Slot],
             target_cap: usize,
             encoded: u64,
@@ -138,11 +200,7 @@ impl RecordHeap {
             if target_slot < target_cap {
                 return None;
             }
-            let mapped = remap[target_slot];
-            if mapped == 0 {
-                return None;
-            }
-            let dst_idx = usize::from(mapped - 1);
+            let dst_idx = remap.get(target_slot)?;
             Some((u64::from(slots[dst_idx].generation) << 32) | (dst_idx as u64))
         }
 
@@ -222,16 +280,14 @@ impl RecordHeap {
 
         if let Some(committed) = root.as_mut() {
             let target_slot = committed.slot as usize;
-            if target_slot >= target_cap {
-                let mapped = remap[target_slot];
-                if mapped != 0 {
-                    let dst_idx = usize::from(mapped - 1);
-                    *committed = HeapRef {
-                        heap: committed.heap,
-                        slot: dst_idx as u32,
-                        generation: self.slots[dst_idx].generation,
-                    };
-                }
+            if target_slot >= target_cap
+                && let Some(dst_idx) = remap.get(target_slot)
+            {
+                *committed = HeapRef {
+                    heap: committed.heap,
+                    slot: dst_idx as u32,
+                    generation: self.slots[dst_idx].generation,
+                };
             }
         }
         self.free_hint = 0;

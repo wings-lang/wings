@@ -371,3 +371,113 @@ fn render_scalar_lexemes() {
     assert!(render_float(f64::NAN).is_err());
     assert!(render_float(f64::INFINITY).is_err());
 }
+
+#[test]
+fn large_json_documents_up_to_4_mib_canonicalize_index_query_and_refund_across_quota_edges() {
+    use super::json_codec::MAX_JSON_BYTES;
+    use crate::{ResourceAccount, Resources};
+
+    // 1. Within-limit (~1.5 MiB) object with >= 8 fields and offsets well beyond u16::MAX (65,535),
+    //    including an escaped key past 1 MiB, verifying FieldIndex u32 offsets + zero-alloc hashing.
+    let pad = "x".repeat(200_000);
+    let mut big_obj = String::from("{");
+    for i in 0..8 {
+        if i > 0 {
+            big_obj.push(',');
+        }
+        big_obj.push_str(&format!("\"k{i}\":\"{pad}\""));
+    }
+    big_obj.push_str(",\"tail\\\"key\":42}");
+    assert!(big_obj.len() > 1_600_000 && big_obj.len() < MAX_JSON_BYTES);
+
+    let limits = Resources {
+        bytes: 16 << 20,
+        ..Default::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let tenant = runtime.tenant(limits).unwrap();
+    let process = tenant.process(limits).unwrap();
+
+    // Canonicalize with process account and verify complete refund on drop.
+    let canon_buf = {
+        let mut work = JsonWork::new_for_test(process.clone());
+        let out = json_codec::canonicalize_accounted(big_obj.as_bytes(), &mut work).unwrap();
+        assert!(runtime.used().bytes >= out.len() as u64);
+        assert_eq!(out.as_slice(), big_obj.as_bytes());
+        out.into_vec()
+    };
+    assert_eq!(runtime.used().bytes, 0);
+
+    // FieldIndex builds and looks up fields at offsets > 65,535 (including escaped keys).
+    let mut work = JsonWork::new_for_test(process.clone());
+    let index = json_query::FieldIndex::build(&canon_buf, &process, &mut work).unwrap();
+    assert!(runtime.used().bytes > 0);
+    assert_eq!(
+        index.get(&canon_buf, b"tail\"key", &mut work),
+        Some(&b"42"[..])
+    );
+    assert_eq!(
+        index.get(&canon_buf, b"k7", &mut work).map(<[u8]>::len),
+        Some(pad.len() + 2)
+    );
+    assert_eq!(index.get(&canon_buf, b"missing", &mut work), None);
+    drop(index);
+    assert_eq!(runtime.used().bytes, 0);
+
+    // QueryCache falls back cleanly to linear scan when quota cannot fit FieldIndex.
+    let tight = ResourceAccount::runtime(Resources {
+        bytes: 64,
+        ..Default::default()
+    });
+    let mut cache = json_query::QueryCache::default();
+    let mut tight_work = JsonWork::new_for_test(tight.clone());
+    for _ in 0..3 {
+        assert_eq!(
+            cache.lookup(1, &canon_buf, b"tail\"key", &tight, &mut tight_work),
+            Some(&b"42"[..])
+        );
+    }
+    assert_eq!(tight.used().bytes, 0);
+
+    // 2. Exact 4 MiB JSON string literal succeeds; 4 MiB + 1 byte is rejected.
+    let mut exact = Vec::with_capacity(MAX_JSON_BYTES);
+    exact.push(b'"');
+    exact.resize(MAX_JSON_BYTES - 1, b'a');
+    exact.push(b'"');
+    assert_eq!(exact.len(), MAX_JSON_BYTES);
+    {
+        let mut work = JsonWork::new_for_test(process.clone());
+        let parsed = json_codec::canonicalize_accounted(&exact, &mut work).unwrap();
+        assert_eq!(parsed.len(), MAX_JSON_BYTES);
+        let decoded = json_query::decode_string_accounted(parsed.as_slice(), &mut work).unwrap();
+        assert_eq!(decoded.len(), MAX_JSON_BYTES - 2);
+    }
+    assert_eq!(runtime.used().bytes, 0);
+
+    // Over limit: 4 MiB + 1 byte rejected without charging.
+    let mut over = Vec::with_capacity(MAX_JSON_BYTES + 1);
+    over.push(b'"');
+    over.resize(MAX_JSON_BYTES, b'a');
+    over.push(b'"');
+    {
+        let mut work = JsonWork::new_for_test(process.clone());
+        assert!(json_codec::canonicalize_accounted(&over, &mut work).is_err());
+        assert!(work.finish(()).is_ok());
+    }
+    assert_eq!(runtime.used().bytes, 0);
+
+    // 3. Quota exhaustion at Process / Tenant / Runtime returns STATUS_HEAP_EXHAUSTED and refunds.
+    let small_limits = Resources {
+        bytes: 128 << 10,
+        ..Default::default()
+    };
+    let rt_small = ResourceAccount::runtime(small_limits);
+    let tn_small = rt_small.tenant(small_limits).unwrap();
+    let pr_small = tn_small.process(small_limits).unwrap();
+    {
+        let mut work = JsonWork::new_for_test(pr_small.clone());
+        assert!(json_codec::canonicalize_accounted(&exact, &mut work).is_err());
+        assert_eq!(work.finish(()), Err(wings_abi::STATUS_HEAP_EXHAUSTED));
+    }
+    assert_eq!(rt_small.used().bytes, 0);
+}

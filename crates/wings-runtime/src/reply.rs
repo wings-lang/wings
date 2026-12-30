@@ -7,7 +7,9 @@ use std::sync::Arc;
 use wings_abi::ScalarContext;
 use wings_abi::{STATUS_HEAP_EXHAUSTED, STATUS_INVALID_STRING, ValueType};
 
-use crate::message_values::{BytePayload, MAX_LIST_ELEMENTS, MAX_MESSAGE_BYTES, TypedListReply};
+#[cfg(test)]
+use crate::message_values::MAX_MESSAGE_BYTES;
+use crate::message_values::{BytePayload, MAX_LIST_ELEMENTS, TypedListReply};
 use crate::{RecordReply, Reservation, ResourceAccount, ResourceLevel, Resources};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,15 +86,28 @@ struct ByteContents {
 }
 
 impl BytesReply {
+    #[cfg(test)]
     pub(crate) fn from_payload(
         account: &ResourceAccount,
+        payload: BytePayload,
+    ) -> Result<Self, String> {
+        Self::from_payload_bounded(account, payload, MAX_MESSAGE_BYTES)
+    }
+
+    pub(crate) fn from_payload_bounded(
+        account: &ResourceAccount,
         mut payload: BytePayload,
+        max_bytes: usize,
     ) -> Result<Self, String> {
         let len = payload.as_slice().len();
         if account.level() != ResourceLevel::Process
             || payload.mask != 1
             || payload.string_mask != 0
-            || !payload.valid(&[crate::message_values::ListPayload::encode(0, len)], 1)
+            || !payload.valid_with_limit(
+                &[crate::message_values::ListPayload::encode(0, len)],
+                1,
+                max_bytes,
+            )
         {
             return Err("invalid byte reply payload".into());
         }
@@ -224,12 +239,21 @@ impl StringReply {
 
     /// Fast path for payloads exported directly from a managed `STRING_LAYOUT`
     /// heap slot whose UTF-8 validity is enforced at allocation time.
+    #[cfg(test)]
     pub(crate) fn from_validated_payload(
         account: &ResourceAccount,
+        payload: BytePayload,
+    ) -> Result<Self, u32> {
+        Self::from_validated_payload_bounded(account, payload, MAX_MESSAGE_BYTES)
+    }
+
+    pub(crate) fn from_validated_payload_bounded(
+        account: &ResourceAccount,
         mut payload: BytePayload,
+        max_bytes: usize,
     ) -> Result<Self, u32> {
         let total_len = payload.as_slice().len();
-        if payload.string_mask != 1 || total_len > MAX_MESSAGE_BYTES {
+        if payload.string_mask != 1 || total_len > max_bytes {
             return Err(STATUS_INVALID_STRING);
         }
         debug_assert!(
@@ -239,7 +263,8 @@ impl StringReply {
         payload.string_mask = 0;
         payload.validated_utf8_mask = 0;
         Ok(Self {
-            bytes: BytesReply::from_payload(account, payload).map_err(|_| STATUS_HEAP_EXHAUSTED)?,
+            bytes: BytesReply::from_payload_bounded(account, payload, max_bytes)
+                .map_err(|_| STATUS_HEAP_EXHAUSTED)?,
         })
     }
 

@@ -337,23 +337,155 @@ fn string_concatenation_keeps_both_roots_at_gc_checkpoints_and_enforces_limit() 
         (STATUS_OK, 65536)
     );
     let before = runtime.used();
+    // 64 KiB + 32 KiB = 96 KiB now succeeds under the 4 MiB runtime ceiling.
+    // SAFETY: `context` is bound to `heap` with `doubled` and `string` rooted in `frame`.
+    let (status, tripled) = unsafe {
+        bytes(
+            &mut context,
+            HEAP_CONCAT_STRINGS,
+            [doubled as i64, string as i64, 0],
+        )
+    };
+    assert_eq!(status, STATUS_OK);
     assert_eq!(
-        // SAFETY: `context` is bound to `heap` with `string` and `doubled` rooted in `frame`.
-        unsafe {
-            bytes(
-                &mut context,
-                HEAP_CONCAT_STRINGS,
-                [doubled as i64, string as i64, 0],
-            )
-        },
-        (STATUS_INVALID_STRING, 79)
+        // SAFETY: `tripled` is a live string reference on `heap`.
+        unsafe { bytes(&mut context, HEAP_STRING_LEN, [tripled as i64, 0, 0]) },
+        (STATUS_OK, 98304)
     );
-    assert_eq!(runtime.used(), before);
     assert_eq!(
         heap.heap
             .string_bytes(heap.heap.import_reference(doubled).unwrap())
             .unwrap(),
         vec![b'a'; 65536]
+    );
+    let _ = before;
+    drop(heap);
+    assert_eq!(runtime.used(), Resources::default());
+
+    // Verify 2 MiB + 2 MiB == exact 4 MiB succeeds, while 4 MiB + 1 byte is rejected cleanly.
+    let limits = Resources {
+        bytes: 16 << 20,
+        ..Resources::default()
+    };
+    let runtime = ResourceAccount::runtime(limits);
+    let account = runtime.tenant(limits).unwrap().process(limits).unwrap();
+    let mut heap = AotHeap::new(&account, 16).unwrap();
+    let flag = std::sync::atomic::AtomicU32::new(0);
+    let mut ctx4m = super::context(&mut heap, &flag);
+    ctx4m.slow_path = Some(resume_one_step);
+    ctx4m.remaining_steps = 1_000_000;
+    let half_len = crate::heap::MAX_BYTES / 2;
+    let half_bytes = raw_bytes(&mut heap, &vec![b'a'; half_len]);
+    let one_bytes = raw_bytes(&mut heap, b"z");
+    let roots0 = [half_bytes, one_bytes];
+    let frame0 = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots0.as_ptr(),
+        count: roots0.len(),
+    };
+    ctx4m.roots = &frame0;
+    rebind_heap(&mut ctx4m, &mut heap);
+    // SAFETY: `half_bytes` and `one_bytes` are rooted in `frame0`.
+    let (st, half_str) = unsafe {
+        bytes(
+            &mut ctx4m,
+            HEAP_STRING_FROM_BYTES,
+            [half_bytes as i64, 0, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    // SAFETY: `one_bytes` is rooted in `frame0`.
+    let (st, one_str) =
+        unsafe { bytes(&mut ctx4m, HEAP_STRING_FROM_BYTES, [one_bytes as i64, 0, 0]) };
+    assert_eq!(st, STATUS_OK);
+    let roots1 = [half_str, one_str, 0];
+    let frame1 = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots1.as_ptr(),
+        count: 2,
+    };
+    ctx4m.roots = &frame1;
+    // SAFETY: `half_str` is rooted in `frame1`.
+    let (st, exact_4m) = unsafe {
+        bytes(
+            &mut ctx4m,
+            HEAP_CONCAT_STRINGS,
+            [half_str as i64, half_str as i64, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    let roots2 = [half_str, one_str, exact_4m];
+    let frame2 = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots2.as_ptr(),
+        count: roots2.len(),
+    };
+    ctx4m.roots = &frame2;
+    assert_eq!(
+        // SAFETY: `exact_4m` is rooted in `frame2`.
+        unsafe { bytes(&mut ctx4m, HEAP_STRING_LEN, [exact_4m as i64, 0, 0]) },
+        (STATUS_OK, crate::heap::MAX_BYTES as u64)
+    );
+    let before_over = runtime.used();
+    assert_eq!(
+        // SAFETY: `exact_4m` and `one_str` are rooted in `frame2`.
+        unsafe {
+            bytes(
+                &mut ctx4m,
+                HEAP_CONCAT_STRINGS,
+                [exact_4m as i64, one_str as i64, 0],
+            )
+        },
+        (STATUS_INVALID_STRING, 79)
+    );
+    assert_eq!(runtime.used(), before_over);
+    // In-place concat with right_len > 512 enforces admission and refunds temp copy.
+    ctx4m.remaining_steps = 1_000_000;
+    // SAFETY: `ctx4m` is bound to `heap` with live `flag`.
+    let (st, base_1m_bytes) = unsafe {
+        bytes(
+            &mut ctx4m,
+            wings_abi::HEAP_FILL_BYTES,
+            [1 << 20, b'x' as i64, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    let roots3 = [base_1m_bytes, half_str, one_str];
+    let frame3 = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots3.as_ptr(),
+        count: roots3.len(),
+    };
+    ctx4m.roots = &frame3;
+    // SAFETY: `base_1m_bytes` is rooted in `frame3`.
+    let (st, base_1m) = unsafe {
+        bytes(
+            &mut ctx4m,
+            HEAP_STRING_FROM_BYTES,
+            [base_1m_bytes as i64, 0, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    let roots4 = [base_1m, half_str];
+    let frame4 = ShadowFrame {
+        previous: std::ptr::null(),
+        slots: roots4.as_ptr(),
+        count: roots4.len(),
+    };
+    ctx4m.roots = &frame4;
+    // SAFETY: `base_1m` and `half_str` are rooted in `frame4`.
+    let (st, appended) = unsafe {
+        bytes(
+            &mut ctx4m,
+            HEAP_CONCAT_STRINGS | wings_abi::HEAP_OP_INPLACE_FLAG,
+            [base_1m as i64, half_str as i64, 0],
+        )
+    };
+    assert_eq!(st, STATUS_OK);
+    assert_eq!(
+        // SAFETY: `appended` is a live string reference on `heap`.
+        unsafe { bytes(&mut ctx4m, HEAP_STRING_LEN, [appended as i64, 0, 0]) },
+        (STATUS_OK, ((1 << 20) + half_len) as u64)
     );
     drop(heap);
     assert_eq!(runtime.used(), Resources::default());

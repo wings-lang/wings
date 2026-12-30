@@ -271,7 +271,7 @@ impl RecordHeap {
                     if !allow_grow {
                         return Ok(SlotAlloc::NeedGc);
                     }
-                    if self.slots.len() < usize::from(self.max_capacity) {
+                    if self.slots.len() < self.max_capacity() {
                         self.grow()?;
                         self.find_free_slot(0, self.slots.len())
                             .ok_or(crate::RuntimeError::HeapCapacityExhausted)?
@@ -296,7 +296,7 @@ impl RecordHeap {
         self.allocated += 1;
         #[cfg(feature = "transfer-probe")]
         super::slot_probe::record_slow_new_slot(INT_SLICE_LAYOUT);
-        self.free_hint = (index + 1) as u16;
+        self.free_hint = (index + 1) as u32;
         Ok(SlotAlloc::Done(HeapRef {
             heap: self.identity,
             slot: index as u32,
@@ -445,7 +445,7 @@ impl RecordHeap {
                     if !allow_grow {
                         return Ok(SlotAlloc::NeedGc);
                     }
-                    if self.slots.len() < usize::from(self.max_capacity) {
+                    if self.slots.len() < self.max_capacity() {
                         self.grow()?;
                         self.find_free_slot(0, self.slots.len())
                             .ok_or(crate::RuntimeError::HeapCapacityExhausted)?
@@ -477,7 +477,7 @@ impl RecordHeap {
         self.allocated += 1;
         #[cfg(feature = "transfer-probe")]
         super::slot_probe::record_slow_new_slot(layout);
-        self.free_hint = (index + 1) as u16;
+        self.free_hint = (index + 1) as u32;
         Ok(SlotAlloc::Done(HeapRef {
             heap: self.identity,
             slot: index as u32,
