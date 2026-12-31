@@ -15,6 +15,7 @@ import traceback
 
 from verify_resource_receipt import validate as validate_resource_receipt
 from verify_atomic_progress import validate as validate_atomic_progress
+from verify_reliability_p0 import verify_reliability_p0
 
 
 from aot_support import (
@@ -1421,6 +1422,7 @@ def run_regressions(directory):
     verify_list_message_roots(directory)
     verify_allocation_pressure(directory)
     verify_record_pressure(directory)
+    verify_reliability_p0(directory)
 
 
 def main():
@@ -1432,6 +1434,7 @@ def main():
         actor_contracts = parent / "actor-contracts"
         actor_contracts.mkdir()
         verify_actor_contracts(actor_contracts)
+        verify_reliability_p0(parent)
         verify_cli_module_admission(parent)
         counter = parent / "counter"
         command([COMPILER, "build", ROOT / "examples/counter.wings", "-o", counter])

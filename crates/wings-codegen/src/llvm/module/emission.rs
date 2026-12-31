@@ -81,6 +81,7 @@ unsafe extern "C" {
 pub(super) fn emit_object(
     module: LLVMModuleRef,
     target_machine: LLVMTargetMachineRef,
+    optimization: crate::OptimizationLevel,
     functions: &[FunctionRecord],
     frame_requirements: &[FrameRequirement],
     frame_probes: &[(usize, u32)],
@@ -102,21 +103,45 @@ pub(super) fn emit_object(
         let message = take_message(error);
         return Err(format!("LLVM module verification failed: {message}")).into();
     }
-    let options = unsafe { LLVMCreatePassBuilderOptions() };
-    let passes = if cfg!(debug_assertions) {
-        c"function(sroa,simplifycfg,early-cse)"
-    } else {
-        c"default<O3>"
+    let passes = match optimization {
+        crate::OptimizationLevel::None => None,
+        crate::OptimizationLevel::Default => Some(if cfg!(debug_assertions) {
+            c"function(sroa,simplifycfg,early-cse)"
+        } else {
+            c"default<O3>"
+        }),
+        crate::OptimizationLevel::Full => Some(c"default<O3>"),
     };
-    let pass_error = unsafe { LLVMRunPasses(module, passes.as_ptr(), target_machine, options) };
-    unsafe { LLVMDisposePassBuilderOptions(options) };
-    if !pass_error.is_null() {
-        let error_message = unsafe { LLVMGetErrorMessage(pass_error) };
-        let message = unsafe { CStr::from_ptr(error_message) }
-            .to_string_lossy()
-            .into_owned();
-        unsafe { LLVMDisposeErrorMessage(error_message) };
-        return Err(format!("LLVM optimization failed: {message}")).into();
+    if let Some(passes) = passes {
+        let options = unsafe { LLVMCreatePassBuilderOptions() };
+        let pass_error = unsafe { LLVMRunPasses(module, passes.as_ptr(), target_machine, options) };
+        unsafe { LLVMDisposePassBuilderOptions(options) };
+        if !pass_error.is_null() {
+            let error_message = unsafe { LLVMGetErrorMessage(pass_error) };
+            let message = unsafe { CStr::from_ptr(error_message) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe { LLVMDisposeErrorMessage(error_message) };
+            return Err(format!("LLVM optimization failed: {message}")).into();
+        }
+        #[cfg(any(debug_assertions, test))]
+        {
+            let mut post_error = std::ptr::null_mut();
+            let post_verified = unsafe {
+                LLVMVerifyModule(
+                    module,
+                    LLVMVerifierFailureAction::LLVMReturnStatusAction,
+                    &mut post_error,
+                )
+            };
+            if post_verified != 0 {
+                let message = take_message(post_error);
+                return Err(format!(
+                    "LLVM module verification failed after optimization: {message}"
+                ))
+                .into();
+            }
+        }
     }
     let name_ptrs: Vec<*const std::ffi::c_char> = functions
         .iter()

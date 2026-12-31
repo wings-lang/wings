@@ -186,6 +186,7 @@ pub struct ObjectModule {
     context: LLVMContextRef,
     module: LLVMModuleRef,
     target_machine: LLVMTargetMachineRef,
+    optimization: crate::OptimizationLevel,
     data: Vec<DataEntry>,
     functions: Vec<FunctionRecord>,
     frame_requirements: Vec<FrameRequirement>,
@@ -218,7 +219,10 @@ pub trait Module {
 }
 
 impl ObjectModule {
-    pub fn new(feedback: FrameFeedback) -> Result<Self, String> {
+    pub fn new(
+        feedback: FrameFeedback,
+        optimization: crate::OptimizationLevel,
+    ) -> Result<Self, String> {
         let initialized = *LLVM_NATIVE_INITIALIZED.get_or_init(|| unsafe {
             LLVM_InitializeNativeTarget() == 0 && LLVM_InitializeNativeAsmPrinter() == 0
         });
@@ -249,10 +253,18 @@ impl ObjectModule {
                 triple_c.as_ptr(),
                 cpu.as_ptr(),
                 features.as_ptr(),
-                if cfg!(debug_assertions) {
-                    LLVMCodeGenOptLevel::LLVMCodeGenLevelLess
-                } else {
-                    LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive
+                match optimization {
+                    crate::OptimizationLevel::None => LLVMCodeGenOptLevel::LLVMCodeGenLevelNone,
+                    crate::OptimizationLevel::Default => {
+                        if cfg!(debug_assertions) {
+                            LLVMCodeGenOptLevel::LLVMCodeGenLevelLess
+                        } else {
+                            LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive
+                        }
+                    }
+                    crate::OptimizationLevel::Full => {
+                        LLVMCodeGenOptLevel::LLVMCodeGenLevelAggressive
+                    }
                 },
                 LLVMRelocMode::LLVMRelocPIC,
                 LLVMCodeModel::LLVMCodeModelDefault,
@@ -274,6 +286,7 @@ impl ObjectModule {
             context,
             module,
             target_machine,
+            optimization,
             data: Vec::new(),
             functions: Vec::new(),
             frame_requirements: Vec::new(),
@@ -421,6 +434,7 @@ impl ObjectModule {
         let product = emission::emit_object(
             self.module,
             self.target_machine,
+            self.optimization,
             &self.functions,
             &self.frame_requirements,
             &self.frame_probes,

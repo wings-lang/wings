@@ -16,6 +16,7 @@ pub(crate) struct HeapEmitCtx<'a> {
     pub(crate) output: Value,
     pub(crate) function: &'a Function,
     pub(crate) index: usize,
+    pub(crate) optimize: bool,
     pub(crate) analysis: &'a RecordAnalysis,
     pub(crate) donor: Option<Value>,
     pub(crate) live: &'a [usize],
@@ -325,7 +326,7 @@ fn emit_bytes_read(
             reference: ctx.registers[value],
             index: index_val,
             width,
-            guarded: crate::value_flow::guarded_read(ctx.function, ctx.index),
+            guarded: ctx.optimize && crate::value_flow::guarded_read(ctx.function, ctx.index),
         },
         checked_slots,
         |builder| {

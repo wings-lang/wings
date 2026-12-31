@@ -64,8 +64,16 @@ mod slot_probe_tests;
 #[cfg(feature = "transfer-probe")]
 pub(crate) mod spare_probe;
 mod string_in_place;
+mod torture;
+#[cfg(test)]
+pub(crate) use torture::GcTortureGuard;
+pub(crate) use torture::{
+    GcActiveGuard, poisoning_enabled, torture_enabled, torture_should_collect,
+};
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod torture_tests;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -20,6 +20,15 @@ impl BufferStorage {
     }
 
     #[inline]
+    pub(super) fn live_count(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(_) => 1,
+            Self::Pool(pool) => pool.live_count(),
+        }
+    }
+
+    #[inline]
     pub(super) fn has_spare(&self) -> bool {
         match self {
             Self::Empty | Self::One(_) => false,
@@ -432,11 +441,14 @@ impl RecordHeap {
             );
             self.map_bytes = self.map_bytes.saturating_sub(local_freed as u32);
         }
+        let cap = self.slots.len();
+        self.nursery.clear_old(cap, idx >> 6, idx & 63);
         let wrap = self.wrap_generations();
         let retired = {
             let slot = &mut self.slots[idx];
             slot.occupied = false;
             slot.unique = 0;
+            slot.poison_if_checked();
             slot.generation = advance_generation(slot.generation, wrap);
             slot.generation == 0
         };

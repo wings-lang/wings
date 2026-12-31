@@ -171,6 +171,15 @@ impl<'a> HeapContext<'a> {
         unsafe { collect_for_retry_recycling(self.context, state, recycle_len) }
     }
 
+    #[inline]
+    pub(super) fn maybe_torture_gc(&mut self) -> Result<(), u32> {
+        if crate::heap::torture_should_collect() {
+            // SAFETY: `Self::new` guarantees valid `heap_data` and `roots` chain.
+            unsafe { super::collect::collect_major_torture(self.context)? };
+        }
+        Ok(())
+    }
+
     /// Allocates a managed record, escalating through Minor/Major GC on quota
     /// or slot exhaustion.
     pub(super) fn allocate_managed(
@@ -178,6 +187,7 @@ impl<'a> HeapContext<'a> {
         layout: RecordLayout,
         values: &[RecordValue],
     ) -> Result<u64, u32> {
+        self.maybe_torture_gc()?;
         let mut gc = GcEscalation::None;
         loop {
             let mut cursor = 0;
@@ -205,6 +215,7 @@ impl<'a> HeapContext<'a> {
     /// Acquires a managed byte buffer, reusing spares or recycling a dead
     /// buffer via GC before failing with `STATUS_HEAP_EXHAUSTED`.
     pub(super) fn acquire_buffer(&mut self, length: usize) -> Result<ByteBuffer, u32> {
+        self.maybe_torture_gc()?;
         if self.heap().heap.has_slot_capacity() {
             if let Some(reused) = self.heap_mut().heap.take_spare_bytes(length) {
                 return Ok(reused);
@@ -242,6 +253,7 @@ impl<'a> HeapContext<'a> {
     /// Commits a prepared `ByteBuffer` into a managed `bytes` slot, running GC
     /// retries on slot exhaustion.
     pub(super) fn commit_buffer(&mut self, buffer: ByteBuffer) -> Result<u64, u32> {
+        self.maybe_torture_gc()?;
         let mut buffer = Some(buffer);
         let mut gc = GcEscalation::None;
         loop {
@@ -272,6 +284,7 @@ impl<'a> HeapContext<'a> {
         buffer: ByteBuffer,
         char_len: usize,
     ) -> Result<u64, u32> {
+        self.maybe_torture_gc()?;
         let mut buffer = Some(buffer);
         let mut gc = GcEscalation::None;
         loop {

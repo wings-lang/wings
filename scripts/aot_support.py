@@ -53,9 +53,10 @@ def kill_group(child):
     return before_cleanup
 
 
-def command(arguments, text="", expected=0, timeout=30, *, cwd=ROOT):
+def command(arguments, text="", expected=0, timeout=30, *, cwd=ROOT, env=None):
     arguments = [str(argument) for argument in arguments]
     started = time.monotonic()
+    merged_env = None if env is None else {**os.environ, **env}
     with subprocess.Popen(
         arguments,
         stdin=subprocess.PIPE,
@@ -63,6 +64,7 @@ def command(arguments, text="", expected=0, timeout=30, *, cwd=ROOT):
         stderr=subprocess.PIPE,
         text=True,
         cwd=cwd,
+        env=merged_env,
         start_new_session=True,
         preexec_fn=limit_child,
     ) as child:
@@ -95,9 +97,9 @@ def command(arguments, text="", expected=0, timeout=30, *, cwd=ROOT):
     )
 
 
-def invoke(directory, messages, expected=0):
+def invoke(directory, messages, expected=0, *, env=None):
     text = "".join(json.dumps(message) + "\n" for message in messages)
-    return command([RUNTIME, "run", "--trusted", directory], text, expected)
+    return command([RUNTIME, "run", "--trusted", directory], text, expected, env=env)
 
 
 def cargo_example(package, name, *arguments):

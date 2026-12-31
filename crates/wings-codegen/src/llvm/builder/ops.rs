@@ -138,7 +138,8 @@ impl FunctionBuilder<'_> {
     pub fn fcmp(&mut self, condition: FloatCC, left: Value, right: Value) -> Value {
         let predicate = match condition {
             FloatCC::Equal => LLVMRealPredicate::LLVMRealOEQ,
-            FloatCC::NotEqual => LLVMRealPredicate::LLVMRealONE,
+            // IEEE-754 `!=` is true whenever either operand is NaN (`!(a == b)`).
+            FloatCC::NotEqual => LLVMRealPredicate::LLVMRealUNE,
             FloatCC::LessThan => LLVMRealPredicate::LLVMRealOLT,
             FloatCC::LessThanOrEqual => LLVMRealPredicate::LLVMRealOLE,
             FloatCC::GreaterThan => LLVMRealPredicate::LLVMRealOGT,

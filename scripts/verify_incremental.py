@@ -171,7 +171,8 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
             if filename == "scripts/verify_file_sizes.py":
                 file_sizes = True
             if filename in {"scripts/verify_smoke.py", "scripts/verify_http.py", "scripts/aot_support.py",
-                            "scripts/verify_scalar_aot.py", "scripts/verify_allocation_failures.py"}:
+                            "scripts/verify_scalar_aot.py", "scripts/verify_allocation_failures.py",
+                            "scripts/verify_reliability_p0.py"}:
                 seeds.update({"wings-compiler", "wings-runtime"} & graph.keys())
                 smoke = True
         elif filename.startswith(("docs/", "site/")) or filename in {"README.md", "README.zh-CN.md"}:

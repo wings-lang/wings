@@ -135,8 +135,9 @@ fn pack_slots(
     let mut words = [0u64; 8 * 3 + LARGE_OVERFLOW_COUNT];
     let mut end = slots.len();
     for (header, slot) in words[..slots.len()].iter_mut().zip(slots) {
-        *header = u64::from(slot.generation) | (u64::from(slot.layout) << 32);
+        *header = u64::from(slot.generation);
         if slot.occupied {
+            *header |= u64::from(slot.layout) << 32;
             let extra = match slot.extra {
                 SlotExtraHandle::NONE => 0,
                 handle if handle == SlotExtraHandle::buffer(0) => 1,
@@ -197,6 +198,10 @@ fn unpack_slots(
             2 => SlotExtraHandle::map(0),
             index => SlotExtraHandle::overflow(index - 3),
         };
+        if !slot.occupied {
+            slot.poison_if_checked();
+            continue;
+        }
         for (flag, field) in [HAS_FIRST, HAS_SECOND]
             .into_iter()
             .zip(&mut slot.inline_fields)

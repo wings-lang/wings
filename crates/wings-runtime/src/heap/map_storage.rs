@@ -27,6 +27,15 @@ impl MapStorage {
     }
 
     #[inline]
+    pub(super) fn live_count(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(_) => 1,
+            Self::Pool(pool) => pool.live,
+        }
+    }
+
+    #[inline]
     pub(super) fn has_deferred(&self) -> bool {
         matches!(self, Self::Pool(pool) if !pool.deferred.is_empty())
     }

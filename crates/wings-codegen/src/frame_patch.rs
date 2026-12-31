@@ -25,7 +25,7 @@ pub(crate) fn patch_direct_meta(
     object_bytes: &mut [u8],
 ) -> Result<(), String> {
     for (actor, plan) in actors.iter().zip(plans.iter()) {
-        if actor.handlers.is_empty() {
+        if actor.handlers.is_empty() || !actor.options.optimization.emit_direct_fast_paths() {
             continue;
         }
         let mut procedure_frames = Vec::with_capacity(plan.proc_body_symbols.len());

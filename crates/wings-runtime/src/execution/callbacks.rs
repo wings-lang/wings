@@ -7,6 +7,11 @@ pub(super) unsafe extern "C" fn suspend_reusable(context: *mut ScalarContext) ->
     let (context, control, heap) = unsafe {
         let context = &mut *context;
         AotHeap::sync_from_context_ptr(context);
+        if crate::heap::torture_should_collect()
+            && let Err(status) = crate::aot_heap::collect_major_torture(context)
+        {
+            return status;
+        }
         let control = &*context.data.cast::<ReusableControl<'_>>();
         let heap = context
             .heap_data
@@ -38,6 +43,11 @@ pub(super) unsafe extern "C" fn suspend_scalar(context: *mut ScalarContext) -> u
     let (context, control, heap) = unsafe {
         let context = &mut *context;
         AotHeap::sync_from_context_ptr(context);
+        if crate::heap::torture_should_collect()
+            && let Err(status) = crate::aot_heap::collect_major_torture(context)
+        {
+            return status;
+        }
         let control = &*context.data.cast::<InvocationControl<'_>>();
         let heap = context
             .heap_data

@@ -509,7 +509,8 @@ mod tests {
 
     #[test]
     fn only_asymmetric_branches_weight_the_cold_successor() {
-        let mut module = ObjectModule::new(FrameFeedback::default()).unwrap();
+        let mut module =
+            ObjectModule::new(FrameFeedback::default(), crate::OptimizationLevel::Default).unwrap();
         let mut context = module.make_context();
         context.func.identifier = Some(
             module
@@ -552,7 +553,8 @@ mod tests {
 
     #[test]
     fn stack_addr_and_context_preserve_native_llvm_pointers_without_inttoptr() {
-        let mut module = ObjectModule::new(FrameFeedback::default()).unwrap();
+        let mut module =
+            ObjectModule::new(FrameFeedback::default(), crate::OptimizationLevel::Default).unwrap();
         let mut context = module.make_context();
         context.func.signature.managed_context = true;
         context.func.identifier = Some(
@@ -588,5 +590,32 @@ mod tests {
             }
         }
         assert_eq!(inttoptr_count, 1);
+    }
+
+    #[test]
+    fn float_not_equal_emits_unordered_une_for_ieee_nan() {
+        let mut module =
+            ObjectModule::new(FrameFeedback::default(), crate::OptimizationLevel::Default).unwrap();
+        let mut context = module.make_context();
+        context.func.signature.params = vec![
+            crate::llvm::AbiParam::new(Type::F64),
+            crate::llvm::AbiParam::new(Type::F64),
+        ];
+        context.func.signature.returns = vec![crate::llvm::AbiParam::new(Type::I1)];
+        context.func.identifier = Some(
+            module
+                .declare_function("fne", Linkage::Local, &context.func.signature)
+                .unwrap(),
+        );
+        let mut builder_context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        let params = builder.block_params(entry).to_vec();
+        let ne = builder.fcmp(crate::llvm::FloatCC::NotEqual, params[0], params[1]);
+        builder.return_(&[ne]);
+        let predicate = unsafe { LLVMGetFCmpPredicate(ne.value) };
+        assert_eq!(predicate, llvm_sys::LLVMRealPredicate::LLVMRealUNE);
     }
 }

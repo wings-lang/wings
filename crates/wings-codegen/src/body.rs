@@ -270,6 +270,7 @@ impl<'a> BodyEmitter<'a> {
                     output: self.heap_output.ok_or("missing heap operation scratch")?,
                     function,
                     index,
+                    optimize: self.prepared.optimize,
                     analysis: &self.prepared.analysis,
                     donor: self.prepared.reuse_donors[index].map(|reg| self.registers[reg]),
                     live: &self.prepared.plan.at[index],
@@ -290,7 +291,8 @@ impl<'a> BodyEmitter<'a> {
         let mut index = calls::setup_procedure_entry(builder, self);
         let len = self.prepared.function.instructions.len();
         while index < len {
-            if !self.block_terminated
+            if self.prepared.optimize
+                && !self.block_terminated
                 && index >= self.prepaid_until
                 && let Some(sb) = superblock::try_emit_superblock(module, builder, self, index)
             {
@@ -477,7 +479,7 @@ pub(super) fn try_compile_inline_body(
         payloads: std::collections::BTreeMap::new(),
         branches: Vec::new(),
         loops: Vec::new(),
-        checked_slots: CheckedSlotCache::default(),
+        checked_slots: CheckedSlotCache::new(prepared.optimize),
         prepaid_until: 0,
         block_terminated: false,
         deferred_steps: 0,
