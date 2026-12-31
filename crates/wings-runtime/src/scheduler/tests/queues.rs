@@ -253,6 +253,16 @@ fn ready_queues_preserve_fifo_uniqueness_removal_and_generation_reuse() {
     let replacement = state.pid(handle.shared.identity, 2);
     assert_ne!(replacement, pids[2]);
     retired.mailbox.exec_lock().set_retired(false);
+    retired
+        .mailbox
+        .inner
+        .stopping
+        .store(false, std::sync::atomic::Ordering::Release);
+    retired
+        .mailbox
+        .inner
+        .retired
+        .store(false, std::sync::atomic::Ordering::Release);
     state.slots[2].actor = Some(retired.into_actor());
     state.slots[2].creating = false;
     state.enqueue(pids[2]);

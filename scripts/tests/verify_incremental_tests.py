@@ -185,11 +185,25 @@ class IncrementalPlanning(unittest.TestCase):
         self.assertIn("verify_incremental.py --base", daily)
         self.assertIn("--no-cache", daily)
         self.assertNotIn("verify_scalar_aot.py", daily)
-        for filename in ("release.yml", "benchmark.yml"):
+        self.assertNotIn("verify_miri.py", daily)
+        self.assertNotIn("verify_sanitizers.py", daily)
+        for filename in ("release.yml", "benchmark.yml", "reliability.yml"):
             header = (workflows / filename).read_text().split("permissions:")[0]
             self.assertIn("workflow_dispatch:", header)
             self.assertNotIn("pull_request:", header)
             self.assertNotIn("push:", header)
+
+    def test_fuzz_paths_map_to_owning_crates_without_unmapped_expansion(self):
+        plan = self.plan(["fuzz/seeds/lsp/hover.json"])
+        self.assertEqual(plan["packages"], ["wings-lsp"])
+        self.assertEqual(plan["reasons"], [])
+        self.assertNotIn("aot-smoke", {task["name"] for task in plan["tasks"]})
+        plan = self.plan(["fuzz/fuzz_targets/artifact.rs"])
+        self.assertEqual(set(plan["packages"]), {"wings-artifact", "wings-compiler", "wings-runtime"})
+        self.assertEqual(plan["reasons"], [])
+        plan = self.plan(["fuzz/Cargo.toml"])
+        self.assertTrue({"wings-syntax", "wings-sema", "wings-lsp", "wings-artifact"} <= set(plan["packages"]))
+        self.assertEqual(plan["reasons"], [])
 
     def test_runtime_tests_use_core_harnesses_without_starting_every_example(self):
         tests = next(task for task in self.plan(["crates/wings-runtime/src/lib.rs"])["tasks"] if task["name"] == "rust-tests")

@@ -782,6 +782,7 @@ fn multi_level_partial_reuse_quota_rejection_restores_accounts() {
     assert_eq!(runtime.used(), Resources::default());
 }
 
+#[cfg(not(miri))]
 #[test]
 fn large_scalar_map_supports_over_10000_entries_snapshots_bulk_build_chunked_release_and_limits() {
     use super::map::{MAP_RELEASE_CHUNK, MAX_MAP_ENTRIES};

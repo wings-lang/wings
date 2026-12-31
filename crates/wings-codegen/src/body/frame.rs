@@ -499,7 +499,7 @@ pub(super) fn try_finalize_inline_function(
         .frame_hint
         .is_some_and(|frame_bytes| frame_bytes > max_frame_bytes)
     {
-        unsafe { llvm_sys::core::LLVMDeleteFunction(identifier.function) };
+        module.discard_function(identifier);
         module.clear_context(context);
         return Ok(None);
     }

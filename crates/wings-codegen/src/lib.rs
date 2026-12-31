@@ -85,6 +85,72 @@ pub fn compile_single(program: &Program, max_frame_bytes: u32) -> Result<Compile
     compile_single_with_options(program, max_frame_bytes, CodegenOptions::from_env()?)
 }
 
+/// Runs the mid-end IR preparation pipeline (`inline`, `constfold`,
+/// `value_flow`, reachability pruning) according to `options` and returns the
+/// validated transformed `wings_ir::Program` without invoking LLVM.
+pub fn optimize_program(program: &Program, options: CodegenOptions) -> Result<Program, String> {
+    let actor = PreparedActor::new(program, 0, options)?;
+    let optimized = Program {
+        source_files: program.source_files.clone(),
+        native: program.native.clone(),
+        capabilities: program.capabilities.clone(),
+        name: program.name.clone(),
+        schemas: program.schemas.clone(),
+        external_actors: program.external_actors.clone(),
+        state: program.state,
+        init_parameters: program.init_parameters.clone(),
+        init_source_parameters: program.init_source_parameters.clone(),
+        initializer: actor.initializer.function,
+        functions: actor
+            .procedures
+            .into_iter()
+            .zip(
+                program
+                    .functions
+                    .iter()
+                    .map(|p| (p.parameters.clone(), p.result)),
+            )
+            .map(|(proc, _)| wings_ir::Procedure {
+                name: proc.name.clone(),
+                source_line: proc.source_line,
+                parameters: program
+                    .functions
+                    .iter()
+                    .find(|orig| orig.name == proc.name)
+                    .map(|orig| orig.parameters.clone())
+                    .unwrap_or_default(),
+                result: program
+                    .functions
+                    .iter()
+                    .find(|orig| orig.name == proc.name)
+                    .map(|orig| orig.result)
+                    .unwrap_or(wings_abi::ValueType::Int),
+                function: proc.body.function,
+            })
+            .collect(),
+        handlers: program
+            .handlers
+            .iter()
+            .zip(actor.handlers)
+            .map(|(meta, body)| wings_ir::Handler {
+                name: meta.name.clone(),
+                public: meta.public,
+                source_line: meta.source_line,
+                kind: meta.kind,
+                parameters: meta.parameters.clone(),
+                source_parameters: meta.source_parameters.clone(),
+                reply: meta.reply,
+                completion: meta.completion,
+                context: meta.context.clone(),
+                function: body.function,
+            })
+            .collect(),
+        supervisor: program.supervisor.clone(),
+    };
+    optimized.validate()?;
+    Ok(optimized)
+}
+
 pub fn compile_single_with_options(
     program: &Program,
     max_frame_bytes: u32,

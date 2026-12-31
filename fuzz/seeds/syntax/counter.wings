@@ -1,0 +1,23 @@
+actor Counter {
+  state count = 0
+
+  pub on inc(by: int) -> int {
+    let next = count + by
+    count = next
+    next
+  }
+
+  pub on reset {
+    count = 0
+  }
+
+  pub on set(value: int) {
+    count = value
+  }
+
+  pub on get -> int {
+    count
+  }
+
+  pub on confirm -> () {}
+}

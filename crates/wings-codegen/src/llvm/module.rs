@@ -51,6 +51,7 @@ impl Signature {
             parameter_types.push(Type::I64.llvm(context));
         }
         let return_type = match self.returns.len() {
+            // SAFETY: `context` is the live `ObjectModule` LLVM context.
             0 => unsafe { LLVMVoidTypeInContext(context) },
             1 => self.returns[0].ty.llvm(context),
             2 => {
@@ -58,10 +59,12 @@ impl Signature {
                     self.returns[0].ty.llvm(context),
                     self.returns[1].ty.llvm(context),
                 ];
+                // SAFETY: `context` is live and `fields` holds 2 valid LLVM type handles.
                 unsafe { LLVMStructTypeInContext(context, fields.as_mut_ptr(), 2, 0) }
             }
             _ => unreachable!("managed functions have at most two results"),
         };
+        // SAFETY: `return_type` and every element of `parameter_types` belong to `context`.
         let function_type = unsafe {
             LLVMFunctionType(
                 return_type,
@@ -223,12 +226,14 @@ impl ObjectModule {
         feedback: FrameFeedback,
         optimization: crate::OptimizationLevel,
     ) -> Result<Self, String> {
+        // SAFETY: LLVM native target initialization runs once under `OnceLock`.
         let initialized = *LLVM_NATIVE_INITIALIZED.get_or_init(|| unsafe {
             LLVM_InitializeNativeTarget() == 0 && LLVM_InitializeNativeAsmPrinter() == 0
         });
         if !initialized {
             return Err("LLVM native target initialization failed".into());
         }
+        // SAFETY: `LLVMGetDefaultTargetTriple` returns an LLVM-allocated NUL-terminated string.
         let triple = unsafe {
             let pointer = LLVMGetDefaultTargetTriple();
             let value = CStr::from_ptr(pointer).to_string_lossy().into_owned();
@@ -238,6 +243,7 @@ impl ObjectModule {
         let triple_c = CString::new(triple).map_err(|error| error.to_string())?;
         let mut target = std::ptr::null_mut();
         let mut error = std::ptr::null_mut();
+        // SAFETY: `triple_c` is NUL-terminated and out-pointers are valid stack locals.
         if unsafe { LLVMGetTargetFromTriple(triple_c.as_ptr(), &mut target, &mut error) } != 0 {
             return Err(take_message(error));
         }
@@ -247,6 +253,7 @@ impl ObjectModule {
         // a corresponding artifact capability record and loader validation.
         let cpu = c"generic";
         let features = c"";
+        // SAFETY: `target` was resolved above and all C string pointers are NUL-terminated.
         let target_machine = unsafe {
             LLVMCreateTargetMachine(
                 target,
@@ -274,14 +281,19 @@ impl ObjectModule {
             return Err("LLVM could not create the native target machine".into());
         }
         let module_name = c"wings_scalar";
-        let context = unsafe { LLVMContextCreate() };
-        let module = unsafe { LLVMModuleCreateWithNameInContext(module_name.as_ptr(), context) };
-        unsafe { LLVMSetTarget(module, triple_c.as_ptr()) };
-        let data_layout = unsafe { LLVMCreateTargetDataLayout(target_machine) };
-        let layout_string = unsafe { LLVMCopyStringRepOfTargetData(data_layout) };
-        unsafe { LLVMSetDataLayout(module, layout_string) };
-        unsafe { LLVMDisposeMessage(layout_string) };
-        unsafe { LLVMDisposeTargetData(data_layout) };
+        // SAFETY: Creates a fresh LLVM context, module, and target data layout; temporary
+        // layout strings/objects are disposed before returning owned handles.
+        let (context, module) = unsafe {
+            let context = LLVMContextCreate();
+            let module = LLVMModuleCreateWithNameInContext(module_name.as_ptr(), context);
+            LLVMSetTarget(module, triple_c.as_ptr());
+            let data_layout = LLVMCreateTargetDataLayout(target_machine);
+            let layout_string = LLVMCopyStringRepOfTargetData(data_layout);
+            LLVMSetDataLayout(module, layout_string);
+            LLVMDisposeMessage(layout_string);
+            LLVMDisposeTargetData(data_layout);
+            (context, module)
+        };
         Ok(Self {
             context,
             module,
@@ -358,17 +370,23 @@ impl ObjectModule {
         context.func.identifier = Some(id);
         let frame_pointer = c"frame-pointer";
         let fp_mode = c"non-leaf";
-        let attribute = unsafe {
-            LLVMCreateStringAttribute(
+        // SAFETY: `self.context` and `id.function` belong to this live `ObjectModule`.
+        unsafe {
+            let attribute = LLVMCreateStringAttribute(
                 self.context,
                 frame_pointer.as_ptr(),
                 frame_pointer.count_bytes() as u32,
                 fp_mode.as_ptr(),
                 fp_mode.count_bytes() as u32,
-            )
-        };
-        unsafe { LLVMAddAttributeAtIndex(id.function, LLVMAttributeFunctionIndex, attribute) };
+            );
+            LLVMAddAttributeAtIndex(id.function, LLVMAttributeFunctionIndex, attribute);
+        }
         Ok(())
+    }
+
+    pub fn discard_function(&mut self, id: FuncId) {
+        // SAFETY: `id.function` was declared in `self.module` and is abandoned before emission.
+        unsafe { LLVMDeleteFunction(id.function) };
     }
 
     pub fn clear_context(&mut self, _context: &mut Context) {}
@@ -382,13 +400,14 @@ impl ObjectModule {
             let name =
                 CString::new("__wings_frame_thresholds_placeholder").expect("valid C global name");
             let ty = Type::I64.llvm(self.context);
-            let global = unsafe { LLVMAddGlobal(self.module, ty, name.as_ptr()) };
+            // SAFETY: `self.module` and `ty` belong to `self.context`; `name` is NUL-terminated.
             unsafe {
+                let global = LLVMAddGlobal(self.module, ty, name.as_ptr());
                 LLVMSetLinkage(global, LLVMLinkage::LLVMInternalLinkage);
                 LLVMSetGlobalConstant(global, 1);
                 LLVMSetAlignment(global, 8);
+                global
             }
-            global
         });
         let slot = self.frame_probes.len();
         self.frame_probes.push((function.index, margin_bytes));
@@ -414,12 +433,14 @@ impl ObjectModule {
         if let Some(placeholder) = self.frame_threshold_placeholder.take() {
             let count = self.frame_probes.len().max(1) as u64;
             let elem_ty = Type::I64.llvm(self.context);
-            let array_ty = unsafe { LLVMArrayType2(elem_ty, count) };
             let name = CString::new(emission::FRAME_THRESHOLDS_SYMBOL)
                 .expect("valid frame thresholds symbol");
-            let final_global = unsafe { LLVMAddGlobal(self.module, array_ty, name.as_ptr()) };
-            let init = unsafe { LLVMConstNull(array_ty) };
+            // SAFETY: `self.module`, `elem_ty`, and `placeholder` belong to `self.context`;
+            // opaque pointers make `placeholder` and `final_global` RAUW-compatible.
             unsafe {
+                let array_ty = LLVMArrayType2(elem_ty, count);
+                let final_global = LLVMAddGlobal(self.module, array_ty, name.as_ptr());
+                let init = LLVMConstNull(array_ty);
                 LLVMSetLinkage(final_global, LLVMLinkage::LLVMInternalLinkage);
                 LLVMSetInitializer(final_global, init);
                 LLVMSetGlobalConstant(final_global, 1);
@@ -448,6 +469,8 @@ impl ObjectModule {
 impl Drop for ObjectModule {
     fn drop(&mut self) {
         drop(self.debug.take());
+        // SAFETY: `ObjectModule` exclusively owns `target_machine`, `module`, and `context`;
+        // `DebugInfo` is dropped above before disposing `module` and `context`.
         unsafe {
             LLVMDisposeTargetMachine(self.target_machine);
             LLVMDisposeModule(self.module);
@@ -466,18 +489,19 @@ impl Module for ObjectModule {
         let frame_hint = self.frame_hints.get(name).copied();
         let name = CString::new(name).map_err(|error| error.to_string())?;
         let signature = signature.lower(self.context);
-        let function =
-            unsafe { LLVMAddFunction(self.module, name.as_ptr(), signature.function_type) };
         let linkage_enum = match linkage {
             Linkage::Local => LLVMLinkage::LLVMInternalLinkage,
             Linkage::Export => LLVMLinkage::LLVMExternalLinkage,
         };
-        unsafe {
+        // SAFETY: `self.module`, `self.context`, and `signature.function_type` are live handles.
+        let function = unsafe {
+            let function = LLVMAddFunction(self.module, name.as_ptr(), signature.function_type);
             LLVMSetLinkage(function, linkage_enum);
             let kind = LLVMGetEnumAttributeKindForName(c"noinline".as_ptr(), 8);
             let noinline = LLVMCreateEnumAttribute(self.context, kind, 0);
             LLVMAddAttributeAtIndex(function, LLVMAttributeFunctionIndex, noinline);
-        }
+            function
+        };
         let index = self.functions.len();
         self.functions.push(FunctionRecord {
             name,
@@ -518,25 +542,25 @@ impl Module for ObjectModule {
         }
         let name = CString::new(entry.name.as_str()).map_err(|error| error.to_string())?;
         let bytes = data.bytes();
-        let initializer = unsafe {
-            LLVMConstStringInContext2(
-                self.context,
-                bytes.as_ptr().cast::<std::ffi::c_char>(),
-                bytes.len(),
-                1,
-            )
-        };
-        let global = unsafe { LLVMAddGlobal(self.module, LLVMTypeOf(initializer), name.as_ptr()) };
         let linkage = match entry.linkage {
             Linkage::Local => LLVMLinkage::LLVMPrivateLinkage,
             Linkage::Export => LLVMLinkage::LLVMExternalLinkage,
         };
-        unsafe {
+        // SAFETY: `self.context` and `self.module` are live; `bytes` matches `bytes.len()`.
+        let global = unsafe {
+            let initializer = LLVMConstStringInContext2(
+                self.context,
+                bytes.as_ptr().cast::<std::ffi::c_char>(),
+                bytes.len(),
+                1,
+            );
+            let global = LLVMAddGlobal(self.module, LLVMTypeOf(initializer), name.as_ptr());
             LLVMSetLinkage(global, linkage);
             LLVMSetInitializer(global, initializer);
             LLVMSetAlignment(global, data.align());
             LLVMSetGlobalConstant(global, LLVMBool::from(!entry.writable));
-        }
+            global
+        };
         entry.global = Some(global);
         Ok(())
     }
@@ -558,9 +582,10 @@ fn take_message(message: *mut std::ffi::c_char) -> String {
     if message.is_null() {
         return "LLVM operation failed".into();
     }
-    let text = unsafe { CStr::from_ptr(message) }
-        .to_string_lossy()
-        .into_owned();
-    unsafe { LLVMDisposeMessage(message) };
-    text
+    // SAFETY: Caller passes a non-null LLVM-allocated NUL-terminated error string.
+    unsafe {
+        let text = CStr::from_ptr(message).to_string_lossy().into_owned();
+        LLVMDisposeMessage(message);
+        text
+    }
 }

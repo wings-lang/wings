@@ -6,6 +6,7 @@ use crate::llvm::{FloatCC, IntCC, Type};
 
 impl FunctionBuilder<'_> {
     pub fn iconst(&mut self, ty: Type, value: i64) -> Value {
+        // SAFETY: `self.context` is live and `ty` maps to a valid integer LLVM type.
         Value::new(
             unsafe { LLVMConstInt(ty.llvm(self.context), value as u64, 1) },
             ty,
@@ -33,6 +34,7 @@ impl FunctionBuilder<'_> {
     }
 
     pub fn bnot(&mut self, value: Value) -> Value {
+        // SAFETY: `self.builder` is positioned and `value.value` is a valid integer LLVM value.
         let result = unsafe { LLVMBuildNot(self.builder, value.value, c"".as_ptr()) };
         Value::new(result, value.ty)
     }
@@ -90,6 +92,7 @@ impl FunctionBuilder<'_> {
 
     pub fn icmp(&mut self, condition: IntCC, left: Value, right: Value) -> Value {
         let predicate = predicate(condition);
+        // SAFETY: `self.builder` is positioned; `left` and `right` are matching integer LLVM values.
         let result = unsafe {
             LLVMBuildICmp(
                 self.builder,
@@ -108,6 +111,7 @@ impl FunctionBuilder<'_> {
     }
 
     pub fn fconst(&mut self, value: f64) -> Value {
+        // SAFETY: `self.context` is live and `Type::F64` is IEEE-754 double.
         Value::new(
             unsafe { LLVMConstReal(Type::F64.llvm(self.context), value) },
             Type::F64,
@@ -131,6 +135,7 @@ impl FunctionBuilder<'_> {
     }
 
     pub fn fneg(&mut self, value: Value) -> Value {
+        // SAFETY: `self.builder` is positioned and `value.value` is a live `double` value.
         let result = unsafe { LLVMBuildFNeg(self.builder, value.value, c"".as_ptr()) };
         Value::new(result, Type::F64)
     }
@@ -145,6 +150,7 @@ impl FunctionBuilder<'_> {
             FloatCC::GreaterThan => LLVMRealPredicate::LLVMRealOGT,
             FloatCC::GreaterThanOrEqual => LLVMRealPredicate::LLVMRealOGE,
         };
+        // SAFETY: `self.builder` is positioned; `left` and `right` are live `double` values.
         let result = unsafe {
             LLVMBuildFCmp(
                 self.builder,
@@ -161,6 +167,7 @@ impl FunctionBuilder<'_> {
     /// numeric conversion.
     pub fn bitcast(&mut self, ty: Type, value: Value) -> Value {
         assert_eq!(value.ty.bits(), ty.bits());
+        // SAFETY: `value.ty` and `ty` have identical bit widths in `self.context`.
         let result = unsafe {
             LLVMBuildBitCast(
                 self.builder,
@@ -176,6 +183,7 @@ impl FunctionBuilder<'_> {
     /// infinities and out-of-range inputs because the raw instruction is
     /// undefined for them.
     pub fn fptosi(&mut self, value: Value) -> Value {
+        // SAFETY: `self.builder` is positioned and `value.value` is a live `double` value.
         let result = unsafe {
             LLVMBuildFPToSI(
                 self.builder,
@@ -188,6 +196,7 @@ impl FunctionBuilder<'_> {
     }
 
     pub fn sitofp(&mut self, value: Value) -> Value {
+        // SAFETY: `self.builder` is positioned and `value.value` is a live integer value.
         let result = unsafe {
             LLVMBuildSIToFP(
                 self.builder,
@@ -204,6 +213,7 @@ impl FunctionBuilder<'_> {
             return value;
         }
         assert!(value.ty.bits() < ty.bits());
+        // SAFETY: `value.ty` is strictly narrower than `ty` in `self.context`.
         let result = unsafe {
             LLVMBuildZExt(
                 self.builder,
@@ -220,6 +230,7 @@ impl FunctionBuilder<'_> {
             return value;
         }
         assert!(value.ty.bits() > ty.bits());
+        // SAFETY: `value.ty` is strictly wider than `ty` in `self.context`.
         let result = unsafe {
             LLVMBuildTrunc(
                 self.builder,
@@ -234,6 +245,7 @@ impl FunctionBuilder<'_> {
     pub fn select(&mut self, condition: Value, when_true: Value, when_false: Value) -> Value {
         assert_eq!(when_true.ty, when_false.ty, "select operand type mismatch");
         let condition = self.as_i1(condition);
+        // SAFETY: `condition` is `i1` and `when_true`/`when_false` have identical LLVM types.
         let result = unsafe {
             LLVMBuildSelect(
                 self.builder,
@@ -268,6 +280,7 @@ impl FunctionBuilder<'_> {
         let name = format!("llvm.cttz.i{bits}");
         let name = std::ffi::CString::new(name).expect("intrinsic name");
         let parameter_types = [value.ty.llvm(self.context), Type::I1.llvm(self.context)];
+        // SAFETY: `parameter_types` holds 2 live LLVM types in `self.context`.
         let function_type = unsafe {
             LLVMFunctionType(
                 value.ty.llvm(self.context),
@@ -279,6 +292,7 @@ impl FunctionBuilder<'_> {
         let function = self.get_or_add_function(&name, function_type);
         let zero_poison = self.iconst(Type::I1, 1);
         let mut arguments = [value.value, zero_poison.value];
+        // SAFETY: `function` has signature `function_type` and `arguments` has length 2.
         let call = unsafe {
             LLVMBuildCall2(
                 self.builder,
@@ -297,6 +311,7 @@ impl FunctionBuilder<'_> {
         let name = format!("llvm.bswap.i{bits}");
         let name = std::ffi::CString::new(name).expect("intrinsic name");
         let parameter_types = [value.ty.llvm(self.context)];
+        // SAFETY: `parameter_types` holds 1 live LLVM type in `self.context`.
         let function_type = unsafe {
             LLVMFunctionType(
                 value.ty.llvm(self.context),
@@ -307,6 +322,7 @@ impl FunctionBuilder<'_> {
         };
         let function = self.get_or_add_function(&name, function_type);
         let mut arguments = [value.value];
+        // SAFETY: `function` has signature `function_type` and `arguments` has length 1.
         let call = unsafe {
             LLVMBuildCall2(
                 self.builder,
@@ -321,11 +337,13 @@ impl FunctionBuilder<'_> {
     }
 
     pub fn trap(&mut self, _code: super::super::TrapCode) {
+        // SAFETY: `self.builder` is positioned in a live basic block.
         unsafe { LLVMBuildUnreachable(self.builder) };
     }
 
     fn binary(&mut self, opcode: LLVMOpcode, left: Value, right: Value) -> Value {
         assert_eq!(left.ty, right.ty, "binary operation type mismatch");
+        // SAFETY: `left` and `right` have identical LLVM types compatible with `opcode`.
         let result =
             unsafe { LLVMBuildBinOp(self.builder, opcode, left.value, right.value, c"".as_ptr()) };
         Value::new(result, left.ty)
@@ -338,25 +356,29 @@ impl FunctionBuilder<'_> {
         let name = std::ffi::CString::new(name).expect("intrinsic name");
         let parameter_types = [left.ty.llvm(self.context), right.ty.llvm(self.context)];
         let result_fields = [left.ty.llvm(self.context), Type::I1.llvm(self.context)];
-        let result_type = unsafe {
-            LLVMStructTypeInContext(self.context, result_fields.as_ptr().cast_mut(), 2, 0)
+        // SAFETY: `result_fields` and `parameter_types` hold 2 live LLVM types in `self.context`.
+        let function_type = unsafe {
+            let result_type =
+                LLVMStructTypeInContext(self.context, result_fields.as_ptr().cast_mut(), 2, 0);
+            LLVMFunctionType(result_type, parameter_types.as_ptr().cast_mut(), 2, 0)
         };
-        let function_type =
-            unsafe { LLVMFunctionType(result_type, parameter_types.as_ptr().cast_mut(), 2, 0) };
         let function = self.get_or_add_function(&name, function_type);
         let mut arguments = [left.value, right.value];
-        let call = unsafe {
-            LLVMBuildCall2(
+        // SAFETY: `function` returns `{T, i1}` matching `function_type` and 2-element `arguments`.
+        let (value, overflow) = unsafe {
+            let call = LLVMBuildCall2(
                 self.builder,
                 function_type,
                 function,
                 arguments.as_mut_ptr(),
                 2,
                 c"".as_ptr(),
+            );
+            (
+                LLVMBuildExtractValue(self.builder, call, 0, c"".as_ptr()),
+                LLVMBuildExtractValue(self.builder, call, 1, c"".as_ptr()),
             )
         };
-        let value = unsafe { LLVMBuildExtractValue(self.builder, call, 0, c"".as_ptr()) };
-        let overflow = unsafe { LLVMBuildExtractValue(self.builder, call, 1, c"".as_ptr()) };
         (Value::new(value, left.ty), Value::new(overflow, Type::I1))
     }
 }

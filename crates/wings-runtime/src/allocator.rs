@@ -73,14 +73,14 @@ pub const fn allocator_usable_size(layout: Layout) -> usize {
 /// or reallocated yet, which is exactly what every charge site guarantees.
 /// Accounting is symmetric per pointer rather than per layout, so the ledger
 /// never depends on how size classes round at all on these platforms.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(any(target_os = "linux", target_os = "android"), not(miri)))]
 #[inline]
 unsafe fn measured_usable_size(ptr: *mut u8) -> u64 {
     // SAFETY: Caller guarantees `ptr` is a live non-null block returned by `System`.
     unsafe { libc::malloc_usable_size(ptr.cast()) as u64 }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(miri)))]
 #[inline]
 unsafe fn measured_usable_size(ptr: *mut u8) -> u64 {
     // SAFETY: Caller guarantees `ptr` is a live non-null block returned by `System`.
@@ -88,16 +88,22 @@ unsafe fn measured_usable_size(ptr: *mut u8) -> u64 {
 }
 
 /// Usable bytes charged for one live block. Platforms with allocator
-/// introspection measure the block itself; the rest fall back to the
+/// introspection measure the block itself; the rest (and Miri) fall back to the
 /// deterministic size-class estimate so charges stay symmetric per layout.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(all(
+    any(target_os = "linux", target_os = "android", target_os = "macos"),
+    not(miri)
+))]
 #[inline]
 unsafe fn usable_size_of(ptr: *mut u8, _layout: Layout) -> u64 {
     // SAFETY: Caller guarantees `ptr` is a live non-null block returned by `System`.
     unsafe { measured_usable_size(ptr) }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+#[cfg(any(
+    not(any(target_os = "linux", target_os = "android", target_os = "macos")),
+    miri
+))]
 #[inline]
 unsafe fn usable_size_of(_ptr: *mut u8, layout: Layout) -> u64 {
     allocator_usable_size(layout) as u64
@@ -105,12 +111,16 @@ unsafe fn usable_size_of(_ptr: *mut u8, layout: Layout) -> u64 {
 
 #[cfg(all(
     test,
-    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+    any(
+        not(any(target_os = "linux", target_os = "android", target_os = "macos")),
+        miri
+    )
 ))]
 const MEASURED: bool = false;
 #[cfg(all(
     test,
-    any(target_os = "linux", target_os = "android", target_os = "macos")
+    any(target_os = "linux", target_os = "android", target_os = "macos"),
+    not(miri)
 ))]
 const MEASURED: bool = true;
 
@@ -687,11 +697,14 @@ mod tests {
             .collect();
         let usable_total: u64 = ptrs.iter().map(|&(_, usable)| usable).sum();
         let before = alloc.stats();
-        let moved: Vec<usize> = ptrs.iter().map(|&(ptr, _)| ptr as usize).collect();
+        struct SendRawPtr(*mut u8);
+        // SAFETY: Exclusive heap allocations transferred once to the consumer thread for deallocation.
+        unsafe impl Send for SendRawPtr {}
+        let moved: Vec<SendRawPtr> = ptrs.iter().map(|&(ptr, _)| SendRawPtr(ptr)).collect();
         std::thread::spawn(move || {
-            for ptr in moved {
+            for SendRawPtr(ptr) in moved {
                 // SAFETY: Each pointer was allocated with `layout` above and transferred uniquely here.
-                unsafe { alloc.dealloc(ptr as *mut u8, layout) };
+                unsafe { alloc.dealloc(ptr, layout) };
             }
         })
         .join()

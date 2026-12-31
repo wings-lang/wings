@@ -54,6 +54,7 @@ Remaining open verification items:
 3. **TODO: Sustained application workloads (30m / 2h / 8h).** Run `scripts/measure_app_soak.py` against the bounded [Rooms](examples/rooms.md) driver and [Agent](examples/agent.md) session rotation for 30 minutes, 2 hours, and 8 hours in a single process to compare [memory after repeated drains](benchmarks/memory.md) at the same live workload.
 4. **TODO: Bottleneck-gated runtime refactors.** `io.store` now shards locks across 64 key buckets (`host/store.rs`). Use the P1.2/P1.3/P1.9 and `scripts/measure_p2_kernel.py` measurements on target hardware before further changing HTTP pending-poll structures (`cli/serve/reactor/pending.rs`) or actor-exit request cleanup (`scheduler/requests.rs`).
 5. **TODO: Long-window comparisons & dedicated hardware.** Run the [paired suite](benchmarks/method.md) locally and on quota-limited Linux CI. When isolated cores are available, repeat the [worker scaling experiment](benchmarks/profiling.md) (1–16 workers, 30s warmup / 60s sample / 5 pairs) separately from shared-runner results.
+6. **TODO: Medium-scale application dogfooding.** Build 2–3 realistic multi-module Wings applications (such as an HTTP/WebSocket service, a supervised KV/PubSub service with explicit recovery policies, or a small companion Wings tool) to exercise multi-module compilation, concurrency, frequent GC, and fault recovery together beyond synthetic tests.
 
 ## Key Risks & Mitigations
 

@@ -537,7 +537,7 @@ fn sharded_credit_batching_reclaims_across_threads_and_reports_exact_usage() {
 fn counters_hold_far_more_than_the_old_packed_ceilings() {
     // The previous layout stopped at 2,047 requests and 131,071 messages per
     // account (and at 64 GiB of bytes). All three now go well beyond that.
-    const REQUESTS: u64 = 100_000;
+    const REQUESTS: u64 = if cfg!(miri) { 256 } else { 100_000 };
     const MESSAGES: u64 = 1_000_000;
     let limit = Resources {
         bytes: 1 << 40,
@@ -725,11 +725,13 @@ fn request_credits_stay_exact_when_threads_reserve_and_release_concurrently() {
         requests: 1,
         ..Resources::default()
     };
+    let threads = if cfg!(miri) { 2 } else { 4 };
+    let rounds = if cfg!(miri) { 64 } else { 2_000 };
     std::thread::scope(|scope| {
-        for _ in 0..4 {
+        for _ in 0..threads {
             let process = process.clone();
             scope.spawn(move || {
-                for round in 0..2_000 {
+                for round in 0..rounds {
                     let batch: Vec<_> = (0..(round % 7 + 1))
                         .map(|_| process.reserve(one).unwrap())
                         .collect();

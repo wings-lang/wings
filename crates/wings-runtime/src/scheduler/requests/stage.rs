@@ -61,6 +61,11 @@ impl RequestHub {
                         self.record_shard_actor(shard, owner_slot);
                         self.record_shard_actor(shard, target_slot);
                         self.sync_shard_counts(shard, &inner);
+                        drop(inner);
+                        // Dekker barrier with `retire_actor` (paired with `mark_retired` + `detach`):
+                        // ensures either `retire_actor` observes our bloom/count writes, or our
+                        // subsequent target mailbox check observes `stopping`/`retired`/detached.
+                        std::sync::atomic::fence(Ordering::SeqCst);
                         return Some((global_index, generation, capability));
                     }
                     bits &= bits - 1;
@@ -136,6 +141,9 @@ impl RequestHub {
         self.record_shard_actor(shard, owner_slot);
         self.record_shard_actor(shard, target_slot);
         self.sync_shard_counts(shard, &inner);
+        drop(inner);
+        // Dekker barrier with `retire_actor`: see `claim_and_stage`.
+        std::sync::atomic::fence(Ordering::SeqCst);
     }
 
     /// Commits a staged request after the target mailbox accepted its envelope.

@@ -501,6 +501,7 @@ enum Region {
     Loop(usize, Vec<ValueType>, bool),
 }
 
+pub mod eval;
 mod ops;
 mod validate;
 pub use ops::retain_called_procedures;

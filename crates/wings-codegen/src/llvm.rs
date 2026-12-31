@@ -33,6 +33,7 @@ pub mod types {
 
 impl Type {
     pub(crate) fn llvm(self, context: LLVMContextRef) -> LLVMTypeRef {
+        // SAFETY: `context` is the live `ObjectModule` LLVM context for this compilation.
         unsafe {
             if self == Self::F64 {
                 llvm_sys::core::LLVMDoubleTypeInContext(context)

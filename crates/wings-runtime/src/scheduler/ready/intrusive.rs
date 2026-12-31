@@ -2,14 +2,14 @@ use super::*;
 
 /// Zero-allocation intrusive singly-linked FIFO queue of ready actors,
 /// linked through `SharedMailboxInner::next_ready`.
-pub(super) struct IntrusiveReadyQueue {
+pub(in crate::scheduler) struct IntrusiveReadyQueue {
     head: *mut SharedMailboxInner,
     tail: *mut SharedMailboxInner,
     len: usize,
 }
 
 impl IntrusiveReadyQueue {
-    pub(super) const fn new() -> Self {
+    pub(in crate::scheduler) const fn new() -> Self {
         Self {
             head: std::ptr::null_mut(),
             tail: std::ptr::null_mut(),
@@ -18,12 +18,12 @@ impl IntrusiveReadyQueue {
     }
 
     #[inline]
-    pub(super) fn len(&self) -> usize {
+    pub(in crate::scheduler) fn len(&self) -> usize {
         self.len
     }
 
     #[inline]
-    pub(super) fn push_back(&mut self, mailbox: SharedMailbox) {
+    pub(in crate::scheduler) fn push_back(&mut self, mailbox: SharedMailbox) {
         let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
         // SAFETY: `raw` is a valid owned `Arc` pointer not in any ready queue, and `self.tail`
         // (when non-null) points to a live node owned by this queue under its lock.
@@ -44,7 +44,7 @@ impl IntrusiveReadyQueue {
 
     #[cfg(test)]
     #[inline]
-    pub(super) fn push_front(&mut self, mailbox: SharedMailbox) {
+    pub(in crate::scheduler) fn push_front(&mut self, mailbox: SharedMailbox) {
         let raw = Arc::into_raw(mailbox.inner) as *mut SharedMailboxInner;
         // SAFETY: `raw` is a valid owned `Arc` pointer not yet linked in any ready queue.
         unsafe {
@@ -59,7 +59,7 @@ impl IntrusiveReadyQueue {
     }
 
     #[inline]
-    pub(super) fn pop_front(&mut self) -> Option<SharedMailbox> {
+    pub(in crate::scheduler) fn pop_front(&mut self) -> Option<SharedMailbox> {
         let raw = self.head;
         if raw.is_null() {
             return None;
@@ -81,7 +81,7 @@ impl IntrusiveReadyQueue {
         })
     }
 
-    pub(super) fn remove_mailbox(
+    pub(in crate::scheduler) fn remove_mailbox(
         &mut self,
         target: *const SharedMailboxInner,
     ) -> Option<SharedMailbox> {
@@ -117,7 +117,7 @@ impl IntrusiveReadyQueue {
     }
 
     #[cfg(test)]
-    pub(super) fn remove_slot(&mut self, slot: usize) -> Option<SharedMailbox> {
+    pub(in crate::scheduler) fn remove_slot(&mut self, slot: usize) -> Option<SharedMailbox> {
         let mut prev: *mut SharedMailboxInner = std::ptr::null_mut();
         let mut cur = self.head;
         while !cur.is_null() {

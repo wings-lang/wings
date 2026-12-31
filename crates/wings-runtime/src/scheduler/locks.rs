@@ -704,7 +704,11 @@ mod tests {
                 lock.unlock();
             });
             receiver.recv_timeout(Duration::from_secs(1)).unwrap();
-            std::thread::sleep(Duration::from_millis(5));
+            // Wait deterministically until the contender finishes spinning and sets `WAITERS`,
+            // avoiding wall-clock sleep races (especially under Miri's cooperative scheduler).
+            while (lock.state.load(Ordering::Acquire) & WordLock::WAITERS) == 0 {
+                std::thread::yield_now();
+            }
             lock.unlock();
             worker.join().unwrap();
         });

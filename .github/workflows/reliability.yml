@@ -1,0 +1,203 @@
+name: Reliability & Deep Verification
+
+# Tiered deep verification gate (Miri, ASan/UBSan cross-ABI, TSan, libFuzzer,
+# and extended Oracle + Actor DST). Intentionally kept out of per-PR `ci.yml`:
+# - Primary trigger is `workflow_dispatch` (pre-release or when modifying unsafe,
+#   GC, ABI, codegen, or scheduler concurrency). Set `platform: all` before
+#   release to include macOS ARM64 ASan/TSan runners.
+# - Low-frequency weekly Linux-only schedule acts as a cheap regression net;
+#   macOS jobs are gated at the job level so zero macOS runner minutes are used
+#   unless explicitly requested via `workflow_dispatch` (`platform: all`).
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Which reliability suite(s) to run
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - miri
+          - asan-ubsan
+          - tsan
+          - fuzz
+          - oracle-dst
+      platform:
+        description: Target runner platform (`linux` default; use `all` pre-release for macOS ARM64)
+        required: true
+        default: linux
+        type: choice
+        options:
+          - linux
+          - all
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reliability-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  miri:
+    if: >-
+      github.event_name == 'schedule' ||
+      inputs.suite == 'all' ||
+      inputs.suite == 'miri'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: reliability-miri
+      - name: Run wings-runtime Miri suite
+        run: python3 scripts/verify_miri.py --toolchain nightly
+
+  asan-ubsan-linux:
+    if: >-
+      github.event_name == 'schedule' ||
+      inputs.suite == 'all' ||
+      inputs.suite == 'asan-ubsan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM 23
+        run: ./scripts/install_llvm.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install nightly toolchain for ASan + ub-checks
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: reliability-asan-x86_64
+      - name: Verify ASan + Rust ub-checks + cross-ABI AOT + port.c UBSan
+        run: python3 scripts/verify_sanitizers.py --toolchain nightly --mode asan
+
+  asan-ubsan-macos:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.platform == 'all' &&
+      (inputs.suite == 'all' || inputs.suite == 'asan-ubsan')
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM 23
+        run: ./scripts/install_llvm.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install nightly toolchain for ASan + ub-checks
+        run: rustup toolchain install nightly --profile minimal --component rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: reliability-asan-arm64
+      - name: Verify ASan + Rust ub-checks + cross-ABI AOT + port.c UBSan
+        run: python3 scripts/verify_sanitizers.py --toolchain nightly --mode asan
+
+  tsan-linux:
+    if: >-
+      github.event_name == 'schedule' ||
+      inputs.suite == 'all' ||
+      inputs.suite == 'tsan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: reliability-tsan-x86_64
+      - name: Verify multi-worker & lock-free TSan suite
+        run: python3 scripts/verify_sanitizers.py --toolchain nightly --mode tsan
+
+  tsan-macos:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.platform == 'all' &&
+      (inputs.suite == 'all' || inputs.suite == 'tsan')
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: reliability-tsan-arm64
+      - name: Verify multi-worker & lock-free ARM64 TSan suite
+        run: python3 scripts/verify_sanitizers.py --toolchain nightly --mode tsan
+
+  fuzz:
+    if: >-
+      github.event_name == 'schedule' ||
+      inputs.suite == 'all' ||
+      inputs.suite == 'fuzz'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: reliability-fuzz
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz
+      - name: Build fuzz targets
+        run: cargo +nightly fuzz build --fuzz-dir fuzz
+      - name: Run bounded coverage-guided fuzzing across all 4 input boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          for target in syntax sema lsp artifact; do
+            mkdir -p "fuzz/corpus/$target"
+            cp -f "fuzz/seeds/$target"/* "fuzz/corpus/$target/"
+            echo "==> fuzzing $target (45s)"
+            cargo +nightly fuzz run --fuzz-dir fuzz "$target" "fuzz/corpus/$target" -- \
+              -max_total_time=45 -max_len=8192 -rss_limit_mb=2048
+          done
+      - name: Upload fuzz crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+
+  oracle-dst:
+    if: >-
+      github.event_name == 'schedule' ||
+      inputs.suite == 'all' ||
+      inputs.suite == 'oracle-dst'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM 23
+        run: ./scripts/install_llvm.sh
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: reliability-oracle-dst
+      - name: Build release compiler, runtime, and ir_oracle
+        run: cargo build --release --locked -p wings-compiler --bin wings --example ir_oracle -p wings-runtime --bin wings-runtime
+      - name: Run 3-way Oracle vs LLVM O0/O3 (+ GC torture) differential verification
+        env:
+          WINGS_PROFILE: release
+        run: python3 scripts/verify_oracle_aot.py
+      - name: Run extended IR Oracle + Shrinker differential samples
+        env:
+          WINGS_RELIABILITY_SAMPLES: "500"
+        run: cargo test --release --locked -p wings-compiler --test oracle_diff -- --nocapture
+      - name: Run extended Actor Runtime DST + Shrinker samples
+        env:
+          WINGS_RELIABILITY_SAMPLES: "100"
+        run: cargo test --release --locked -p wings-runtime --lib -- scheduler::tests::dst_model --nocapture

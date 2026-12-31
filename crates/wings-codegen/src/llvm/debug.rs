@@ -22,10 +22,12 @@ impl DebugInfo {
         let Some((first, rest)) = paths.split_first() else {
             return Err("debug info requires at least one source file".into());
         };
+        // SAFETY: `module` is a valid live LLVM module owned by `ObjectModule`.
         let builder = unsafe { LLVMCreateDIBuilder(module) };
         if builder.is_null() {
             return Err("LLVM could not create a debug info builder".into());
         }
+        // SAFETY: `module` is non-null and bound to a live LLVM context.
         let context = unsafe { llvm_sys::core::LLVMGetModuleContext(module) };
         let mut files = Vec::with_capacity(paths.len());
         for path in std::iter::once(first).chain(rest) {
@@ -33,6 +35,7 @@ impl DebugInfo {
         }
         let producer = b"wings\0";
         let flags = b"";
+        // SAFETY: `builder` and `files[0]` belong to `module`; byte slices match their lengths.
         let compile_unit = unsafe {
             LLVMDIBuilderCreateCompileUnit(
                 builder,
@@ -77,17 +80,17 @@ impl DebugInfo {
         let file_meta = *self.files.get(file as usize)?;
         let name = CString::new(name).ok()?;
         let mut no_types: [LLVMMetadataRef; 0] = [];
-        let subroutine = unsafe {
-            LLVMDIBuilderCreateSubroutineType(
+        // SAFETY: `self.builder`, `self.compile_unit`, `file_meta`, and `function` all belong to
+        // the same live module, and `name` is valid UTF-8 with an exact byte length.
+        let subprogram = unsafe {
+            let subroutine = LLVMDIBuilderCreateSubroutineType(
                 self.builder,
                 file_meta,
                 no_types.as_mut_ptr(),
                 0,
                 LLVMDIFlagZero,
-            )
-        };
-        let subprogram = unsafe {
-            LLVMDIBuilderCreateFunction(
+            );
+            let subprogram = LLVMDIBuilderCreateFunction(
                 self.builder,
                 self.compile_unit,
                 name.as_ptr(),
@@ -102,9 +105,10 @@ impl DebugInfo {
                 line,
                 LLVMDIFlagZero,
                 0,
-            )
+            );
+            LLVMSetSubprogram(function, subprogram);
+            subprogram
         };
-        unsafe { LLVMSetSubprogram(function, subprogram) };
         self.subprogram_files.insert(subprogram as usize, file);
         Some(subprogram)
     }
@@ -124,6 +128,7 @@ impl DebugInfo {
             if let Some(&block) = self.lexical_blocks.get(&key) {
                 block
             } else {
+                // SAFETY: `self.builder`, `scope`, and `file_meta` belong to the live module.
                 let block = unsafe {
                     LLVMDIBuilderCreateLexicalBlock(self.builder, scope, file_meta, line, 0)
                 };
@@ -135,6 +140,7 @@ impl DebugInfo {
         if let Some(&location) = self.locations.get(&key) {
             return Some(location);
         }
+        // SAFETY: `self.context` and `scope` are live handles from the same LLVM context.
         let location = unsafe {
             LLVMDIBuilderCreateDebugLocation(self.context, line, 0, scope, std::ptr::null_mut())
         };
@@ -143,12 +149,14 @@ impl DebugInfo {
     }
 
     pub(crate) fn finalize(&self) {
+        // SAFETY: `self.builder` is live and finalized before module emission/disposal.
         unsafe { LLVMDIBuilderFinalize(self.builder) };
     }
 }
 
 impl Drop for DebugInfo {
     fn drop(&mut self) {
+        // SAFETY: `self.builder` is uniquely owned by `self` and dropped before its module.
         unsafe { LLVMDisposeDIBuilder(self.builder) };
     }
 }
@@ -165,6 +173,7 @@ fn create_file(builder: LLVMDIBuilderRef, path: &str) -> LLVMMetadataRef {
         .unwrap_or_default();
     let name = CString::new(name).unwrap_or_else(|_| CString::new("").unwrap());
     let directory = CString::new(directory).unwrap_or_else(|_| CString::new("").unwrap());
+    // SAFETY: `builder` is live and `name`/`directory` pointers match their byte lengths.
     unsafe {
         LLVMDIBuilderCreateFile(
             builder,

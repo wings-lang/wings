@@ -23,5 +23,12 @@ cc = "1"
 [features]
 transfer-probe = []
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+inefficient_to_string = "warn"
+undocumented_unsafe_blocks = "warn"
