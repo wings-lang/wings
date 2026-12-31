@@ -4,6 +4,9 @@ mod queues;
 mod rejections;
 mod wake;
 
+#[cfg(test)]
+pub(in crate::scheduler) use intrusive::IntrusiveReadyQueue;
+#[cfg(not(test))]
 use intrusive::IntrusiveReadyQueue;
 pub(super) use maintain_retry::MaintainOutcome;
 pub(super) use queues::RunQueues;

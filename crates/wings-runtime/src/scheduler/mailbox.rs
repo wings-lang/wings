@@ -430,6 +430,11 @@ impl SharedMailbox {
         self.inner.stopping.store(true, Ordering::Release);
     }
 
+    pub(super) fn mark_retired(&self) {
+        self.inner.stopping.store(true, Ordering::Release);
+        self.inner.retired.store(true, Ordering::Release);
+    }
+
     /// Drains every published envelope plus the owner stash. Callers
     /// (`finish_process` on the owner, `Scheduler::drop` after join, the
     /// `stop`/`retire` path with no owner) guarantee no consumer is active;

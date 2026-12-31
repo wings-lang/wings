@@ -29,14 +29,15 @@ impl ObjectBuffer {
 
 impl AsRef<[u8]> for ObjectBuffer {
     fn as_ref(&self) -> &[u8] {
-        // The emitter transfers the entire immutable SmallVector, independent
-        // of the LLVM module. Only Drop can release its backing allocation.
+        // SAFETY: `ObjectBuffer` exclusively owns the SmallVector buffer until `Drop`,
+        // and `emit_object` validated `data != null` and `0 < size <= isize::MAX`.
         unsafe { std::slice::from_raw_parts(self.data, self.size) }
     }
 }
 
 impl Drop for ObjectBuffer {
     fn drop(&mut self) {
+        // SAFETY: `self.owner` was allocated by `wings_llvm_emit_object` and is freed once here.
         unsafe { wings_llvm_free_object(self.owner.as_ptr()) };
     }
 }
@@ -92,6 +93,7 @@ pub(super) fn emit_object(
     // readable diagnostic instead of reaching the pass pipeline, where it can
     // crash LLVM or miscompile silently.
     let mut error = std::ptr::null_mut();
+    // SAFETY: `module` is a live LLVM module owned by `ObjectModule`; `error` is a valid out-pointer.
     let verified = unsafe {
         LLVMVerifyModule(
             module,
@@ -113,20 +115,28 @@ pub(super) fn emit_object(
         crate::OptimizationLevel::Full => Some(c"default<O3>"),
     };
     if let Some(passes) = passes {
-        let options = unsafe { LLVMCreatePassBuilderOptions() };
-        let pass_error = unsafe { LLVMRunPasses(module, passes.as_ptr(), target_machine, options) };
-        unsafe { LLVMDisposePassBuilderOptions(options) };
+        // SAFETY: `module` and `target_machine` are valid live handles, `passes` is NUL-terminated,
+        // and any returned `LLVMErrorRef` message is copied and disposed immediately.
+        let pass_error = unsafe {
+            let options = LLVMCreatePassBuilderOptions();
+            let err = LLVMRunPasses(module, passes.as_ptr(), target_machine, options);
+            LLVMDisposePassBuilderOptions(options);
+            err
+        };
         if !pass_error.is_null() {
-            let error_message = unsafe { LLVMGetErrorMessage(pass_error) };
-            let message = unsafe { CStr::from_ptr(error_message) }
-                .to_string_lossy()
-                .into_owned();
-            unsafe { LLVMDisposeErrorMessage(error_message) };
+            // SAFETY: `pass_error` is a non-null `LLVMErrorRef` owned by this call.
+            let message = unsafe {
+                let error_message = LLVMGetErrorMessage(pass_error);
+                let message = CStr::from_ptr(error_message).to_string_lossy().into_owned();
+                LLVMDisposeErrorMessage(error_message);
+                message
+            };
             return Err(format!("LLVM optimization failed: {message}")).into();
         }
         #[cfg(any(debug_assertions, test))]
         {
             let mut post_error = std::ptr::null_mut();
+            // SAFETY: `module` remains live after `LLVMRunPasses`; `post_error` is a valid out-pointer.
             let post_verified = unsafe {
                 LLVMVerifyModule(
                     module,
@@ -151,6 +161,8 @@ pub(super) fn emit_object(
     let mut object_data = std::ptr::null_mut();
     let mut object_size = 0usize;
     let mut error = std::ptr::null();
+    // SAFETY: `target_machine` and `module` are live; `name_ptrs` and `frame_sizes` both have
+    // length `functions.len()`, and out-pointers stay valid for the duration of the FFI call.
     let owner = unsafe {
         wings_llvm_emit_object(
             target_machine,
@@ -167,6 +179,7 @@ pub(super) fn emit_object(
         let message = if error.is_null() {
             "LLVM object emission failed".to_string()
         } else {
+            // SAFETY: On null return `wings_llvm_emit_object` sets `error` to a NUL-terminated C string.
             unsafe { CStr::from_ptr(error) }
                 .to_string_lossy()
                 .into_owned()

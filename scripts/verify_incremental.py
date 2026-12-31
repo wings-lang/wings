@@ -166,6 +166,22 @@ def make_plan(changes, graph, directories, all_tasks=False, examples=None):
         elif filename.startswith("examples/"):
             seeds.update({"wings-compiler", "wings-runtime"} & graph.keys())
             smoke = True
+        elif filename.startswith("fuzz/"):
+            fuzz_map = {
+                "syntax": "wings-syntax",
+                "sema": "wings-sema",
+                "lsp": "wings-lsp",
+                "artifact": "wings-artifact",
+            }
+            matched_pkg = next(
+                (pkg for key, pkg in fuzz_map.items()
+                 if filename == f"fuzz/fuzz_targets/{key}.rs" or filename.startswith(f"fuzz/seeds/{key}/")),
+                None,
+            )
+            if matched_pkg:
+                seeds.update({matched_pkg} & graph.keys())
+            else:
+                seeds.update(set(fuzz_map.values()) & graph.keys())
         elif filename.startswith(("scripts/", ".github/workflows/", ".githooks/")) or filename == "AGENTS.md":
             python = True
             if filename == "scripts/verify_file_sizes.py":

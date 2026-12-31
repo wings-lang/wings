@@ -1,0 +1,48 @@
+[package]
+name = "wings-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde_json = "1.0"
+wings-abi = { path = "../crates/wings-abi" }
+wings-artifact = { path = "../crates/wings-artifact" }
+wings-lsp = { path = "../crates/wings-lsp" }
+wings-sema = { path = "../crates/wings-sema" }
+wings-syntax = { path = "../crates/wings-syntax" }
+
+[[bin]]
+name = "syntax"
+path = "fuzz_targets/syntax.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sema"
+path = "fuzz_targets/sema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lsp"
+path = "fuzz_targets/lsp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "artifact"
+path = "fuzz_targets/artifact.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]

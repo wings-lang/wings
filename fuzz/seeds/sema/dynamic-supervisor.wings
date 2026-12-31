@@ -1,0 +1,143 @@
+actor Worker(id: int) {
+  state val = id
+
+  pub on read -> int => val
+
+  pub on crash {
+    fail("boom")
+  }
+}
+
+supervisor ChainSup {
+  strategy: rest_for_one
+  max_restarts: 4
+  within: 5s
+  child a: Worker(1) restart: permanent
+  child b: Worker(2) restart: permanent
+  child c: Worker(3) restart: permanent
+}
+
+supervisor PoolSup {
+  strategy: one_for_one
+  max_restarts: 2
+  within: 5s
+  dynamic: Worker restart: transient max_children: 2
+}
+
+actor Main {
+  state chain: pid<ChainSup>? = null
+  state pool: pid<PoolSup>? = null
+  state a_pid: pid<Worker>? = null
+  state b_pid: pid<Worker>? = null
+  state c_pid: pid<Worker>? = null
+  state dyn1: pid<Worker>? = null
+  state dyn2: pid<Worker>? = null
+  state dyn3_null = false
+  state stopped_ok = false
+  state last_count = -1
+
+  pub on boot -> bool {
+    let ch = spawn ChainSup()
+    chain = ch
+    let _ = ch.ask(a(), timeout: 1s, then: got_a)
+    let _ = ch.ask(b(), timeout: 1s, then: got_b)
+    let _ = ch.ask(c(), timeout: 1s, then: got_c)
+    let p = spawn PoolSup()
+    pool = p
+    true
+  }
+
+  on reply got_a(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res { a_pid = w }
+  }
+  on reply got_b(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res { b_pid = w }
+  }
+  on reply got_c(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res { c_pid = w }
+  }
+
+  pub on crash_b -> bool {
+    let b = b_pid else { return false }
+    b.tell(crash)
+    true
+  }
+
+  pub on refresh_chain -> bool {
+    let ch = chain else { return false }
+    let _ = ch.ask(a(), timeout: 1s, then: check_a)
+    let _ = ch.ask(b(), timeout: 1s, then: check_b)
+    let _ = ch.ask(c(), timeout: 1s, then: check_c)
+    true
+  }
+
+  state a_same = false
+  state b_changed = false
+  state c_changed = false
+
+  on reply check_a(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res {
+      if let cur = a_pid {
+        a_same = w == cur
+      }
+    }
+  }
+  on reply check_b(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res {
+      if let cur = b_pid {
+        if let nw = w {
+          b_changed = nw != cur
+        }
+      }
+    }
+  }
+  on reply check_c(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res {
+      if let cur = c_pid {
+        if let nw = w {
+          c_changed = nw != cur
+        }
+      }
+    }
+  }
+
+  pub on chain_ok -> bool => a_same && b_changed && c_changed
+
+  pub on test_dynamic -> bool {
+    let p = pool else { return false }
+    let _ = p.ask(start_child(10), timeout: 1s, then: got_d1)
+    let _ = p.ask(start_child(20), timeout: 1s, then: got_d2)
+    let _ = p.ask(start_child(30), timeout: 1s, then: got_d3)
+    let _ = p.ask(child_count(), timeout: 1s, then: got_count)
+    true
+  }
+
+  on reply got_d1(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res { dyn1 = w }
+  }
+  on reply got_d2(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res { dyn2 = w }
+  }
+  on reply got_d3(_id: req, res: Reply<pid<Worker>?>) {
+    if let Reply::Ok(w) = res {
+      dyn3_null = w == null
+    }
+  }
+  on reply got_count(_id: req, res: Reply<int>) {
+    if let Reply::Ok(n) = res { last_count = n }
+  }
+
+  pub on stop_first_dyn -> bool {
+    let p = pool else { return false }
+    let d = dyn1 else { return false }
+    let _ = p.ask(stop_child(d), timeout: 1s, then: got_stop)
+    let _ = p.ask(child_count(), timeout: 1s, then: got_count)
+    true
+  }
+
+  on reply got_stop(_id: req, res: Reply<bool>) {
+    if let Reply::Ok(ok) = res { stopped_ok = ok }
+  }
+
+  pub on dyn_status -> str => f"d3_null={dyn3_null},stopped={stopped_ok},count={last_count}"
+}

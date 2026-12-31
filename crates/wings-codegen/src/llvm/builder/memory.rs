@@ -8,23 +8,24 @@ use crate::llvm::{GlobalValue, MemFlags, StackSlot, Type};
 impl FunctionBuilder<'_> {
     pub fn load(&mut self, ty: Type, flags: MemFlags, address: Value, offset: i32) -> Value {
         let pointer = self.address_pointer(address, offset);
-        let load =
-            unsafe { LLVMBuildLoad2(self.builder, ty.llvm(self.context), pointer, c"".as_ptr()) };
-        unsafe { LLVMSetAlignment(load, ty.byte_width().min(8)) };
-        if flags.is_invariant() {
-            // LLVM's invariant contract applies for the whole allocation
-            // lifetime, not just until the current call returns.
-            let kind = unsafe {
-                LLVMGetMDKindIDInContext(
+        // SAFETY: `self.builder`, `self.context`, and `pointer` belong to this live function.
+        let load = unsafe {
+            let load = LLVMBuildLoad2(self.builder, ty.llvm(self.context), pointer, c"".as_ptr());
+            LLVMSetAlignment(load, ty.byte_width().min(8));
+            if flags.is_invariant() {
+                // LLVM's invariant contract applies for the whole allocation
+                // lifetime, not just until the current call returns.
+                let kind = LLVMGetMDKindIDInContext(
                     self.context,
                     c"invariant.load".as_ptr(),
                     c"invariant.load".count_bytes() as u32,
-                )
-            };
-            let metadata = unsafe { LLVMMDNodeInContext2(self.context, std::ptr::null_mut(), 0) };
-            let node = unsafe { LLVMMetadataAsValue(self.context, metadata) };
-            unsafe { LLVMSetMetadata(load, kind, node) };
-        }
+                );
+                let metadata = LLVMMDNodeInContext2(self.context, std::ptr::null_mut(), 0);
+                let node = LLVMMetadataAsValue(self.context, metadata);
+                LLVMSetMetadata(load, kind, node);
+            }
+            load
+        };
         Value::new(load, ty)
     }
 
@@ -33,12 +34,13 @@ impl FunctionBuilder<'_> {
     pub fn load_atomic(&mut self, ty: Type, address: Value, offset: i32) -> Value {
         debug_assert_eq!(ty, Type::I32);
         let pointer = self.address_pointer(address, offset);
-        let load =
-            unsafe { LLVMBuildLoad2(self.builder, ty.llvm(self.context), pointer, c"".as_ptr()) };
-        unsafe {
+        // SAFETY: `self.builder`, `self.context`, and `pointer` belong to this live function.
+        let load = unsafe {
+            let load = LLVMBuildLoad2(self.builder, ty.llvm(self.context), pointer, c"".as_ptr());
             LLVMSetAlignment(load, 4);
             LLVMSetOrdering(load, LLVMAtomicOrdering::LLVMAtomicOrderingMonotonic);
-        }
+            load
+        };
         Value::new(load, ty)
     }
 
@@ -48,9 +50,12 @@ impl FunctionBuilder<'_> {
     /// lets the optimizer select aligned-only instructions.
     pub fn load_unaligned(&mut self, ty: Type, address: Value, offset: i32) -> Value {
         let pointer = self.address_pointer(address, offset);
-        let load =
-            unsafe { LLVMBuildLoad2(self.builder, ty.llvm(self.context), pointer, c"".as_ptr()) };
-        unsafe { LLVMSetAlignment(load, 1) };
+        // SAFETY: `self.builder`, `self.context`, and `pointer` belong to this live function.
+        let load = unsafe {
+            let load = LLVMBuildLoad2(self.builder, ty.llvm(self.context), pointer, c"".as_ptr());
+            LLVMSetAlignment(load, 1);
+            load
+        };
         Value::new(load, ty)
     }
 
@@ -60,18 +65,18 @@ impl FunctionBuilder<'_> {
     /// while keeping the backing table in read-only data (`.rodata`/`__const`).
     pub fn load_volatile_u64(&mut self, global: GlobalValue, byte_offset: i32) -> Value {
         let pointer = self.gep_byte(global.0, byte_offset);
+        // SAFETY: `pointer` points into the live read-only threshold global in `self.context`.
         let load = unsafe {
-            LLVMBuildLoad2(
+            let load = LLVMBuildLoad2(
                 self.builder,
                 Type::I64.llvm(self.context),
                 pointer,
                 c"".as_ptr(),
-            )
-        };
-        unsafe {
+            );
             LLVMSetAlignment(load, 8);
             LLVMSetVolatile(load, 1);
-        }
+            load
+        };
         Value::new(load, Type::I64)
     }
 
@@ -88,14 +93,18 @@ impl FunctionBuilder<'_> {
     pub fn store(&mut self, flags: MemFlags, value: Value, address: Value, offset: i32) {
         let _ = flags;
         let pointer = self.address_pointer(address, offset);
-        let store = unsafe { LLVMBuildStore(self.builder, value.value, pointer) };
-        unsafe { LLVMSetAlignment(store, value.ty.byte_width().min(8)) };
+        // SAFETY: `self.builder`, `value.value`, and `pointer` belong to this live function.
+        unsafe {
+            let store = LLVMBuildStore(self.builder, value.value, pointer);
+            LLVMSetAlignment(store, value.ty.byte_width().min(8));
+        }
     }
 
     pub fn stack_addr(&mut self, ty: Type, slot: StackSlot, offset: i32) -> Value {
         debug_assert_eq!(ty, Type::I64);
         let base = self.slots[slot.index];
         let pointer = self.gep_byte(base, offset);
+        // SAFETY: `pointer` is a live stack-slot pointer in `self.context`.
         let result = unsafe {
             LLVMBuildPtrToInt(self.builder, pointer, ty.llvm(self.context), c"".as_ptr())
         };
@@ -105,6 +114,7 @@ impl FunctionBuilder<'_> {
 
     pub fn global_value(&mut self, ty: Type, global: GlobalValue) -> Value {
         debug_assert_eq!(ty, Type::I64);
+        // SAFETY: `global.0` is a live LLVM global constant in `self.context`.
         let result = unsafe { LLVMConstPtrToInt(global.0, ty.llvm(self.context)) };
         self.known_pointers.insert(result, global.0);
         Value::new(result, ty)
@@ -113,6 +123,7 @@ impl FunctionBuilder<'_> {
     pub fn get_stack_pointer(&mut self, ty: Type) -> Value {
         debug_assert_eq!(ty, Type::I64);
         let name = c"llvm.stacksave.p0";
+        // SAFETY: `self.context` is live; `llvm.stacksave.p0` takes 0 args and returns `ptr`.
         let function_type = unsafe {
             LLVMFunctionType(
                 LLVMPointerTypeInContext(self.context, 0),
@@ -122,18 +133,18 @@ impl FunctionBuilder<'_> {
             )
         };
         let function = self.get_or_add_function(name, function_type);
-        let call = unsafe {
-            LLVMBuildCall2(
+        // SAFETY: `function` matches `function_type` and its `ptr` result converts to `i64`.
+        let result = unsafe {
+            let call = LLVMBuildCall2(
                 self.builder,
                 function_type,
                 function,
                 std::ptr::null_mut(),
                 0,
                 c"".as_ptr(),
-            )
+            );
+            LLVMBuildPtrToInt(self.builder, call, ty.llvm(self.context), c"".as_ptr())
         };
-        let result =
-            unsafe { LLVMBuildPtrToInt(self.builder, call, ty.llvm(self.context), c"".as_ptr()) };
         Value::new(result, ty)
     }
 
@@ -142,6 +153,7 @@ impl FunctionBuilder<'_> {
         let base = if let Some(&pointer) = self.known_pointers.get(&address.value) {
             pointer
         } else {
+            // SAFETY: `address.value` is an `i64` pointer value in `self.context`.
             unsafe {
                 LLVMBuildIntToPtr(
                     self.builder,
@@ -158,9 +170,10 @@ impl FunctionBuilder<'_> {
         if offset == 0 {
             return base;
         }
-        let index = unsafe { LLVMConstInt(Type::I64.llvm(self.context), offset as u64, 1) };
-        let mut indices = [index];
+        // SAFETY: `base` is an opaque LLVM `ptr` and `offset` indexes it in bytes.
         unsafe {
+            let index = LLVMConstInt(Type::I64.llvm(self.context), offset as u64, 1);
+            let mut indices = [index];
             LLVMBuildGEP2(
                 self.builder,
                 Type::I8.llvm(self.context),

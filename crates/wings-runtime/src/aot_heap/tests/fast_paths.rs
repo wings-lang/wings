@@ -703,7 +703,7 @@ fn heap_call_rejects_unknown_opcodes_illegal_flags_and_dispatches_stdlib_without
         stack_limit: 0,
         roots: std::ptr::null(),
         heap_call: Some(heap_call),
-        heap_data: std::ptr::from_mut(&mut heap).cast(),
+        heap_data: std::ptr::from_mut(&mut *heap).cast(),
         heap_slots: std::ptr::null_mut(),
         heap_free_bits: std::ptr::null_mut(),
         heap_capacity: 0,

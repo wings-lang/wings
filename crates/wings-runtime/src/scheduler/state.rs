@@ -119,6 +119,7 @@ impl State {
         let slot = &mut self.slots[pid.slot as usize];
         let actor = slot.actor.take()?;
         let meta = self.actor_meta.remove(&pid.slot);
+        actor.mailbox.mark_retired();
         let was_queued = {
             let mut exec = actor.mailbox.exec_lock();
             exec.set_retired(true);

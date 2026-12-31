@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicPtr, AtomicU64, compiler_fence};
 static GLOBAL_EPOCH: AtomicU64 = AtomicU64::new(1);
 static READER_HEAD: AtomicPtr<ReaderSlot> = AtomicPtr::new(std::ptr::null_mut());
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(miri)))]
 mod asymmetric_barrier {
     use std::sync::OnceLock;
 
@@ -45,7 +45,7 @@ mod asymmetric_barrier {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(not(target_os = "linux"), miri))]
 mod asymmetric_barrier {
     #[inline]
     pub(super) fn is_enabled() -> bool {
@@ -159,11 +159,18 @@ impl EpochGuard {
                         // `Acquire` on `GLOBAL_EPOCH` is required on ARM64 so the
                         // subsequent `entry.load(Acquire)` cannot reorder before
                         // observing the epoch (free on x86-64 TSO).
+                        // `Release` (not `Relaxed`) is mandatory: if a reader exits an earlier
+                        // critical section (`epoch = 0, Release`) and immediately enters a new
+                        // one at `epoch > retired_epoch`, `synchronize_readers` will observe
+                        // `active > retired_epoch` via `Acquire` and skip waiting. Under the
+                        // C++20/Rust memory model a `Relaxed` store does NOT extend the prior
+                        // release sequence, leaving the earlier read unsynchronized with
+                        // `Arc::drop` (detected by Miri as a data race / potential ARM64 UAF).
                         let epoch = GLOBAL_EPOCH.load(Ordering::Acquire);
                         // SAFETY: `reader.slot` is an immortal `ReaderSlot` claimed by this thread.
                         unsafe { &*reader.slot }
                             .epoch
-                            .store(epoch, Ordering::Relaxed);
+                            .store(epoch, Ordering::Release);
                         compiler_fence(Ordering::SeqCst);
                     } else {
                         // Without `membarrier` the pin must pair a full fence with
@@ -177,11 +184,14 @@ impl EpochGuard {
                         // `synchronize_readers`: either the scan observes this pin
                         // at `<= retired_epoch`, or this reader observes the null
                         // entry and never touches the retired allocation.
+                        // `Release` on `epoch.store` also preserves happens-before from any
+                        // previous critical section when `synchronize_readers` observes
+                        // `active > retired_epoch` and exits early without seeing `0`.
                         let epoch = GLOBAL_EPOCH.load(Ordering::Acquire);
                         // SAFETY: `reader.slot` is an immortal `ReaderSlot` claimed by this thread.
                         unsafe { &*reader.slot }
                             .epoch
-                            .store(epoch, Ordering::Relaxed);
+                            .store(epoch, Ordering::Release);
                         std::sync::atomic::fence(Ordering::SeqCst);
                     }
                     Self {

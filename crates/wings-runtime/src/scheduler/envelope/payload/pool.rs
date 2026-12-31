@@ -13,6 +13,22 @@ use std::alloc::Layout;
 pub(in crate::scheduler) const LOCAL_CAP: usize = 64;
 pub(in crate::scheduler) const BATCH_TRANSFER: usize = 16;
 
+/// Provenance-preserving sendable raw pointer for cross-thread pool transfers.
+#[repr(transparent)]
+pub(in crate::scheduler) struct SendPtr<T>(pub(in crate::scheduler) *mut T);
+
+impl<T> Clone for SendPtr<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for SendPtr<T> {}
+
+// SAFETY: `SendPtr<T>` only transfers uniquely owned dead allocations between pool threads.
+unsafe impl<T> Send for SendPtr<T> {}
+
 pub(in crate::scheduler) struct Local<T> {
     pub(in crate::scheduler) entries: Vec<*mut T>,
     #[cfg(feature = "transfer-probe")]
@@ -39,7 +55,9 @@ macro_rules! payload_pool {
     ($name:ident, $ty:ty, $global_cap:expr) => {
         pub(super) mod $name {
             use super::*;
-            use crate::scheduler::envelope::payload::pool::{BATCH_TRANSFER, LOCAL_CAP, Local};
+            use crate::scheduler::envelope::payload::pool::{
+                BATCH_TRANSFER, LOCAL_CAP, Local, SendPtr,
+            };
             use std::cell::RefCell;
             use std::sync::Mutex;
             #[cfg(feature = "transfer-probe")]
@@ -92,7 +110,7 @@ macro_rules! payload_pool {
                     };
             }
 
-            static GLOBAL: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+            static GLOBAL: Mutex<Vec<SendPtr<$ty>>> = Mutex::new(Vec::new());
 
             pub(super) fn alloc_uninit() -> *mut $ty {
                 #[cfg(feature = "transfer-probe")]
@@ -191,7 +209,7 @@ macro_rules! payload_pool {
             }
 
             fn pop_global() -> Option<*mut $ty> {
-                let mut extra = [0usize; TRANSFER_BATCH];
+                let mut extra = [SendPtr(std::ptr::null_mut::<$ty>()); TRANSFER_BATCH];
                 let mut extra_len = 0usize;
                 let first = {
                     let mut global = GLOBAL.lock().unwrap_or_else(|err| err.into_inner());
@@ -204,7 +222,7 @@ macro_rules! payload_pool {
                         extra[extra_len] = raw;
                         extra_len += 1;
                     }
-                    first as *mut $ty
+                    first.0
                 };
                 if extra_len > 0 {
                     let stored = LOCAL
@@ -212,8 +230,8 @@ macro_rules! payload_pool {
                             let mut local = cell.borrow_mut();
                             let room = LOCAL_CAP.saturating_sub(local.entries.len());
                             let take = extra_len.min(room);
-                            for &raw in &extra[..take] {
-                                local.entries.push(raw as *mut $ty);
+                            for &SendPtr(raw) in &extra[..take] {
+                                local.entries.push(raw);
                             }
                             #[cfg(feature = "transfer-probe")]
                             if take > 0 {
@@ -222,13 +240,10 @@ macro_rules! payload_pool {
                             take
                         })
                         .unwrap_or(0);
-                    for &raw in &extra[stored..extra_len] {
+                    for &SendPtr(raw) in &extra[stored..extra_len] {
                         // SAFETY: `raw` is a dead non-zero-sized `$ty` allocation popped from `GLOBAL`.
                         unsafe {
-                            std::alloc::dealloc(
-                                (raw as *mut $ty).cast(),
-                                std::alloc::Layout::new::<$ty>(),
-                            );
+                            std::alloc::dealloc(raw.cast(), std::alloc::Layout::new::<$ty>());
                         }
                     }
                 }
@@ -236,8 +251,8 @@ macro_rules! payload_pool {
             }
 
             fn flush_to_global(ptr: *mut $ty) {
-                let mut batch = [0usize; TRANSFER_BATCH];
-                batch[0] = ptr as usize;
+                let mut batch = [SendPtr(std::ptr::null_mut::<$ty>()); TRANSFER_BATCH];
+                batch[0] = SendPtr(ptr);
                 let mut count = 1usize;
                 let drain_target = TRANSFER_BATCH.saturating_sub(1);
                 if drain_target > 0 {
@@ -246,7 +261,7 @@ macro_rules! payload_pool {
                         let take = drain_target.min(local.entries.len());
                         let split = local.entries.len() - take;
                         for entry in local.entries.drain(split..) {
-                            batch[count] = entry as usize;
+                            batch[count] = SendPtr(entry);
                             count += 1;
                         }
                         #[cfg(feature = "transfer-probe")]
@@ -270,13 +285,10 @@ macro_rules! payload_pool {
                 if overflow > 0 {
                     #[cfg(feature = "transfer-probe")]
                     OVERFLOW_DEALLOCS.fetch_add(overflow as u64, Ordering::Relaxed);
-                    for &raw in &batch[pushed..count] {
+                    for &SendPtr(raw) in &batch[pushed..count] {
                         // SAFETY: `raw` is a dead non-zero-sized `$ty` allocation excluded from `GLOBAL`.
                         unsafe {
-                            std::alloc::dealloc(
-                                (raw as *mut $ty).cast(),
-                                std::alloc::Layout::new::<$ty>(),
-                            );
+                            std::alloc::dealloc(raw.cast(), std::alloc::Layout::new::<$ty>());
                         }
                     }
                 }
@@ -386,16 +398,16 @@ mod tests {
 
     #[test]
     fn overflows_the_local_cache_into_a_bounded_global_pool() {
-        let addresses: Vec<usize> = (0..LOCAL_CAP + 2)
-            .map(|value| cross_pool::alloc(TrackedCross(value as u64)) as usize)
+        let payloads: Vec<SendPtr<TrackedCross>> = (0..LOCAL_CAP + 2)
+            .map(|value| SendPtr(cross_pool::alloc(TrackedCross(value as u64))))
             .collect();
-        let payloads = addresses.clone();
+        let addresses: Vec<usize> = payloads.iter().map(|p| p.0 as usize).collect();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
-            for ptr in payloads {
-                // SAFETY: Each address came from `cross_pool::alloc` and is uniquely owned by `worker`.
-                unsafe { cross_pool::recycle_drop(ptr as *mut TrackedCross) };
+            for SendPtr(ptr) in payloads {
+                // SAFETY: Each pointer came from `cross_pool::alloc` and is uniquely owned by `worker`.
+                unsafe { cross_pool::recycle_drop(ptr) };
             }
             ready_tx.send(()).unwrap();
             release_rx.recv().unwrap();
@@ -436,16 +448,17 @@ mod tests {
         // Recycle exactly LOCAL_CAP + 32 so local holds 64 and global holds 32
         // (two full 16-entry batch flushes, zero OS deallocations yet).
         let total = LOCAL_CAP + 32;
-        let ptrs: Vec<usize> = (0..total)
-            .map(|i| batch_pool::alloc(TrackedBatch(i as u64)) as usize)
+        let ptrs: Vec<SendPtr<TrackedBatch>> = (0..total)
+            .map(|i| SendPtr(batch_pool::alloc(TrackedBatch(i as u64))))
             .collect();
-        let expected: std::collections::HashSet<usize> = ptrs.iter().copied().collect();
+        let expected: std::collections::HashSet<usize> =
+            ptrs.iter().map(|p| p.0 as usize).collect();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (exit_tx, exit_rx) = std::sync::mpsc::channel();
         let recycler = std::thread::spawn(move || {
-            for ptr in ptrs {
-                // SAFETY: Each address came from `batch_pool::alloc` and is uniquely owned by `recycler`.
-                unsafe { batch_pool::recycle_drop(ptr as *mut TrackedBatch) };
+            for SendPtr(ptr) in ptrs {
+                // SAFETY: Each pointer came from `batch_pool::alloc` and is uniquely owned by `recycler`.
+                unsafe { batch_pool::recycle_drop(ptr) };
             }
             done_tx.send(()).unwrap();
             exit_rx.recv().unwrap();

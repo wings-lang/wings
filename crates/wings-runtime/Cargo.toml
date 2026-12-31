@@ -11,6 +11,7 @@ publish.workspace = true
 
 [features]
 transfer-probe = []
+sanitizer = ["corosensei/sanitizer"]
 
 [[example]]
 name = "wings_runtime"

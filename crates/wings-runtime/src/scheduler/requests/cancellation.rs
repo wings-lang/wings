@@ -56,6 +56,12 @@ impl RequestHub {
 
     pub(in crate::scheduler) fn retire_actor(&self, pid: SchedulerPid, now: Instant) {
         self.retire_calls.fetch_add(1, Ordering::Relaxed);
+        // Dekker barrier paired with `claim_and_stage` / `stage_claim`: callers
+        // mark the retiring actor's mailbox retired and detach its fast slot
+        // before calling `retire_actor`, so this fence guarantees we cannot both
+        // skip `is_empty_fast` / `active_len` / `actor_bloom` AND let a racing
+        // requester miss the target's retirement.
+        std::sync::atomic::fence(Ordering::SeqCst);
         if self.is_empty_fast() {
             return;
         }
@@ -420,5 +426,96 @@ mod tests {
         });
         hub.retire_actor(owner, Instant::now());
         assert!(hub.test_all_empty());
+    }
+
+    #[test]
+    fn concurrent_claim_stage_and_retire_never_strand_requests() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+        let limits = Resources {
+            bytes: 16 << 20,
+            requests: 256,
+            ..Resources::default()
+        };
+        let account = ResourceAccount::runtime(limits);
+        let hub = RequestHub::new(&account, 256, 4).unwrap();
+        let owner = SchedulerPid {
+            scheduler: 1,
+            slot: 7,
+            generation: 1,
+        };
+        let rounds = if cfg!(miri) { 16 } else { 400 };
+        for round in 0..rounds {
+            let target = SchedulerPid {
+                scheduler: 1,
+                slot: 100 + (round as u32 % 64),
+                generation: 1,
+            };
+            let retired = Arc::new(AtomicBool::new(false));
+            let barrier = Arc::new(Barrier::new(2));
+
+            let hub_a = hub.clone();
+            let acc_a = account.clone();
+            let retired_a = retired.clone();
+            let bar_a = barrier.clone();
+            let requester = std::thread::spawn(move || {
+                bar_a.wait();
+                let (idx, generation, _cap) = hub_a
+                    .claim_and_stage(round, 1, |cap| {
+                        let mut p = test_pending(&acc_a, owner, target);
+                        p.capability = cap;
+                        p
+                    })
+                    .expect("claim_and_stage");
+                if retired_a.load(AtomicOrdering::Acquire) {
+                    let _ = hub_a.disarm_and_abort(idx);
+                    return None;
+                }
+                let (ready, _) = hub_a.finish_stage(idx);
+                if let Some(item) = ready {
+                    assert_eq!(item.outcome, RequestOutcome::Dead);
+                    hub_a.finish_fast_delivery(idx, generation);
+                    return Some((idx, true));
+                }
+                Some((idx, false))
+            });
+
+            let hub_b = hub.clone();
+            let retired_b = retired.clone();
+            let bar_b = barrier.clone();
+            let retirer = std::thread::spawn(move || {
+                bar_b.wait();
+                retired_b.store(true, AtomicOrdering::Release);
+                hub_b.retire_actor(target, Instant::now());
+            });
+
+            let staged_outcome = requester.join().unwrap();
+            retirer.join().unwrap();
+
+            // If requester staged before observing `retired == true` AND did not
+            // already get an immediate Dead completion from `finish_stage`, then
+            // `retire_actor` MUST have observed the request and marked it Dead.
+            if let Some((idx, false)) = staged_outcome {
+                hub.test_with_slot(idx, |slot| {
+                    let pending = slot
+                        .pending
+                        .as_ref()
+                        .expect("pending survives for owner delivery");
+                    assert_eq!(
+                        pending.outcome,
+                        Some(RequestOutcome::Dead),
+                        "round {round}: staged ask targeting retired actor was stranded without Dead outcome"
+                    );
+                });
+                hub.retire_actor(owner, Instant::now());
+            }
+            assert!(
+                hub.test_all_empty(),
+                "round {round}: request hub leaked active request"
+            );
+        }
+        drop(hub);
+        assert_eq!(account.used(), Resources::default());
     }
 }

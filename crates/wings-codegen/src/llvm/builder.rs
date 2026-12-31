@@ -61,10 +61,18 @@ impl<'a> FunctionBuilder<'a> {
         _context: &'a mut FunctionBuilderContext,
     ) -> Self {
         let identifier = declaration.identifier.expect("function must be declared");
-        let context = unsafe { LLVMGetModuleContext(LLVMGetGlobalParent(identifier.function)) };
+        // SAFETY: `identifier.function` belongs to a live `ObjectModule` and its LLVM context.
+        let (context, builder, phi_builder) = unsafe {
+            let context = LLVMGetModuleContext(LLVMGetGlobalParent(identifier.function));
+            (
+                context,
+                LLVMCreateBuilderInContext(context),
+                LLVMCreateBuilderInContext(context),
+            )
+        };
         Self {
-            builder: unsafe { LLVMCreateBuilderInContext(context) },
-            phi_builder: unsafe { LLVMCreateBuilderInContext(context) },
+            builder,
+            phi_builder,
             context,
             function: identifier.function,
             signature: identifier.signature,
@@ -85,6 +93,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn set_debug_location(&mut self, location: Option<LLVMMetadataRef>) {
+        // SAFETY: `self.builder` is live and `location` (when non-null) belongs to `self.context`.
         unsafe {
             LLVMSetCurrentDebugLocation2(self.builder, location.unwrap_or(std::ptr::null_mut()))
         };
@@ -95,6 +104,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub fn create_block(&mut self) -> Block {
+        // SAFETY: `self.context` and `self.function` belong to the live `ObjectModule`.
         let block =
             unsafe { LLVMAppendBasicBlockInContext(self.context, self.function, c"".as_ptr()) };
         let block = Block(block);
@@ -110,10 +120,11 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub fn append_block_param(&mut self, block: Block, ty: Type) -> Value {
-        unsafe {
+        // SAFETY: `self.phi_builder`, `self.context`, and `block.0` belong to the live function.
+        let phi = unsafe {
             LLVMPositionBuilderAtEnd(self.phi_builder, block.0);
-        }
-        let phi = unsafe { LLVMBuildPhi(self.phi_builder, ty.llvm(self.context), c"".as_ptr()) };
+            LLVMBuildPhi(self.phi_builder, ty.llvm(self.context), c"".as_ptr())
+        };
         let value = Value::new(phi, ty);
         let state = self.blocks.get_mut(&block).expect("unknown block");
         state.params.push(value);
@@ -122,9 +133,11 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub fn append_block_params_for_function_params(&mut self, block: Block) {
+        // SAFETY: `self.function` is a valid LLVM function with `count` parameters.
         let count = unsafe { LLVMCountParams(self.function) } as usize;
         let mut params = Vec::with_capacity(count);
         for index in 0..count {
+            // SAFETY: `index < count`, matching `LLVMCountParams(self.function)`.
             let value = unsafe { LLVMGetParam(self.function, index as u32) };
             let ty = self
                 .signature
@@ -136,6 +149,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub fn switch_to_block(&mut self, block: Block) {
+        // SAFETY: `self.builder` and `block.0` belong to this live function.
         unsafe { LLVMPositionBuilderAtEnd(self.builder, block.0) };
         self.current_block = Some(block);
     }
@@ -154,6 +168,7 @@ impl<'a> FunctionBuilder<'a> {
 
     fn branch_weights(&mut self, cold_then: bool) -> LLVMValueRef {
         let context = self.context;
+        // SAFETY: `context` is live and `operands` holds 3 valid metadata handles in `context`.
         *self.branch_weights[usize::from(cold_then)].get_or_insert_with(|| unsafe {
             let weight = |cold| {
                 let value = LLVMConstInt(Type::I32.llvm(context), if cold { 1 } else { 2000 }, 0);
@@ -185,6 +200,7 @@ impl<'a> FunctionBuilder<'a> {
     pub fn def_var(&mut self, variable: Variable, value: Value) {
         let state = self.variables[variable.0 as usize].expect("undeclared variable");
         let value = self.coerce(value, state.ty);
+        // SAFETY: `self.builder` is positioned in a live block and `state.address` is a live alloca.
         unsafe { LLVMBuildStore(self.builder, value.value, state.address) };
     }
 
@@ -192,6 +208,7 @@ impl<'a> FunctionBuilder<'a> {
         let state = self.variables[variable.0 as usize]
             .as_ref()
             .expect("undeclared variable");
+        // SAFETY: `self.builder`, `self.context`, and `state.address` belong to this live function.
         let value = unsafe {
             LLVMBuildLoad2(
                 self.builder,
@@ -204,6 +221,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub fn create_sized_stack_slot(&mut self, data: StackSlotData) -> StackSlot {
+        // SAFETY: `self.context` is live and `data.size` specifies an `[i8; size]` stack slot.
         let array_type =
             unsafe { LLVMArrayType2(Type::I8.llvm(self.context), u64::from(data.size)) };
         let alloca = self.build_alloca_raw(array_type, data.align);
@@ -226,6 +244,7 @@ impl<'a> FunctionBuilder<'a> {
 
     pub fn jump(&mut self, target: Block, args: &[Value]) {
         self.add_incoming(target, args);
+        // SAFETY: `self.builder` is positioned and `target.0` belongs to `self.function`.
         unsafe { LLVMBuildBr(self.builder, target.0) };
     }
 
@@ -241,11 +260,13 @@ impl<'a> FunctionBuilder<'a> {
         let current = self.current_block.expect("no current block").0;
         self.add_incoming_from(current, then_block, then_args);
         self.add_incoming_from(current, else_block, else_args);
+        // SAFETY: `self.builder`, `condition.value` (`i1`), and both target blocks are live.
         let branch =
             unsafe { LLVMBuildCondBr(self.builder, condition.value, then_block.0, else_block.0) };
         let cold_then = self.blocks[&then_block].cold;
         if cold_then != self.blocks[&else_block].cold {
             let weights = self.branch_weights(cold_then);
+            // SAFETY: `branch`, `weights`, and `self.context` belong to the same live module.
             unsafe {
                 let kind = LLVMGetMDKindIDInContext(self.context, c"prof".as_ptr(), 4);
                 LLVMSetMetadata(branch, kind, weights);
@@ -278,6 +299,7 @@ impl<'a> FunctionBuilder<'a> {
             let value = self.coerce(*argument, expected).value;
             let mut value = value;
             let mut block = current;
+            // SAFETY: `phi`, `value`, and `block` belong to this live function with matching type.
             unsafe { LLVMAddIncoming(phi, &mut value, &mut block, 1) };
         }
     }
@@ -285,26 +307,29 @@ impl<'a> FunctionBuilder<'a> {
     pub fn return_(&mut self, values: &[Value]) {
         let expected = self.signature.return_count;
         if expected == 0 {
+            // SAFETY: `self.builder` is positioned in a void-returning function.
             unsafe { LLVMBuildRetVoid(self.builder) };
         } else if expected == 1 {
             let value = self.coerce(values[0], self.signature.returns[0].unwrap());
+            // SAFETY: `value.value` matches the function's single return type.
             unsafe { LLVMBuildRet(self.builder, value.value) };
         } else {
-            let return_type = unsafe { LLVMGetReturnType(self.signature.function_type) };
-            let mut aggregate = unsafe { LLVMGetUndef(return_type) };
-            for (index, value) in values.iter().enumerate().take(expected) {
-                let value = self.coerce(*value, self.signature.returns[index].unwrap());
-                aggregate = unsafe {
-                    LLVMBuildInsertValue(
+            // SAFETY: `self.signature.function_type` returns a 2-field struct matching `values`.
+            unsafe {
+                let return_type = LLVMGetReturnType(self.signature.function_type);
+                let mut aggregate = LLVMGetUndef(return_type);
+                for (index, value) in values.iter().enumerate().take(expected) {
+                    let coerced = self.coerce(*value, self.signature.returns[index].unwrap());
+                    aggregate = LLVMBuildInsertValue(
                         self.builder,
                         aggregate,
-                        value.value,
+                        coerced.value,
                         index as u32,
                         c"".as_ptr(),
-                    )
-                };
+                    );
+                }
+                LLVMBuildRet(self.builder, aggregate);
             }
-            unsafe { LLVMBuildRet(self.builder, aggregate) };
         }
     }
 
@@ -327,6 +352,7 @@ impl<'a> FunctionBuilder<'a> {
                 .all(|index| self.signature.returns[index] == callee.signature.returns[index]);
         let call =
             self.build_call_raw(callee.signature, callee.function, args, identical_signature);
+        // SAFETY: `call.value` is a live call instruction matching the caller's return type.
         unsafe {
             if identical_signature {
                 LLVMSetTailCallKind(call.value, LLVMTailCallKind::LLVMTailCallKindMustTail);
@@ -336,6 +362,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub fn call_indirect(&mut self, signature: SigRef, callee: Value, args: &[Value]) -> Value {
+        // SAFETY: `self.builder` and `self.context` are live; `callee` is an integer function address.
         let callee = unsafe {
             LLVMBuildIntToPtr(
                 self.builder,
@@ -358,6 +385,7 @@ impl<'a> FunctionBuilder<'a> {
         let results = if signature.return_count == 2 {
             let mut extracted = Vec::with_capacity(2);
             for (index, return_type) in signature.returns.iter().enumerate().take(2) {
+                // SAFETY: `call.value` has a 2-field struct return type and `index < 2`.
                 let value = unsafe {
                     LLVMBuildExtractValue(self.builder, call.value, index as u32, c"".as_ptr())
                 };
@@ -383,6 +411,7 @@ impl<'a> FunctionBuilder<'a> {
             let visible_parameters = signature.parameter_count - 1;
             assert!(owned.len() <= visible_parameters);
             while owned.len() < visible_parameters {
+                // SAFETY: `self.context` is live and produces an `i64 0` constant.
                 owned.push(Value::new(
                     unsafe { LLVMConstInt(Type::I64.llvm(self.context), 0, 0) },
                     Type::I64,
@@ -398,19 +427,21 @@ impl<'a> FunctionBuilder<'a> {
                 self.coerce(*value, expected).value
             })
             .collect();
+        // SAFETY: `signature.function_type`, `callee`, and coerced `llvm_args` belong to `self.context`.
         let call = unsafe {
-            LLVMBuildCall2(
+            let call = LLVMBuildCall2(
                 self.builder,
                 signature.function_type,
                 callee,
                 llvm_args.as_mut_ptr(),
                 llvm_args.len() as u32,
                 c"".as_ptr(),
-            )
+            );
+            if tail {
+                LLVMSetTailCall(call, 1);
+            }
+            call
         };
-        if tail {
-            unsafe { LLVMSetTailCall(call, 1) };
-        }
         let ty = signature.returns[0].unwrap_or(Type::I64);
         Value::new(call, ty)
     }
@@ -423,6 +454,7 @@ impl<'a> FunctionBuilder<'a> {
             Value::new(value.value, ty)
         };
         if out.ty == Type::I64 && !self.known_pointers.contains_key(&out.value) {
+            // SAFETY: `self.builder` is positioned and `out.value` holds the `ScalarContext*` address.
             let ptr = unsafe {
                 LLVMBuildIntToPtr(
                     self.builder,
@@ -438,6 +470,7 @@ impl<'a> FunctionBuilder<'a> {
 
     fn context_value(&self) -> Value {
         let index = self.signature.parameter_count.saturating_sub(1) as u32;
+        // SAFETY: `index` is the final context parameter of `self.function`.
         Value::new(unsafe { LLVMGetParam(self.function, index) }, Type::I64)
     }
 
@@ -446,9 +479,12 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn build_alloca_raw(&mut self, ty: LLVMTypeRef, align: u32) -> LLVMValueRef {
-        let alloca = unsafe { LLVMBuildAlloca(self.builder, ty, c"".as_ptr()) };
-        unsafe { LLVMSetAlignment(alloca, align) };
-        alloca
+        // SAFETY: `self.builder` is live and `ty` belongs to `self.context`.
+        unsafe {
+            let alloca = LLVMBuildAlloca(self.builder, ty, c"".as_ptr());
+            LLVMSetAlignment(alloca, align);
+            alloca
+        }
     }
 
     pub(crate) fn coerce(&mut self, value: Value, target: Type) -> Value {
@@ -473,6 +509,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn module(&self) -> LLVMModuleRef {
+        // SAFETY: `self.function` belongs to a live `ObjectModule`.
         unsafe { LLVMGetGlobalParent(self.function) }
     }
 
@@ -482,6 +519,7 @@ impl<'a> FunctionBuilder<'a> {
         function_type: LLVMTypeRef,
     ) -> LLVMValueRef {
         let module = self.module();
+        // SAFETY: `module` and `function_type` belong to `self.context`; `name` is NUL-terminated.
         unsafe {
             let existing = LLVMGetNamedFunction(module, name.as_ptr());
             if !existing.is_null() {
@@ -495,6 +533,7 @@ impl<'a> FunctionBuilder<'a> {
 
 impl Drop for FunctionBuilder<'_> {
     fn drop(&mut self) {
+        // SAFETY: `self` uniquely owns both LLVM IR builders created in `FunctionBuilder::new`.
         unsafe {
             LLVMDisposeBuilder(self.builder);
             LLVMDisposeBuilder(self.phi_builder);
@@ -519,6 +558,7 @@ mod tests {
         );
         let mut builder_context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+        // SAFETY: `builder.context` is live in this test module.
         let kind = unsafe { LLVMGetMDKindIDInContext(builder.context, c"prof".as_ptr(), 4) };
         for (cold_then, cold_else) in [(false, false), (true, false), (false, true), (true, true)] {
             let entry = builder.create_block();
@@ -533,6 +573,7 @@ mod tests {
             builder.switch_to_block(entry);
             let condition = builder.iconst(Type::I1, 1);
             builder.brif(condition, then_block, &[], else_block, &[]);
+            // SAFETY: `entry.0` has a freshly built conditional branch terminator in this module.
             let node = unsafe { LLVMGetMetadata(LLVMGetBasicBlockTerminator(entry.0), kind) };
             if cold_then == cold_else {
                 assert!(node.is_null());
@@ -540,6 +581,7 @@ mod tests {
             }
             assert!(!node.is_null());
             let mut operands = [std::ptr::null_mut(); 3];
+            // SAFETY: `node` is a non-null 3-operand `branch_weights` metadata node.
             unsafe {
                 assert_eq!(LLVMGetMDNodeNumOperands(node), 3);
                 LLVMGetMDNodeOperands(node, operands.as_mut_ptr());
@@ -580,6 +622,7 @@ mod tests {
         // `base`, `derived`, nor the `load`/`store` on stack slots emitted any
         // extra `inttoptr` instruction.
         let mut inttoptr_count = 0usize;
+        // SAFETY: `entry.0` is a live basic block owned by `module`.
         unsafe {
             let mut inst = LLVMGetFirstInstruction(entry.0);
             while !inst.is_null() {
@@ -615,6 +658,7 @@ mod tests {
         let params = builder.block_params(entry).to_vec();
         let ne = builder.fcmp(crate::llvm::FloatCC::NotEqual, params[0], params[1]);
         builder.return_(&[ne]);
+        // SAFETY: `ne.value` is a freshly built `fcmp` instruction in this test module.
         let predicate = unsafe { LLVMGetFCmpPredicate(ne.value) };
         assert_eq!(predicate, llvm_sys::LLVMRealPredicate::LLVMRealUNE);
     }
