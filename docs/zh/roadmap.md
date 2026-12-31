@@ -54,6 +54,7 @@ order: 6
 3. **TODO：应用持续负载（30 分钟 / 2 小时 / 8 小时）**。使用 `scripts/measure_app_soak.py` 驱动内存有界的 [Rooms](examples/rooms.md) 与 [Agent](examples/agent.md) 会话轮换，在独立测试机上按 30 分钟、2 小时、8 小时同进程连续运行，在相同存活业务量下对比[多轮排空后的内存](benchmarks/memory.md)基线。
 4. **TODO：基于实测瓶颈决定运行时数据结构改造**。`io.store` 已完成 64 键锁分片（`host/store.rs`）。先在目标硬件上采集 P1.2/P1.3/P1.9 与 `scripts/measure_p2_kernel.py` 剖析数据，确认瓶颈后再决定是否继续改写 HTTP 轮询结构（`cli/serve/reactor/pending.rs`）或 Actor 退出清理（`scheduler/requests.rs`）。
 5. **TODO：长窗口对照与独占硬件验收**。在本机与有 CPU 配额的 Linux CI 上运行[配对测试](benchmarks/method.md)。有独占核心后先复测 [worker 扩展性](benchmarks/profiling.md)（1–16 worker，预热 30 秒、采样 60 秒、交替 5 对），不与共享环境数据混用。
+6. **TODO：中等规模真实应用 Dogfooding**。用 Wings 编写 2–3 个真实复杂度的多模块应用（如完整 HTTP/WebSocket 服务、带监督树与恢复策略的 KV/PubSub 服务，或 Wings 自身小型配套工具），在真实业务场景下集中检验多模块编译、并发、高频 GC 与故障恢复的组合边界。
 
 ## 主要风险与应对
 
