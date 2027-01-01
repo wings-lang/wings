@@ -26,7 +26,7 @@ pub(crate) struct OverflowStorage {
     /// - `ptr | 0`: `OneFull(Box<[u64; FULL_OVERFLOW_COUNT]>)` (48 B, 5..=8 fields)
     /// - `ptr | 1`: `Pool(Box<OverflowPool<FULL_OVERFLOW_COUNT>>)`
     /// - `ptr | 2`: `OneSmall(Box<[u64; SMALL_OVERFLOW_COUNT]>)` (16 B, 3..=4 fields)
-    /// - `ptr | 3`: `OneLarge(Box<[u64; LARGE_OVERFLOW_COUNT]>)` (112 B, 9..=16 fields)
+    /// - `ptr | 3`: `OneLarge(Box<[u64; LARGE_OVERFLOW_COUNT]>)` (240 B, 9..=32 fields)
     /// - `ptr | 4`: `PoolLarge(Box<OverflowPool<LARGE_OVERFLOW_COUNT>>)`
     /// - `ptr | 5`: `PoolSmall(Box<OverflowPool<SMALL_OVERFLOW_COUNT>>)`
     ///

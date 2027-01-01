@@ -167,12 +167,12 @@ fn registry_kind_display_namespace_and_receiver_matching() {
 
 #[test]
 fn registry_lookup_formatting_and_runtime_id_bijection() {
-    // Runtime IDs are dense 0..=39 and out-of-range returns None.
-    for id in 0..=39u32 {
+    // Runtime IDs are dense 0..=48 and out-of-range returns None.
+    for id in 0..=48u32 {
         let rt = Runtime::from_id(id).unwrap_or_else(|| panic!("missing Runtime id {id}"));
         assert_eq!(rt as u32, id);
     }
-    assert_eq!(Runtime::from_id(40), None);
+    assert_eq!(Runtime::from_id(49), None);
     assert_eq!(Runtime::from_id(u32::MAX), None);
 
     // Display formatting for static generic, static non-generic, and instance methods.

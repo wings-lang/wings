@@ -430,11 +430,16 @@ pub(super) fn call(
     use super::json_ops::{OptPayload, write_opt};
     use wings_stdlib::number;
     match function {
+        Runtime::Sha256 | Runtime::HmacSha256 | Runtime::ConstantTimeEq => {
+            super::crypto_ops::call(ctx, function, arguments)
+        }
         Runtime::Hex
         | Runtime::Base64
+        | Runtime::Base64Url
         | Runtime::Url
         | Runtime::FromHex
         | Runtime::FromBase64
+        | Runtime::FromBase64Url
         | Runtime::FromUrl
         | Runtime::BytesContains
         | Runtime::BytesStarts
@@ -451,10 +456,22 @@ pub(super) fn call(
                 .map(|value| value as u64)
                 .ok_or(wings_abi::STATUS_OVERFLOW)
         }
-        Runtime::FloatAbs | Runtime::FloatMin | Runtime::FloatMax | Runtime::FloatClamp => {
+        Runtime::FloatAbs
+        | Runtime::FloatFloor
+        | Runtime::FloatCeil
+        | Runtime::FloatRound
+        | Runtime::FloatMin
+        | Runtime::FloatMax
+        | Runtime::FloatClamp => {
             number::float(function, arguments.map(|word| f64::from_bits(word as u64)))
                 .map(f64::to_bits)
                 .ok_or(wings_abi::STATUS_OVERFLOW)
+        }
+        Runtime::FloatSqrt => {
+            check_optional(ctx.heap(), arguments[2], wings_abi::ValueType::Float)?;
+            let result = number::float(function, [f64::from_bits(arguments[0] as u64), 0.0, 0.0])
+                .map(|value| value.to_bits() as i64);
+            write_opt(ctx, arguments[2], result.map(OptPayload::Scalar))
         }
         Runtime::IntCheckedAdd | Runtime::IntCheckedMul => {
             check_optional(ctx.heap(), arguments[2], wings_abi::ValueType::Int)?;

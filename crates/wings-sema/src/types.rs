@@ -134,13 +134,6 @@ impl Checker {
                     field.ty.span,
                 );
             }
-            if ty.contains_service_pid() {
-                self.error(
-                    "T019",
-                    "service pids cannot be stored in struct fields",
-                    field.ty.span,
-                );
-            }
             fields.push((field.name.text.clone(), ty));
         }
         let sym = self.symbols.len();
@@ -175,7 +168,7 @@ impl Checker {
                     .iter()
                     .map(|item| self.resolve_type_at(item, depth + 1))
                     .collect();
-                if items.iter().any(Type::contains_service_pid) {
+                if items.iter().any(|t| self.type_contains_service_pid(t)) {
                     self.error(
                         "T002",
                         "service pids cannot be stored in tuples",
@@ -189,7 +182,7 @@ impl Checker {
             TypeKind::List(inner) => {
                 let elem = self.resolve_type_at(inner, depth + 1);
                 if elem.contains_function()
-                    || elem.contains_service_pid()
+                    || self.type_contains_service_pid(&elem)
                     || matches!(elem, Type::Never)
                 {
                     self.error(
@@ -205,10 +198,10 @@ impl Checker {
             TypeKind::Map(key_expr, val_expr) => {
                 let key = self.resolve_type_at(key_expr, depth + 1);
                 let val = self.resolve_type_at(val_expr, depth + 1);
-                if key.contains_service_pid() || val.contains_service_pid() {
+                if self.type_contains_service_pid(&key) {
                     self.error(
                         "T002",
-                        "service pids cannot be used in map types",
+                        "service pids cannot be used as map keys",
                         ty_expr.span,
                     );
                     Type::Unknown
@@ -364,7 +357,7 @@ impl Checker {
                         Type::Unknown
                     }
                     Type::Unknown => Type::Unknown,
-                    other if other.contains_function() || other.contains_service_pid() => {
+                    other if other.contains_function() => {
                         self.error(
                             "T002",
                             format!("type '{other}' cannot be optional"),
@@ -431,6 +424,15 @@ impl Checker {
     }
 
     pub(super) fn types_compatible(&self, actual: &Type, expected: &Type) -> bool {
+        self.types_compatible_inner(actual, expected, true)
+    }
+
+    fn types_compatible_inner(
+        &self,
+        actual: &Type,
+        expected: &Type,
+        allow_service_coercion: bool,
+    ) -> bool {
         if matches!(actual, Type::Unknown | Type::Never) || matches!(expected, Type::Unknown) {
             return true;
         }
@@ -439,18 +441,24 @@ impl Checker {
         }
         match (actual, expected) {
             (Type::ActorPid(_), Type::Pid) => true,
+            (Type::ActorPid(concrete), Type::ServicePid(service)) if allow_service_coercion => {
+                self.actor_implements_service(concrete, service)
+            }
             (Type::Timer | Type::Monitor, Type::Unit) => true,
             (Type::Null, Type::Optional(_)) => true,
             (Type::EmptyList, Type::List(_)) => true,
             (Type::EmptyMap, Type::Map(_, _)) => true,
             (Type::Map(k1, v1), Type::Map(k2, v2)) => {
-                self.types_compatible(k1, k2) && self.types_compatible(v1, v2)
+                self.types_compatible_inner(k1, k2, false)
+                    && self.types_compatible_inner(v1, v2, false)
             }
-            (Type::List(a), Type::List(b)) => self.types_compatible(a, b),
-            (Type::Optional(a), Type::Optional(b)) => self.types_compatible(a, b),
-            (Type::Reply(a), Type::Reply(b)) => self.types_compatible(a, b),
-            (Type::ReplyTo(a), Type::ReplyTo(b)) => self.types_compatible(a, b),
-            (Type::Submit(a), Type::Submit(b)) => self.types_compatible(a, b),
+            (Type::List(a), Type::List(b)) => self.types_compatible_inner(a, b, false),
+            (Type::Optional(a), Type::Optional(b)) => {
+                self.types_compatible_inner(a, b, allow_service_coercion)
+            }
+            (Type::Reply(a), Type::Reply(b)) => self.types_compatible_inner(a, b, false),
+            (Type::ReplyTo(a), Type::ReplyTo(b)) => self.types_compatible_inner(a, b, false),
+            (Type::Submit(a), Type::Submit(b)) => self.types_compatible_inner(a, b, false),
             (
                 Type::Function {
                     parameters: left,
@@ -465,15 +473,20 @@ impl Checker {
                     && left
                         .iter()
                         .zip(right)
-                        .all(|((_, a), (_, b))| self.types_compatible(a, b))
-                    && self.types_compatible(left_result, right_result)
+                        .all(|((_, a), (_, b))| self.types_compatible_inner(a, b, false))
+                    && self.types_compatible_inner(left_result, right_result, false)
             }
-            (a, Type::Optional(inner)) => self.types_compatible(a, inner),
+            (a, Type::Optional(inner)) => {
+                self.types_compatible_inner(a, inner, allow_service_coercion)
+            }
             _ => false,
         }
     }
 
     pub(super) fn require(&mut self, actual: &Type, expected: &Type, span: Span) {
+        if self.check_service_injection(actual, expected, span) {
+            return;
+        }
         // A `Reply` constructor without an `Ok` payload cannot infer its
         // inner type on its own. When the value is checked against a concrete
         // `Reply<T>` annotation or parameter, record the resolution keyed by
@@ -566,9 +579,6 @@ impl Checker {
     fn optional_branch_type(&mut self, other: &Type, span: Span) -> Type {
         if other.contains_function() {
             self.error("T002", "function values cannot be optional", span);
-            Type::Unknown
-        } else if other.contains_service_pid() {
-            self.error("T002", format!("type '{other}' cannot be optional"), span);
             Type::Unknown
         } else {
             Type::Optional(Box::new(other.clone()))

@@ -241,7 +241,14 @@ fn poll_entry_at(
         Ok(true) => match env.protocol.http {
             false => conn.queue_bytes(&[], &state.bufs.out),
             true => {
-                conn.queue_http_json(200, "OK", &state.bufs.out, pending.http_close, now);
+                conn.queue_http_json_bounded(
+                    200,
+                    "OK",
+                    &state.bufs.out,
+                    env.http_max_response_bytes,
+                    pending.http_close,
+                    now,
+                );
             }
         },
         Err(err) => conn.queue_rpc_error(

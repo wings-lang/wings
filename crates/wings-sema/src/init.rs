@@ -34,7 +34,12 @@ impl Checker {
                 );
             }
             let ty = self.resolve_type(&param.ty);
-            if ty.contains_request_id() || ty.contains_function() {
+            let direct_service_param = matches!(ty, Type::ServicePid(_))
+                || matches!(&ty, Type::Optional(inner) if matches!(inner.as_ref(), Type::ServicePid(_)));
+            if ty.contains_request_id()
+                || ty.contains_function()
+                || (!direct_service_param && self.type_contains_service_pid(&ty))
+            {
                 self.error(
                     "T011",
                     format!("{ty} is not supported in actor constructor parameters"),
@@ -216,37 +221,7 @@ impl Checker {
                 );
             }
             for ((actual, (_, expected)), arg) in arg_types.iter().zip(&params).zip(arguments) {
-                if let Type::ServicePid(service_name) = expected {
-                    match actual {
-                        Type::ServicePid(actual_service) if actual_service == service_name => {}
-                        Type::ActorPid(concrete_actor) => {
-                            if !self.actor_implements_service(concrete_actor, service_name) {
-                                self.error(
-                                    "T005",
-                                    format!(
-                                        "actor '{concrete_actor}' does not implement service '{service_name}'"
-                                    ),
-                                    arg.span,
-                                );
-                            } else {
-                                self.service_injections.insert(
-                                    (self.source_id(), arg.span),
-                                    (service_name.clone(), concrete_actor.clone()),
-                                );
-                            }
-                        }
-                        Type::Unknown | Type::Never => {}
-                        other => {
-                            self.error(
-                                "T005",
-                                format!("expected {expected}, found {other}"),
-                                arg.span,
-                            );
-                        }
-                    }
-                } else {
-                    self.require(actual, expected, arg.span);
-                }
+                self.require(actual, expected, arg.span);
                 self.check_cross_actor_struct(&actor_name.text, expected, arg.span);
                 if let Type::List(ref elem) = *expected {
                     self.list_elem_types

@@ -10,7 +10,7 @@ The `wings` compiler uses LLVM to generate native machine code. Wings Runtime, w
 
 - **Throughput Goal**: Achieve higher sustained throughput under identical CPU quotas and tail-latency (p99 / p999) constraints.
 - **Memory Goal**: Lower total machine memory footprint and raise single-node process density under identical session state, mailbox depth, and active ratios. See [fixed-quota capacity and wakeup latency](docs/benchmarks/memory.md).
-- **Primary Platforms**: **macOS AArch64 (Apple Silicon)** and **Linux x86-64**.
+- **Primary Platforms**: **macOS AArch64 (Apple Silicon)**, **Linux x86-64**, and **Linux AArch64 (glibc)**.
 
 > [!IMPORTANT]
 > **Early-Stage Notice (`0.0.x`)**: Wings is under rapid early iteration with **no backward-compatibility guarantees**. Language syntax, the managed C ABI, artifact manifests (`manifest.json` / `bundle.json`), CLI flags, and Rust APIs may change with breaking updates—always recompile `.wings` sources after upgrading.

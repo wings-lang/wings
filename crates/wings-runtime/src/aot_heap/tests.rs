@@ -2,6 +2,7 @@ use super::*;
 use crate::Resources;
 use wings_abi::{HEAP_COLLECT, HEAP_EMPTY_INTS, HEAP_PREPEND_INT, HEAP_TAIL_INTS};
 
+mod crypto;
 mod fast_paths;
 mod string_ranges;
 mod typed_transfer_matrix;

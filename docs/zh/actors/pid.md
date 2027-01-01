@@ -36,7 +36,7 @@ actor UserService(store: pid<UserStore>) {
 }
 ```
 
-跨模块通过 `pub service` 与 `import` 按解析后的声明身份匹配契约，不按名称字符串或隐式结构匹配。首版中 `pid<Service>` 支持作为 Actor 构造参数、Actor 状态、同契约构造参数转交及 `.tell` / `.ask` 调用目标；暂不支持可空、`==` / `!=` 比较、放入集合/结构体/枚举，或作为普通消息参数与回复。
+跨模块通过 `pub service` 与 `import` 按解析后的声明身份匹配契约，不按名称字符串或隐式结构匹配。`pid<Service>` 支持作为 Actor 构造参数、Actor 状态、同契约构造参数转交、可空 `pid<Service>?`（含 `null`、`== null`/`!= null`、`if let`、`let ... else`、`??`）、Actor 本地 `struct` 字段、`map<K, pid<Service>>` 的值以及 `.tell` / `.ask` 调用目标；暂不支持两个 `pid<Service>` 间的 `==` / `!=` 比较、作为 Map 键、放入列表/元组/枚举，或作为跨 Actor 消息参数与回复传递。
 
 ## 有效期
 

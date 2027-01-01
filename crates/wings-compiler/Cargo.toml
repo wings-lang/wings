@@ -31,6 +31,7 @@ wings-codegen.workspace = true
 [dev-dependencies]
 flate2.workspace = true
 tar.workspace = true
+wings-stdlib.workspace = true
 
 [features]
 transfer-probe = ["wings-codegen/transfer-probe"]

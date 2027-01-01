@@ -10,7 +10,7 @@
 
 - **性能目标**：在相同 CPU 配额和尾延迟要求下，取得更高的持续吞吐。
 - **内存目标**：在相同业务状态、邮箱深度和活跃比例下，降低整机内存占用，提高单机进程密度。见[固定额度下的容量和唤醒延迟](docs/zh/benchmarks/memory.md)。
-- **首要平台**：**macOS AArch64（Apple Silicon）** 与 **Linux x86-64**。
+- **首要平台**：**macOS AArch64（Apple Silicon）**、**Linux x86-64** 与 **Linux AArch64（glibc）**。
 
 > [!IMPORTANT]
 > **早期开发声明（`0.0.x`）**：项目处于早期快速迭代阶段，**当前不考虑任何向后兼容**。语言语法、受管 ABI、编译产物清单（`manifest.json` / `bundle.json`）、CLI 选项与 Rust 内部/公开接口均可能直接发生破坏性演进，升级版本后请直接重新编译源码。

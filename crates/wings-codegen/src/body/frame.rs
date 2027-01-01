@@ -328,18 +328,7 @@ pub(super) fn unlink_shadow_roots(builder: &mut FunctionBuilder<'_>, roots: Opti
 }
 
 fn heap_scratch_bytes(function: &Function, elided: &[bool]) -> u32 {
-    if function.instructions.iter().any(|instruction| {
-        matches!(
-            instruction.operation,
-            Operation::FormatString { .. }
-                | Operation::PackBytes { .. }
-                | Operation::PackObject(_)
-                | Operation::JsonExtend(_)
-        )
-    }) {
-        return 272;
-    }
-    match function
+    let record_bytes = match function
         .instructions
         .iter()
         .enumerate()
@@ -352,7 +341,19 @@ fn heap_scratch_bytes(function: &Function, elided: &[bool]) -> u32 {
     {
         Some(fields) => ((fields + 1) * 8).max(24) as u32,
         None => 24,
+    };
+    if function.instructions.iter().any(|instruction| {
+        matches!(
+            instruction.operation,
+            Operation::FormatString { .. }
+                | Operation::PackBytes { .. }
+                | Operation::PackObject(_)
+                | Operation::JsonExtend(_)
+        )
+    }) {
+        return record_bytes.max(272);
     }
+    record_bytes
 }
 
 fn effect_scratch_bytes(function: &Function) -> Option<u32> {

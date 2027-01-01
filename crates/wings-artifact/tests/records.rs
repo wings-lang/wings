@@ -1,6 +1,7 @@
 #![cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 
 use std::fs;
@@ -128,7 +129,7 @@ fn record_schema_count_names_fields_and_references_are_bounded() {
     rejects(&duplicated, "duplicate record schema name");
 
     let mut wide = manifest();
-    wide.schemas.records = vec![record("Wide", int_fields(16))];
+    wide.schemas.records = vec![record("Wide", int_fields(wings_abi::MAX_RECORD_FIELDS))];
     wide.validate().unwrap();
     wide.schemas.records[0]
         .fields

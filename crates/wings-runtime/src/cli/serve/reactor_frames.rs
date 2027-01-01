@@ -88,6 +88,7 @@ pub(super) fn dispatch_tcp_frame(
                     allowlist: entry.allowlist,
                     handle: env.handle,
                     max_steps: env.max_steps,
+                    max_arg_bytes: MAX_LINE_BYTES,
                 };
                 submit_rpc(
                     &rpc_env,
@@ -156,7 +157,12 @@ pub(super) fn dispatch_http_frame(
         body_len,
         close_conn,
         ..
-    } = match http::parse_request_head(unconsumed, address, &mut bufs.post_head) {
+    } = match http::parse_request_head_with_limit(
+        unconsumed,
+        address,
+        &mut bufs.post_head,
+        env.http_max_body_bytes,
+    ) {
         Ok(Some(head)) => head,
         Ok(None) => return true,
         Err(err) => {
@@ -232,7 +238,14 @@ pub(super) fn dispatch_http_frame(
         ) {
             Ok(http_route::RouteStart::Immediate) => {
                 conn.advance_read(total_len, now);
-                conn.queue_http_json(200, "OK", &bufs.out, close_conn, now);
+                conn.queue_http_json_bounded(
+                    200,
+                    "OK",
+                    &bufs.out,
+                    env.http_max_response_bytes,
+                    close_conn,
+                    now,
+                );
                 return true;
             }
             Ok(http_route::RouteStart::Pending {
@@ -278,6 +291,7 @@ pub(super) fn dispatch_http_frame(
                     allowlist: entry.allowlist,
                     handle,
                     max_steps: env.max_steps,
+                    max_arg_bytes: env.http_max_body_bytes,
                 };
                 let payload = RpcPayload {
                     view,
@@ -346,7 +360,14 @@ pub(super) fn dispatch_http_frame(
             conn.queue_http_json(400, "Bad Request", &bufs.out, close_conn, now);
         }
         PostResult::Submitted(Ok(RpcSubmission::Immediate)) => {
-            conn.queue_http_json(200, "OK", &bufs.out, close_conn, now);
+            conn.queue_http_json_bounded(
+                200,
+                "OK",
+                &bufs.out,
+                env.http_max_response_bytes,
+                close_conn,
+                now,
+            );
         }
         PostResult::Submitted(Ok(RpcSubmission::Pending(request))) => {
             conn.pending = Some(PendingResponse {
@@ -401,7 +422,8 @@ pub(super) fn handle_readable(
     now: Instant,
 ) -> bool {
     let max_read_buffer = if env.protocol.http {
-        (MAX_HTTP_HEADERS_BYTES + MAX_HTTP_BODY_BYTES) * 2
+        (MAX_HTTP_HEADERS_BYTES + env.http_max_body_bytes)
+            .max((MAX_HTTP_HEADERS_BYTES + MAX_HTTP_BODY_BYTES) * 2)
     } else {
         MAX_LINE_BYTES * 2
     };

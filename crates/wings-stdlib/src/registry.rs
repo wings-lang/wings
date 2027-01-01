@@ -275,6 +275,15 @@ builtins! {
         IntCheckedAdd = 37, Int, "checked_add", [Int], Optional(&Int), "Add two integers or return null on overflow.";
         IntCheckedMul = 38, Int, "checked_mul", [Int], Optional(&Int), "Multiply two integers or return null on overflow.";
         ParseRadix = 39, Int static, "parse_radix", [Str, Int], Optional(&Int), "Parse a signed integer of at most 1024 bytes in base 2 through 36, or return null.";
+        Sha256 = 40, Bytes, "sha256", [], Bytes, "Compute the 32-byte SHA-256 digest (FIPS 180-4).";
+        HmacSha256 = 41, Bytes, "hmac_sha256", [Bytes], Bytes, "Compute the 32-byte HMAC-SHA-256 authentication tag (RFC 2104).";
+        ConstantTimeEq = 42, Bytes, "ct_eq", [Bytes], Bool, "Compare two byte buffers in constant time when lengths match.";
+        Base64Url = 43, Bytes, "to_base64url", [], Str, "Encode as unpadded URL-safe Base64 (RFC 4648 section 5).";
+        FromBase64Url = 44, Bytes static, "from_base64url", [Str], Optional(&Bytes), "Decode canonical unpadded URL-safe Base64 or return null.";
+        FloatFloor = 45, Float, "floor", [], Float, "Return the largest integer value less than or equal to a finite float.";
+        FloatCeil = 46, Float, "ceil", [], Float, "Return the smallest integer value greater than or equal to a finite float.";
+        FloatRound = 47, Float, "round", [], Float, "Round a finite float to the nearest integer, half-way cases away from zero.";
+        FloatSqrt = 48, Float, "sqrt", [], Optional(&Float), "Return the square root of a finite non-negative float, or null.";
     }
 }
 

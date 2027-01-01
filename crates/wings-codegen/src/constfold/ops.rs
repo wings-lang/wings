@@ -310,7 +310,7 @@ fn fold_stdlib(
             let second = int_arg(2)?;
             number::integer(function, [value, first, second]).map(Folded::Int)
         }
-        Runtime::FloatAbs => {
+        Runtime::FloatAbs | Runtime::FloatFloor | Runtime::FloatCeil | Runtime::FloatRound => {
             let value = float_arg(0)?;
             number::float(function, [value, 0.0, 0.0]).map(Folded::Float)
         }
@@ -373,7 +373,7 @@ fn fold_stdlib(
             let result = source.replace(pattern, replacement);
             (result.len() <= MAX_LITERAL_BYTES).then_some(Folded::String(result))
         }
-        Runtime::Hex | Runtime::Base64 | Runtime::Url => {
+        Runtime::Hex | Runtime::Base64 | Runtime::Base64Url | Runtime::Url => {
             let input = bytes_arg(0)?;
             let mut output = Vec::new();
             let mut offset = 0;

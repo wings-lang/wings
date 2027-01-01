@@ -53,6 +53,7 @@ pub(in crate::cli::serve) struct ReactorConn {
     pub(in crate::cli::serve) pending: Option<PendingResponse>,
     pub(in crate::cli::serve) read_pos: u32,
     write_pos: u32,
+    max_write_buf: u32,
     /// Monotonic millisecond timestamp (`0` = `None`) of last write progress
     /// (or first queueing). The idle sweep cannot use `last_activity` for
     /// stalled writers — it is only refreshed by successful writes, so a
@@ -86,6 +87,7 @@ impl ReactorConn {
             read_pos: 0,
             write_buf: Vec::new(),
             write_pos: 0,
+            max_write_buf: MAX_REACTOR_WRITE_BUF_BYTES as u32,
             pending: None,
             write_progress_ms: 0,
             frame_started_ms: 0,
@@ -227,6 +229,16 @@ impl ReactorConn {
     }
 
     #[inline]
+    pub(in crate::cli::serve) fn set_max_write_buf(&mut self, bytes: usize) {
+        self.max_write_buf = bytes.max(MAX_REACTOR_WRITE_BUF_BYTES) as u32;
+    }
+
+    #[inline]
+    pub(in crate::cli::serve) fn max_write_buf(&self) -> usize {
+        self.max_write_buf as usize
+    }
+
+    #[inline]
     pub(in crate::cli::serve) fn raw_fd(&self) -> std::os::fd::RawFd {
         self.stream.as_raw_fd()
     }
@@ -329,7 +341,7 @@ impl ReactorConn {
     /// false when the connection must close: hard I/O error, zero-progress
     /// EOF, or a write buffer that already exceeds the hard cap.
     pub(in crate::cli::serve) fn flush_write(&mut self, now: Instant) -> bool {
-        if self.write_buf.len() - (self.write_pos as usize) > MAX_REACTOR_WRITE_BUF_BYTES {
+        if self.write_buf.len() - (self.write_pos as usize) > self.max_write_buf() {
             return false;
         }
         let mut now_ms = 0u32;

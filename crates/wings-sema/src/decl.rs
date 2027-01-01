@@ -159,7 +159,7 @@ impl Checker {
                         );
                     }
                     let ty = self.resolve_type(&parameter.ty);
-                    if ty.contains_service_pid() {
+                    if self.type_contains_service_pid(&ty) {
                         self.error(
                             "T011",
                             format!("{ty} is not supported in function parameters"),
@@ -183,7 +183,7 @@ impl Checker {
                         .map_or(function.name.span, |ty| ty.span),
                 );
             }
-            if result.contains_service_pid() {
+            if self.type_contains_service_pid(&result) {
                 self.error(
                     "T011",
                     format!("{result} is not supported as a function return type"),
@@ -354,7 +354,7 @@ impl Checker {
                             *span,
                         );
                     }
-                    if ty.contains_function() || ty.contains_service_pid() {
+                    if ty.contains_function() || self.type_contains_service_pid(ty) {
                         self.error(
                             "T011",
                             format!("{ty} is not supported in message parameters"),
@@ -381,7 +381,10 @@ impl Checker {
 
         if let Some((ty, span)) = reply {
             let span = *span;
-            if ty.contains_request_id() || ty.contains_function() || ty.contains_service_pid() {
+            if ty.contains_request_id()
+                || ty.contains_function()
+                || self.type_contains_service_pid(ty)
+            {
                 self.error(
                     "T011",
                     format!("{ty} is not supported as a message reply"),

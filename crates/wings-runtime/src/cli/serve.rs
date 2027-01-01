@@ -8,7 +8,7 @@ use std::io::BufReader;
 use std::io::{BufRead, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,7 +40,11 @@ mod rpc_error;
 mod slab;
 use cli::args::ConnectionLimits;
 use http::write_http_response;
-use pool::{SHUTDOWN_REQUESTED, ShutdownSignalGuard};
+#[cfg(test)]
+use pool::SHUTDOWN_DRAINING;
+use pool::{
+    SHUTDOWN_FORCE_EXIT, SHUTDOWN_REQUESTED, SHUTDOWN_RUNNING, ShutdownSignalGuard, drain_wake_fd,
+};
 pub use rpc::RpcAllowlist;
 use rpc::execute_rpc;
 use rpc_error::{ErrorResponse, RouteError, RpcError};
@@ -52,7 +56,6 @@ const MAX_RESPONSE_BYTES: usize = 128 << 10;
 const CONNECTION_QUOTA_BYTES: u64 = 2 << 20;
 const SOCKET_IO_TIMEOUT: Duration = Duration::from_secs(30);
 const ACCEPT_POLL_TIMEOUT_MS: libc::c_int = 200;
-const GRACEFUL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn serve_stdio(
     cli_account: &ResourceAccount,
@@ -120,6 +123,7 @@ fn serve_stdio_stream(
                         allowlist,
                         handle,
                         max_steps,
+                        max_arg_bytes: MAX_LINE_BYTES,
                     };
                     execute_rpc(
                         &env,
@@ -158,6 +162,8 @@ struct DispatchEnv<'a> {
     entry: Option<ShardEntry<'a>>,
     handle: &'a SchedulerHandle,
     max_steps: u64,
+    http_max_body_bytes: usize,
+    http_max_response_bytes: usize,
 }
 
 type DispatchFrame = fn(
@@ -276,5 +282,7 @@ fn reserve_vec(
     Ok((buf, charge))
 }
 
+#[cfg(test)]
+mod drain_tests;
 #[cfg(test)]
 mod tests;

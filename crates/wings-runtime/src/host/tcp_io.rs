@@ -24,11 +24,21 @@ const REUSE: u8 = 2;
 const CLOSE: u8 = 3;
 const TLS_CONNECT: u8 = 4;
 const TLS_REUSE: u8 = 5;
+const WRITE_ONLY: u8 = 6;
+const OPEN_WRITE: u8 = 7;
+const TLS_UPGRADE: u8 = 8;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const READ_CHUNK: usize = 16_384;
+const MAX_READ_CHUNK: usize = 65_536;
+const PLAIN_CONN_BYTES: usize = 4096;
+const TLS_CONN_BYTES: usize = 256 << 10;
 
+mod job;
 mod policy;
+pub(crate) use job::Job;
 pub use policy::OutboundTcpPolicy;
+#[cfg(test)]
+mod streaming_tests;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -197,19 +207,6 @@ pub(crate) struct Request {
     _charge: Reservation,
 }
 
-pub(crate) struct Job {
-    request: Arc<Request>,
-    connection: Option<Connection>,
-    account: ResourceAccount,
-    operation: TcpOperation,
-    write_buf: Option<IoBuf>,
-    inflight_write: Option<InflightWriteGuard>,
-    deadline: Instant,
-    limit: usize,
-    sockets: Arc<Semaphore>,
-    _charge: Reservation,
-}
-
 fn failed(message: impl ToString) -> HostcallError {
     HostcallError::ExecutionFailed(message.to_string())
 }
@@ -235,11 +232,21 @@ impl Sessions {
         if usize::from(*lane) >= MAX_LANES
             || !matches!(
                 *operation,
-                READ | CONNECT | REUSE | CLOSE | TLS_CONNECT | TLS_REUSE
+                READ | CONNECT
+                    | REUSE
+                    | CLOSE
+                    | TLS_CONNECT
+                    | TLS_REUSE
+                    | WRITE_ONLY
+                    | OPEN_WRITE
+                    | TLS_UPGRADE
             )
-            || (matches!(*operation, READ | CLOSE) && !rest.is_empty())
+            || (matches!(*operation, CLOSE | TLS_UPGRADE) && !rest.is_empty())
         {
             return Err(failed("invalid TCP lane or operation"));
+        }
+        if *operation == READ {
+            let _ = wire::parse_read_cap(rest)?;
         }
         let charge = reserve(account, 256)?;
         Ok(Arc::new(Request {
@@ -367,7 +374,7 @@ impl Request {
         }
         self.start_prepared(
             account,
-            TcpOperation::Write {
+            TcpOperation::WriteAndRead {
                 endpoint,
                 secure,
                 reuse,
@@ -398,7 +405,8 @@ impl Request {
             None => None,
         };
         let endpoint_bytes = match &operation {
-            TcpOperation::Write { endpoint, .. } => endpoint.capacity(),
+            TcpOperation::WriteAndRead { endpoint, .. }
+            | TcpOperation::OpenWrite { endpoint, .. } => endpoint.capacity(),
             _ => 0,
         };
         let charge = reserve(account, endpoint_bytes + 2048)?;
@@ -436,138 +444,5 @@ impl Request {
             sockets,
             _charge: charge,
         })
-    }
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.write_buf = None;
-        self.inflight_write = None;
-        self.request.remove(true);
-    }
-}
-
-impl Job {
-    pub(crate) async fn run(&mut self) -> Result<HostcallResponse, HostcallError> {
-        if Instant::now() >= self.deadline {
-            return Err(HostcallError::Timeout);
-        }
-        let signal = self.request.signal.clone();
-        tokio::select! {
-            biased;
-            _ = signal.notified() => Err(HostcallError::Cancelled),
-            _ = tokio::time::sleep_until(self.deadline.into()) => Err(HostcallError::Timeout),
-            result = self.exchange() => result,
-        }
-    }
-
-    async fn exchange(&mut self) -> Result<HostcallResponse, HostcallError> {
-        let mut connection = match &self.operation {
-            TcpOperation::Close => {
-                self.write_buf = None;
-                self.inflight_write = None;
-                return HostcallResponse::from_bytes(&self.account, self.limit, &[]);
-            }
-            TcpOperation::Read => self
-                .connection
-                .take()
-                .ok_or_else(|| failed("TCP lane closed"))?,
-            TcpOperation::Write {
-                endpoint,
-                secure,
-                reuse,
-            } => {
-                let secure = *secure;
-                let reuse = *reuse;
-                let mut idle = self.connection.take().filter(|connection| {
-                    reuse
-                        && connection.endpoint == *endpoint
-                        && connection.stream.secure() == secure
-                        && connection.last_read.elapsed() < IDLE_TIMEOUT
-                });
-                if let Some(connection) = &mut idle
-                    && !connection.stream.quiet().await
-                {
-                    idle = None;
-                }
-                let mut connection = match idle {
-                    Some(connection) => connection,
-                    None => {
-                        let permit = self.sockets.clone().try_acquire_owned().map_err(|_| {
-                            HostcallError::ResourceExhausted("TCP connection limit".into())
-                        })?;
-                        let charge = reserve(&self.account, if secure { 256 << 10 } else { 4096 })?;
-                        let stream = Transport::open(
-                            endpoint,
-                            secure,
-                            &self.request.sessions.network.tls,
-                            &self.request.sessions.policy,
-                            &self.request.sessions.network.policy_denied,
-                        )
-                        .await?;
-                        Connection {
-                            stream,
-                            endpoint: endpoint.clone(),
-                            last_read: Instant::now(),
-                            _permit: permit,
-                            _charge: charge,
-                        }
-                    }
-                };
-                if let Some(buf) = self.write_buf.take() {
-                    let _inflight = self.inflight_write.take();
-                    connection.stream.send_buf(&buf).await.map_err(failed)?;
-                }
-                connection
-            }
-        };
-        {
-            let limit = self.limit.min(READ_CHUNK);
-            let mut buffer_charge = reserve(&self.account, limit)?;
-            let mut buffer = Vec::new();
-            buffer
-                .try_reserve_exact(limit)
-                .map_err(|err| HostcallError::ResourceExhausted(err.to_string()))?;
-            let capacity = buffer.capacity();
-            if capacity > limit {
-                buffer_charge.merge(reserve(&self.account, capacity - limit)?);
-            }
-            let length = {
-                let mut read_buf =
-                    tokio::io::ReadBuf::uninit(&mut buffer.spare_capacity_mut()[..limit]);
-                let n = connection
-                    .stream
-                    .read_buf(&mut read_buf)
-                    .await
-                    .map_err(failed)?;
-                debug_assert_eq!(n, read_buf.filled().len());
-                read_buf.filled().len()
-            };
-            // SAFETY: `Transport::read_buf` delegates to `AsyncRead::poll_read`, which
-            // guarantees that the first `length <= limit <= buffer.capacity()` bytes of
-            // `buffer.spare_capacity_mut()` were initialized.
-            unsafe {
-                buffer.set_len(length);
-            }
-            let response = HostcallResponse::from_reserved_vec(self.limit, buffer, buffer_charge)?;
-            if length != 0 {
-                connection.last_read = Instant::now();
-                {
-                    let mut slots = self
-                        .request
-                        .sessions
-                        .slots
-                        .lock()
-                        .unwrap_or_else(|err| err.into_inner());
-                    let slot = slots
-                        .get_mut(&self.request.lane)
-                        .filter(|slot| Arc::ptr_eq(&slot.signal, &self.request.signal))
-                        .ok_or(HostcallError::Cancelled)?;
-                    slot.idle = Some(connection);
-                }
-                self.request.sessions.ensure_sweeper();
-            }
-            Ok(response)
-        }
     }
 }

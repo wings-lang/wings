@@ -39,6 +39,10 @@ pub fn float(function: Runtime, [value, first, second]: [f64; 3]) -> Option<f64>
     }
     match function {
         Runtime::FloatAbs => Some(value.abs()),
+        Runtime::FloatFloor => Some(value.floor()),
+        Runtime::FloatCeil => Some(value.ceil()),
+        Runtime::FloatRound => Some(value.round()),
+        Runtime::FloatSqrt if value >= 0.0 => Some(value.sqrt()),
         Runtime::FloatMin if first.is_finite() => Some(if first < value { first } else { value }),
         Runtime::FloatMax if first.is_finite() => Some(if first > value { first } else { value }),
         Runtime::FloatClamp if first.is_finite() && second.is_finite() && first <= second => {
@@ -170,8 +174,21 @@ mod tests {
         );
         for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(float(Runtime::FloatAbs, [value, 0.0, 0.0]), None);
+            assert_eq!(float(Runtime::FloatFloor, [value, 0.0, 0.0]), None);
+            assert_eq!(float(Runtime::FloatCeil, [value, 0.0, 0.0]), None);
+            assert_eq!(float(Runtime::FloatRound, [value, 0.0, 0.0]), None);
+            assert_eq!(float(Runtime::FloatSqrt, [value, 0.0, 0.0]), None);
             assert_eq!(float(Runtime::FloatMax, [1.0, value, 0.0]), None);
             assert_eq!(float(Runtime::FloatClamp, [1.0, 1.0, value]), None);
         }
+        assert_eq!(float(Runtime::FloatFloor, [2.7, 0.0, 0.0]), Some(2.0));
+        assert_eq!(float(Runtime::FloatFloor, [-2.3, 0.0, 0.0]), Some(-3.0));
+        assert_eq!(float(Runtime::FloatCeil, [2.1, 0.0, 0.0]), Some(3.0));
+        assert_eq!(float(Runtime::FloatCeil, [-2.7, 0.0, 0.0]), Some(-2.0));
+        assert_eq!(float(Runtime::FloatRound, [2.5, 0.0, 0.0]), Some(3.0));
+        assert_eq!(float(Runtime::FloatRound, [-2.5, 0.0, 0.0]), Some(-3.0));
+        assert_eq!(float(Runtime::FloatSqrt, [9.0, 0.0, 0.0]), Some(3.0));
+        assert_eq!(float(Runtime::FloatSqrt, [0.0, 0.0, 0.0]), Some(0.0));
+        assert_eq!(float(Runtime::FloatSqrt, [-1.0, 0.0, 0.0]), None);
     }
 }

@@ -88,25 +88,73 @@ fn connection_limits_are_bounded_and_require_a_network_listener() {
     let run: &[&[u8]] = &[b"run", b"--trusted", b"artifact"];
     let tcp: &[&[u8]] = &[b"--tcp", b"127.0.0.1:0"];
     let http: &[&[u8]] = &[b"--http", b"127.0.0.1:0"];
-    for (listener, max, idle) in [(tcp, 1, 1), (http, 1048576, 86400)] {
+    for (listener, max, idle, drain) in [(tcp, 1, 1, 1), (http, 1048576, 86400, 300)] {
         let count = max.to_string();
         let secs = idle.to_string();
+        let drain_secs = drain.to_string();
         let args = [
             base,
             &[b"--max-connections", count.as_bytes()],
             listener,
             &[b"--idle-timeout-secs", secs.as_bytes()],
+            &[b"--drain-timeout-secs", drain_secs.as_bytes()],
         ]
         .concat();
         let startup = parse(&account, &args).unwrap();
         assert!(
             matches!(startup.command(), Command::Serve { listen: Some(Network { connections, .. }), .. }
-            if connections.max == max && connections.idle_secs == idle)
+            if connections.max == max
+                && connections.idle_secs == idle
+                && connections.drain_timeout_secs == drain)
         );
+    }
+    let default_net = parse(&account, &[base, http].concat()).unwrap();
+    assert!(matches!(
+        default_net.command(),
+        Command::Serve {
+            listen: Some(Network { connections, .. }),
+            ..
+        } if connections.drain_timeout_secs == ConnectionLimits::DEFAULT_DRAIN_TIMEOUT_SECS
+            && connections.http_max_body_bytes as usize == ConnectionLimits::DEFAULT_HTTP_MAX_BODY_BYTES
+            && connections.http_max_response_bytes as usize == ConnectionLimits::DEFAULT_HTTP_MAX_RESPONSE_BYTES
+    ));
+
+    let large_http = parse(
+        &account,
+        &[
+            base,
+            http,
+            &[b"--http-max-body-bytes", b"4194304"],
+            &[b"--http-max-response-bytes", b"4194304"],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert!(matches!(
+        large_http.command(),
+        Command::Serve {
+            listen: Some(Network { connections, .. }),
+            ..
+        } if connections.http_max_body_bytes == 4_194_304
+            && connections.http_max_response_bytes == 4_194_304
+    ));
+
+    for bad in [
+        [base, &[b"--http-max-body-bytes", b"65536"]].concat(),
+        [base, tcp, &[b"--http-max-body-bytes", b"65536"]].concat(),
+        [base, http, &[b"--http-max-body-bytes", b"65535"]].concat(),
+        [base, http, &[b"--http-max-body-bytes", b"4194305"]].concat(),
+        [base, &[b"--http-max-response-bytes", b"131072"]].concat(),
+        [base, tcp, &[b"--http-max-response-bytes", b"131072"]].concat(),
+        [base, http, &[b"--http-max-response-bytes", b"131071"]].concat(),
+        [base, http, &[b"--http-max-response-bytes", b"4194305"]].concat(),
+    ] {
+        assert!(parse(&account, &bad).is_err());
     }
     for (flag, overflow) in [
         (b"--max-connections".as_slice(), b"1048577".as_slice()),
         (b"--idle-timeout-secs", b"86401"),
+        (b"--drain-timeout-secs", b"301"),
     ] {
         let option: &[&[u8]] = &[flag, b"1"];
         for invalid in [

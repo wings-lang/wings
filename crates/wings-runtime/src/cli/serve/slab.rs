@@ -78,6 +78,7 @@ pub(super) struct ConnSlab {
     next_hot: usize,
     active: usize,
     storage: ResourceAccount,
+    limits: ConnectionLimits,
     idle_timeout: Duration,
     heads: [u32; BUCKETS],
     cursor: usize,
@@ -92,6 +93,7 @@ impl ConnSlab {
             next_hot: 0,
             active: 0,
             storage: storage.clone(),
+            limits,
             idle_timeout: Duration::from_secs(limits.idle_secs.into()),
             heads: [NONE; BUCKETS],
             cursor: 0,
@@ -202,7 +204,7 @@ impl ConnSlab {
             *state = State::Idle(idle);
             conn
         } else {
-            let Ok((account, charge)) = active_account(tenant) else {
+            let Ok((account, charge)) = active_account(tenant, self.limits) else {
                 protocol.write_rejection(&mut idle.stream, b"{\"error\":\"resource_exhausted\"}\n");
                 self.slots[slot].conn = State::Idle(idle);
                 return false;
@@ -210,7 +212,11 @@ impl ConnSlab {
             if let Some((_, conn)) = self.get_mut_by_token(previous) {
                 conn.set_evicted(true);
             }
-            Box::new(ReactorConn::new(idle, account, charge))
+            let mut conn = Box::new(ReactorConn::new(idle, account, charge));
+            conn.set_max_write_buf(
+                (self.limits.http_max_response_bytes as usize).saturating_add(512),
+            );
+            conn
         };
         self.slots[slot].conn = State::Active(active);
         self.recent[self.next_hot] = event.token;
@@ -332,9 +338,14 @@ impl ConnSlab {
 
 fn active_account(
     tenant: &ResourceAccount,
+    limits: ConnectionLimits,
 ) -> Result<(ResourceAccount, wings_runtime::Reservation), String> {
+    let read_peak =
+        (MAX_HTTP_HEADERS_BYTES + limits.http_max_body_bytes as usize).saturating_mul(2);
+    let write_peak = (limits.http_max_response_bytes as usize + 512).saturating_mul(2);
+    let quota = CONNECTION_QUOTA_BYTES.max((read_peak + write_peak + (256 << 10)) as u64);
     let account = tenant.process_accounted(Resources {
-        bytes: CONNECTION_QUOTA_BYTES,
+        bytes: quota,
         ..Resources::default()
     })?;
     let charge = account.reserve(Resources {
@@ -649,6 +660,7 @@ mod tests {
             ConnectionLimits {
                 max: 3,
                 idle_secs: 1,
+                ..ConnectionLimits::default()
             },
         );
         let start = slab.next_tick - TICK;

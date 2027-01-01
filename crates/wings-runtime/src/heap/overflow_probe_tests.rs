@@ -55,17 +55,17 @@ fn overflow_width_distribution_probe() {
     assert_eq!(snap_burst_small.live_width_waste_bytes, 0);
     assert_eq!(snap_burst_small.free_entry_bytes, 6 * 16);
 
-    // Scenario 4: Mixed width (one 12-field wide record forces entire 16-slot pool to Large 112 B/entry).
+    // Scenario 4: Mixed width (one 12-field wide record forces entire 16-slot pool to Large 240 B/entry).
     let wide12 = heap.register_layout(&[FieldType::Int; 12]).unwrap();
     let w0 = heap.allocate(wide12, &[RecordValue::Int(9); 12]).unwrap();
     frame.push(&heap, w0).unwrap();
     let snap_mixed = heap.overflow_snapshot();
-    assert_eq!(snap_mixed.actual_entry_bytes, 112);
+    assert_eq!(snap_mixed.actual_entry_bytes, 240);
     assert_eq!(snap_mixed.live_entries, 11);
     assert_eq!(snap_mixed.live_small_needed, 10);
     assert_eq!(snap_mixed.live_large_needed, 1);
-    assert_eq!(snap_mixed.live_width_waste_bytes, 10 * (112 - 16));
-    assert_eq!(snap_mixed.free_entry_bytes, 5 * 112);
+    assert_eq!(snap_mixed.live_width_waste_bytes, 10 * (240 - 16));
+    assert_eq!(snap_mixed.free_entry_bytes, 5 * 240);
 
     // Scenario 5: Post-GC active retention (only $State s0 remains alive, max_spare = 1 -> stays in pool with 2 slots).
     drop(frame);
@@ -74,9 +74,9 @@ fn overflow_width_distribution_probe() {
     let snap_post_gc = heap.overflow_snapshot();
     assert_eq!(snap_post_gc.live_entries, 1);
     assert_eq!(snap_post_gc.capacity, 2);
-    assert_eq!(snap_post_gc.actual_entry_bytes, 112);
-    assert_eq!(snap_post_gc.live_width_waste_bytes, 112 - 16);
-    assert_eq!(snap_post_gc.free_entry_bytes, 112);
+    assert_eq!(snap_post_gc.actual_entry_bytes, 240);
+    assert_eq!(snap_post_gc.live_width_waste_bytes, 240 - 16);
+    assert_eq!(snap_post_gc.free_entry_bytes, 240);
 
     // Scenario 6: Idle drain (drop_spare_buffer -> demotes back to OneSmall 16 B, 0 waste).
     heap.drop_spare_buffer();
@@ -125,7 +125,7 @@ fn overflow_event_counters_record_grow_upgrade_and_compact() {
     let compact_bytes = after.compact_copy_bytes - before.compact_copy_bytes;
     assert!(grow >= 1 && grow_bytes >= 32);
     assert!(upgrade >= 2 && upgrade_bytes >= 16 + 64);
-    assert!(compact >= 2 && compact_bytes >= 112 + 16);
+    assert!(compact >= 2 && compact_bytes >= 240 + 16);
     eprintln!(
         "overflow_events: grow={grow}({grow_bytes}B) upgrade={upgrade}({upgrade_bytes}B) compact={compact}({compact_bytes}B)"
     );
@@ -202,7 +202,7 @@ fn small_overflow_pool_compacts_refs_upgrades_mixed_widths_and_rolls_back_quota(
 
     // Upgrade Full pool -> Large pool, then test quota rollback on a fresh small-pool heap.
     let l = heap.allocate(large12, &[RecordValue::Int(77); 12]).unwrap();
-    assert_eq!(heap.overflow_snapshot().actual_entry_bytes, 112);
+    assert_eq!(heap.overflow_snapshot().actual_entry_bytes, 240);
     assert_eq!(heap.get(l, 11).unwrap(), RecordValue::Int(77));
     drop((roots, heap));
     assert_eq!(runtime.used(), Resources::default());
@@ -241,7 +241,7 @@ fn small_overflow_pool_compacts_refs_upgrades_mixed_widths_and_rolls_back_quota(
         .unwrap();
     let used_before = tight_runtime.used().bytes;
     let remaining = 4096 - used_before;
-    // Reserve almost all remaining quota so upgrading 2 slots from 16 B to 112 B (+192 B) fails.
+    // Reserve almost all remaining quota so upgrading 2 slots from 16 B to 240 B fails.
     let blocker = tight_proc
         .reserve_bytes(remaining.saturating_sub(32))
         .unwrap();
@@ -258,7 +258,7 @@ fn small_overflow_pool_compacts_refs_upgrades_mixed_widths_and_rolls_back_quota(
     let c = tight_heap
         .allocate(l_layout, &[RecordValue::Int(33); 12])
         .unwrap();
-    assert_eq!(tight_heap.overflow_snapshot().actual_entry_bytes, 112);
+    assert_eq!(tight_heap.overflow_snapshot().actual_entry_bytes, 240);
     assert_eq!(tight_heap.get(c, 11).unwrap(), RecordValue::Int(33));
     drop(tight_heap);
     assert_eq!(tight_runtime.used(), Resources::default());

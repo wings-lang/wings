@@ -112,6 +112,8 @@ fn start(
             host_io,
             tcp_allow,
             store_dir,
+            config_env,
+            secrets_dir,
             virtual_time,
             hash_seed,
             trace_out,
@@ -141,6 +143,8 @@ fn start(
                     host_io,
                     tcp_allow: tcp_allow.as_ref(),
                     store_dir: store_dir.as_deref().map(Path::new),
+                    config_env: config_env.as_deref(),
+                    secrets_dir: secrets_dir.as_deref().map(Path::new),
                     virtual_time: *virtual_time,
                     hash_seed: *hash_seed,
                     trace_out: trace_out.as_deref().map(Path::new),
@@ -176,6 +180,8 @@ struct ServeConfig<'a> {
     host_io: &'a [String],
     tcp_allow: Option<&'a wings_runtime::OutboundTcpPolicy>,
     store_dir: Option<&'a Path>,
+    config_env: Option<&'a [String]>,
+    secrets_dir: Option<&'a Path>,
     virtual_time: bool,
     hash_seed: Option<u64>,
     trace_out: Option<&'a Path>,
@@ -204,6 +210,7 @@ fn check_linked_capabilities(host_io: &[String], drivers: &Drivers) -> Result<()
             || (name == crate::TCP_LISTEN_CAPABILITY && drivers.host.scheduler.inbound.is_none())
             || (matches!(name.as_str(), "clock.now_ms" | "clock.monotonic_ms")
                 && drivers.host.scheduler.clock.is_none())
+            || (name == crate::RANDOM_CAPABILITY && drivers.host.scheduler.random.is_none())
             || (name == crate::LOG_CAPABILITY && drivers.host.log.is_none())
         {
             return Err(format!("host capability {name} not linked"));
@@ -240,6 +247,8 @@ fn serve(
         host_io,
         tcp_allow,
         store_dir,
+        config_env,
+        secrets_dir,
         virtual_time,
         hash_seed,
         trace_out,
@@ -340,6 +349,12 @@ fn serve(
     } else {
         None
     };
+    let config_cap = if config_env.is_some() || secrets_dir.is_some() {
+        let load = drivers.host.config.ok_or("config.get not linked")?;
+        Some(load(config_env, secrets_dir)?)
+    } else {
+        None
+    };
     let routed = route.as_ref().map(|route| route.target).zip(route_messages);
     let grants = |handle: &wings_runtime::SchedulerHandle| -> Result<(), String> {
         let mut names = std::collections::HashSet::new();
@@ -352,6 +367,8 @@ fn serve(
                     | wings_runtime::STORE_CAPABILITY
                     | "clock.now_ms"
                     | "clock.monotonic_ms"
+                    | wings_runtime::RANDOM_CAPABILITY
+                    | wings_runtime::CONFIG_CAPABILITY
                     | crate::LOG_CAPABILITY
             ) || !names.insert(name)
             {
@@ -363,6 +380,10 @@ fn serve(
         if let Some(store) = store {
             handle.register_async_capability(store);
             handle.grant_default_capability(wings_runtime::STORE_CAPABILITY);
+        }
+        if let Some(config_cap) = config_cap {
+            handle.register_host_capability(config_cap);
+            handle.grant_default_capability(wings_runtime::CONFIG_CAPABILITY);
         }
         if let Some(policy) = tcp_allow {
             handle.set_outbound_tcp_policy(policy.clone())?;
@@ -609,6 +630,21 @@ mod tests {
                 .unwrap_err()
                 .contains("not linked")
         );
+        assert!(
+            check_linked_capabilities(&[crate::RANDOM_CAPABILITY.to_string()], &outbound_only)
+                .unwrap_err()
+                .contains("not linked")
+        );
+        assert!(outbound_only.host.config.is_none());
+
+        let mut rand_and_cfg = Drivers::default();
+        rand_and_cfg.random();
+        rand_and_cfg.config();
+        assert!(
+            check_linked_capabilities(&[crate::RANDOM_CAPABILITY.to_string()], &rand_and_cfg)
+                .is_ok()
+        );
+        assert!(rand_and_cfg.host.config.is_some());
         assert!(select_listener(Some(http), &outbound_only).is_err());
     }
 }

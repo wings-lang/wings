@@ -204,6 +204,7 @@ impl<'app> HttpRoute<'app> {
                 allowlist: entry.allowlist,
                 handle,
                 max_steps,
+                max_arg_bytes: env.http_max_body_bytes,
             };
             return match submit_rpc(
                 &rpc_env,
@@ -300,6 +301,7 @@ impl PendingRoute {
             allowlist: entry.allowlist,
             handle: env.handle,
             max_steps: env.max_steps,
+            max_arg_bytes: env.http_max_body_bytes,
         };
         match submit_rpc(
             &rpc_env,

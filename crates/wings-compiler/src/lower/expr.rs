@@ -16,7 +16,10 @@ impl Lowerer<'_> {
         self.expression_depth -= 1;
         self.expected_map_type = prev_map_type;
         self.current_offset = previous_offset;
-        result
+        match result {
+            Ok(reg) => self.wrap_service_injection(expression.span, reg),
+            Err(err) => Err(err),
+        }
     }
 
     fn expression_inner(&mut self, expression: &Expr) -> Result<Register, String> {
@@ -47,10 +50,24 @@ impl Lowerer<'_> {
             }
             ExprKind::SelfPid => self.push(ValueType::Pid, Operation::SelfPid),
             ExprKind::Spawn { actor, arguments } => {
-                let arg_regs: Vec<Register> = arguments
+                let mut arg_regs: Vec<Register> = arguments
                     .iter()
-                    .map(|a| self.lower_spawn_arg(a))
+                    .map(|a| self.expression(a))
                     .collect::<Result<_, _>>()?;
+                if let Some(expected_tys) = self
+                    .actor_init_sema_types
+                    .and_then(|map| map.get(&actor.text))
+                    .cloned()
+                {
+                    for (reg, expected_ty) in arg_regs.iter_mut().zip(&expected_tys) {
+                        let target_vty = schema::sema_type_to_value_type_mut(
+                            expected_ty,
+                            &mut self.schemas,
+                            &mut self.opt_schemas,
+                        )?;
+                        *reg = self.coerce_value(*reg, target_vty)?;
+                    }
+                }
                 let mut flattened = self.message_arguments(arg_regs)?;
                 let target = if actor.text == self.actor_name {
                     for (reg, expected_ty) in

@@ -6,7 +6,7 @@ order: 7
 
 | 类型 | 说明 | 边界约束 |
 |---|---|---|
-| `struct` | 顶层共享或 Actor 内具名不可变记录 | 名义类型等价；每 Actor 最多 32 种 schema、每种最多 16 个字段；支持具名构造与 `Struct { field: v, ..base }` 更新 |
+| `struct` | 顶层共享或 Actor 内具名不可变记录 | 名义类型等价；每 Actor 最多 32 种 schema、每种最多 32 个字段；支持具名构造与 `Struct { field: v, ..base }` 更新 |
 | `enum` | 代数数据类型（单元、元组、具名变体） | 名义标签联合体，支持精确 GC 根追踪；通过 `Enum::Variant(...)` 构造并用 `match` 穷尽解构 |
 
 ## 更新记录

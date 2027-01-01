@@ -559,3 +559,161 @@ actor Main {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn optional_struct_and_map_service_pids_dispatch_dynamically() {
+    let src = r#"
+pub service UserStore {
+  pub on put(key: str, value: str) -> bool
+  pub on get(key: str) -> str
+}
+
+struct StorePool {
+  primary: pid<UserStore>,
+  backup: pid<UserStore>?,
+}
+
+actor FastStore impl UserStore {
+  state data: map<str, str> = #{}
+  pub on put(key: str, value: str) -> bool {
+    data[key] = "fast:" + value
+    true
+  }
+  pub on get(key: str) -> str => data.get(key) ?? "missing"
+}
+
+actor SlowStore impl UserStore {
+  state data: map<str, str> = #{}
+  pub on noop {}
+  pub on get(key: str) -> str => data.get(key) ?? "missing"
+  pub on put(key: str, value: str) -> bool {
+    data[key] = "slow:" + value
+    true
+  }
+}
+
+actor OptionalConsumer(maybe_store: pid<UserStore>?) {
+  state store: pid<UserStore>? = maybe_store
+  state pending: ReplyTo<str>? = null
+
+  pub on is_set -> bool => store != null
+
+  pub on fetch(key: str) -> str {
+    let target = store else { return "none" }
+    let h = defer_reply()
+    pending = h
+    let _ = target.ask(get(key), timeout: 100ms, then: on_get)
+    h
+  }
+
+  on reply on_get(_id: req, res: Reply<str>) {
+    let h = pending else { return }
+    pending = null
+    let out = match res { Reply::Ok(v) => v, _ => "err" }
+    let _ = h.reply(out)
+  }
+}
+
+actor PoolScenario {
+  state done: ReplyTo<bool>? = null
+  state pool: StorePool? = null
+  state by_name: map<str, pid<UserStore>> = #{}
+  state c_empty: pid<OptionalConsumer>? = null
+  state c_filled: pid<OptionalConsumer>? = null
+  state results: map<str, str> = #{}
+  state empty_is_set = true
+  state filled_is_set = false
+
+  pub on run -> bool {
+    let h = defer_reply()
+    done = h
+    let fast = spawn FastStore()
+    let slow = spawn SlowStore()
+    pool = StorePool { primary: fast, backup: slow }
+    by_name["fast"] = fast
+    by_name["slow"] = slow
+    c_empty = spawn OptionalConsumer(null)
+    c_filled = spawn OptionalConsumer(slow)
+
+    if let p = pool {
+      let _ = p.primary.ask(put("k", "p"), timeout: 100ms, then: saved_primary)
+      let backup = p.backup ?? p.primary
+      let _ = backup.ask(put("k", "b"), timeout: 100ms, then: saved_backup)
+    }
+    h
+  }
+
+  on reply saved_primary(_id: req, res: Reply<bool>) {
+    if let Reply::Ok(true) = res {
+      if let s = by_name.get("fast") {
+        let _ = s.ask(get("k"), timeout: 100ms, then: got_fast)
+      }
+    }
+  }
+
+  on reply saved_backup(_id: req, res: Reply<bool>) {
+    if let Reply::Ok(true) = res {
+      if let s = by_name.get("slow") {
+        let _ = s.ask(get("k"), timeout: 100ms, then: got_slow)
+      }
+      if let c = c_empty {
+        let _ = c.ask(is_set, timeout: 100ms, then: got_empty_flag)
+        let _ = c.ask(fetch("k"), timeout: 100ms, then: got_empty_val)
+      }
+      if let c = c_filled {
+        let _ = c.ask(is_set, timeout: 100ms, then: got_filled_flag)
+        let _ = c.ask(fetch("k"), timeout: 100ms, then: got_filled_val)
+      }
+    }
+  }
+
+  on reply got_fast(_id: req, res: Reply<str>) {
+    if let Reply::Ok(v) = res { results["fast"] = v; self.tell(check_done) }
+  }
+  on reply got_slow(_id: req, res: Reply<str>) {
+    if let Reply::Ok(v) = res { results["slow"] = v; self.tell(check_done) }
+  }
+  on reply got_empty_flag(_id: req, res: Reply<bool>) {
+    if let Reply::Ok(v) = res { empty_is_set = v; self.tell(check_done) }
+  }
+  on reply got_filled_flag(_id: req, res: Reply<bool>) {
+    if let Reply::Ok(v) = res { filled_is_set = v; self.tell(check_done) }
+  }
+  on reply got_empty_val(_id: req, res: Reply<str>) {
+    if let Reply::Ok(v) = res { results["empty"] = v; self.tell(check_done) }
+  }
+  on reply got_filled_val(_id: req, res: Reply<str>) {
+    if let Reply::Ok(v) = res { results["filled"] = v; self.tell(check_done) }
+  }
+
+  on check_done {
+    if results.len() == 4 && !empty_is_set && filled_is_set {
+      let ok1 = (results.get("fast") ?? "") == "fast:p"
+      let ok2 = (results.get("slow") ?? "") == "slow:b"
+      let ok3 = (results.get("empty") ?? "") == "none"
+      let ok4 = (results.get("filled") ?? "") == "slow:b"
+      if let h = done { done = null; let _ = h.reply(ok1 && ok2 && ok3 && ok4) }
+    }
+  }
+}
+
+test "optional struct and map pid<Service> values dispatch dynamically" {
+  run_actor(PoolScenario)
+}
+"#;
+    let manifest = json!({
+        "name": "svc-ergonomics-e2e",
+        "kind": "app",
+        "wings": env!("CARGO_PKG_VERSION"),
+        "entry": "main.wings",
+        "start": "PoolScenario"
+    });
+    let project = Project::new("svc-ergonomics-e2e", manifest, src);
+    let output = project.run_wings(&["test", "main.wings"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "wings test failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}

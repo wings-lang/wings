@@ -438,8 +438,10 @@ pub(super) fn validate_builtin_layout(
                 | wings_stdlib::Runtime::StripPrefix
                 | wings_stdlib::Runtime::StripSuffix
                 | wings_stdlib::Runtime::ParseFloat
+                | wings_stdlib::Runtime::FloatSqrt
                 | wings_stdlib::Runtime::FromHex
                 | wings_stdlib::Runtime::FromBase64
+                | wings_stdlib::Runtime::FromBase64Url
                 | wings_stdlib::Runtime::FromUrl
                 | wings_stdlib::Runtime::IndexOf
                 | wings_stdlib::Runtime::BytesIndexOf
@@ -453,7 +455,9 @@ pub(super) fn validate_builtin_layout(
                 | wings_stdlib::Runtime::IntCheckedMul
                 | wings_stdlib::Runtime::IndexOf
                 | wings_stdlib::Runtime::BytesIndexOf => ValueType::Int,
-                wings_stdlib::Runtime::ParseFloat => ValueType::Float,
+                wings_stdlib::Runtime::ParseFloat | wings_stdlib::Runtime::FloatSqrt => {
+                    ValueType::Float
+                }
                 wings_stdlib::Runtime::BytesTryToStr
                 | wings_stdlib::Runtime::StripPrefix
                 | wings_stdlib::Runtime::StripSuffix => ValueType::StringRef,

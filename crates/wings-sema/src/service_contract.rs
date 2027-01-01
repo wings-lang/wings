@@ -43,6 +43,85 @@ pub fn is_cross_actor_transferable(ty: &Type) -> bool {
 }
 
 impl Checker {
+    pub(crate) fn type_contains_service_pid(&self, ty: &Type) -> bool {
+        fn visit(checker: &Checker, ty: &Type, depth: usize) -> bool {
+            if depth >= 64 {
+                return false;
+            }
+            match ty {
+                Type::ServicePid(_) => true,
+                Type::Struct(name) => checker.structs.get(name).is_some_and(|(_, fields)| {
+                    fields.iter().any(|(_, f)| visit(checker, f, depth + 1))
+                }),
+                Type::Enum(name) => checker.enums.get(name).is_some_and(|entry| {
+                    entry.variants.iter().any(|variant| match &variant.fields {
+                        crate::EnumVariantFieldsSchema::Unit => false,
+                        crate::EnumVariantFieldsSchema::Tuple(ts) => {
+                            ts.iter().any(|t| visit(checker, t, depth + 1))
+                        }
+                        crate::EnumVariantFieldsSchema::Named(fs) => {
+                            fs.iter().any(|(_, t)| visit(checker, t, depth + 1))
+                        }
+                    })
+                }),
+                Type::Tuple(items) => items.iter().any(|t| visit(checker, t, depth + 1)),
+                Type::Optional(inner)
+                | Type::List(inner)
+                | Type::Reply(inner)
+                | Type::ReplyTo(inner)
+                | Type::Submit(inner) => visit(checker, inner, depth + 1),
+                Type::Map(k, v) => visit(checker, k, depth + 1) || visit(checker, v, depth + 1),
+                Type::Function { parameters, result } => {
+                    parameters.iter().any(|(_, t)| visit(checker, t, depth + 1))
+                        || visit(checker, result, depth + 1)
+                }
+                _ => false,
+            }
+        }
+        visit(self, ty, 0)
+    }
+
+    pub(crate) fn check_service_injection(
+        &mut self,
+        actual: &Type,
+        expected: &Type,
+        span: Span,
+    ) -> bool {
+        let (concrete, service, optional_source) = match (actual, expected) {
+            (Type::ActorPid(concrete), Type::ServicePid(service)) => (concrete, service, false),
+            (Type::ActorPid(concrete), Type::Optional(inner)) => match inner.as_ref() {
+                Type::ServicePid(service) => (concrete, service, false),
+                _ => return false,
+            },
+            (Type::Optional(act_inner), Type::Optional(exp_inner)) => {
+                match (act_inner.as_ref(), exp_inner.as_ref()) {
+                    (Type::ActorPid(concrete), Type::ServicePid(service)) => {
+                        (concrete, service, true)
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        if self.actor_implements_service(concrete, service) {
+            self.service_injections.insert(
+                (self.source_id(), span),
+                (service.clone(), concrete.clone()),
+            );
+            if optional_source {
+                self.optional_service_injections
+                    .insert((self.source_id(), span));
+            }
+        } else {
+            self.error(
+                "T005",
+                format!("actor '{concrete}' does not implement service '{service}'"),
+                span,
+            );
+        }
+        true
+    }
+
     pub(crate) fn register_actor_and_service_symbols(
         &mut self,
         program: &wings_syntax::ast::Program,

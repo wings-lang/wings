@@ -226,7 +226,7 @@ pub(super) fn call(
     }
     let decode = matches!(
         function,
-        Runtime::FromHex | Runtime::FromBase64 | Runtime::FromUrl
+        Runtime::FromHex | Runtime::FromBase64 | Runtime::FromBase64Url | Runtime::FromUrl
     );
     if decode {
         let schema = usize::try_from(arguments[2]).map_err(|_| STATUS_INVALID_ROOT)?;

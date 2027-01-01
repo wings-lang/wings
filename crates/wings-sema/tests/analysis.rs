@@ -286,19 +286,19 @@ fn structs_support_literals_spread_deep_mutation_and_reject_cycles_or_overflow()
         "T002",
         "unknown type 'B'",
     );
-    let sixteen = (0..16)
+    let thirty_two = (0..32)
         .map(|i| format!("f{i}: int"))
         .collect::<Vec<_>>()
         .join(", ");
-    checked(&format!("actor P {{ struct Big {{ {sixteen} }} }}"));
-    let seventeen = (0..17)
+    checked(&format!("actor P {{ struct Big {{ {thirty_two} }} }}"));
+    let thirty_three = (0..33)
         .map(|i| format!("f{i}: int"))
         .collect::<Vec<_>>()
         .join(", ");
     assert_error(
-        &format!("actor P {{ struct Big {{ {seventeen} }} }}"),
+        &format!("actor P {{ struct Big {{ {thirty_three} }} }}"),
         "T019",
-        "exceeds 16",
+        "exceeds 32",
     );
 }
 
@@ -356,17 +356,17 @@ fn multi_state_allows_up_to_sixteen_states_and_rejects_seventeen() {
         }
         "#,
     );
-    let states = (1..=16)
+    let states = (1..=32)
         .map(|i| format!("state s{i} = 0;"))
         .collect::<String>();
     checked(&format!("actor Many {{ {states} }}"));
-    let states = (1..=17)
+    let states = (1..=33)
         .map(|i| format!("state s{i} = 0;"))
         .collect::<String>();
     assert_error(
         &format!("actor TooMany {{ {states} }}"),
         "T001",
-        "at most 16 state bindings",
+        "at most 32 state bindings",
     );
 }
 

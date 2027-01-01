@@ -97,6 +97,14 @@ impl Transport {
         if !secure {
             return Ok(Self::Plain(stream));
         }
+        Self::connect_tls(host, stream, tls).await
+    }
+
+    async fn connect_tls(
+        host: &str,
+        stream: TcpStream,
+        tls: &OnceLock<Result<TlsConnector, String>>,
+    ) -> Result<Self, HostcallError> {
         let host = host
             .strip_prefix('[')
             .and_then(|value| value.strip_suffix(']'))
@@ -114,6 +122,18 @@ impl Transport {
             .await
             .map_err(failed)?;
         Ok(Self::Secure(Box::new(stream)))
+    }
+
+    pub(super) async fn upgrade_to_tls(
+        self,
+        endpoint: &str,
+        tls: &OnceLock<Result<TlsConnector, String>>,
+    ) -> Result<Self, HostcallError> {
+        let Self::Plain(stream) = self else {
+            return Err(failed("TCP connection is already using TLS"));
+        };
+        let (host, _) = split_endpoint(endpoint).map_err(failed)?;
+        Self::connect_tls(host, stream, tls).await
     }
 
     pub(super) fn secure(&self) -> bool {

@@ -1,6 +1,7 @@
 use crate::Runtime;
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const BASE64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 fn sextet(byte: u8) -> Option<u8> {
@@ -10,6 +11,17 @@ fn sextet(byte: u8) -> Option<u8> {
         b'0'..=b'9' => byte - b'0' + 52,
         b'+' => 62,
         b'/' => 63,
+        _ => return None,
+    })
+}
+
+fn sextet_url(byte: u8) -> Option<u8> {
+    Some(match byte {
+        b'A'..=b'Z' => byte - b'A',
+        b'a'..=b'z' => byte - b'a' + 26,
+        b'0'..=b'9' => byte - b'0' + 52,
+        b'-' => 62,
+        b'_' => 63,
         _ => return None,
     })
 }
@@ -47,6 +59,43 @@ fn decode_group(input: &[u8], emit: &mut impl FnMut(&[u8])) -> Option<()> {
     Some(())
 }
 
+fn decode_url_group(input: &[u8], emit: &mut impl FnMut(&[u8])) -> Option<usize> {
+    match input {
+        [first, second, third, fourth, ..] => {
+            let first = sextet_url(*first)?;
+            let second = sextet_url(*second)?;
+            let third = sextet_url(*third)?;
+            let fourth = sextet_url(*fourth)?;
+            emit(&[
+                first << 2 | second >> 4,
+                second << 4 | third >> 2,
+                third << 6 | fourth,
+            ]);
+            Some(4)
+        }
+        [first, second, third] => {
+            let first = sextet_url(*first)?;
+            let second = sextet_url(*second)?;
+            let third = sextet_url(*third)?;
+            if third & 3 != 0 {
+                return None;
+            }
+            emit(&[first << 2 | second >> 4, second << 4 | third >> 2]);
+            Some(3)
+        }
+        [first, second] => {
+            let first = sextet_url(*first)?;
+            let second = sextet_url(*second)?;
+            if second & 15 != 0 {
+                return None;
+            }
+            emit(&[first << 2 | second >> 4]);
+            Some(2)
+        }
+        _ => None,
+    }
+}
+
 pub const fn exact_encoded_len(function: Runtime, input_len: usize) -> Option<usize> {
     match function {
         Runtime::Hex => input_len.checked_mul(2),
@@ -55,6 +104,18 @@ pub const fn exact_encoded_len(function: Runtime, input_len: usize) -> Option<us
                 return None;
             };
             (padded / 3).checked_mul(4)
+        }
+        Runtime::Base64Url => {
+            let Some(full) = (input_len / 3).checked_mul(4) else {
+                return None;
+            };
+            let rem = match input_len % 3 {
+                0 => 0,
+                1 => 2,
+                2 => 3,
+                _ => unreachable!(),
+            };
+            full.checked_add(rem)
         }
         _ => None,
     }
@@ -109,10 +170,41 @@ pub fn chunk(function: Runtime, mut input: &[u8], mut emit: impl FnMut(&[u8])) -
                 ]);
                 input.len().min(3)
             }
+            Runtime::Base64Url => {
+                let second = input.get(1).copied().unwrap_or(0);
+                let third = input.get(2).copied().unwrap_or(0);
+                match input.len() {
+                    1 => {
+                        emit(&[
+                            BASE64URL[usize::from(byte >> 2)],
+                            BASE64URL[usize::from((byte & 3) << 4)],
+                        ]);
+                        1
+                    }
+                    2 => {
+                        emit(&[
+                            BASE64URL[usize::from(byte >> 2)],
+                            BASE64URL[usize::from((byte & 3) << 4 | second >> 4)],
+                            BASE64URL[usize::from((second & 15) << 2)],
+                        ]);
+                        2
+                    }
+                    _ => {
+                        emit(&[
+                            BASE64URL[usize::from(byte >> 2)],
+                            BASE64URL[usize::from((byte & 3) << 4 | second >> 4)],
+                            BASE64URL[usize::from((second & 15) << 2 | third >> 6)],
+                            BASE64URL[usize::from(third & 63)],
+                        ]);
+                        3
+                    }
+                }
+            }
             Runtime::FromBase64 => {
                 decode_group(input, &mut emit)?;
                 4
             }
+            Runtime::FromBase64Url => decode_url_group(input, &mut emit)?,
             _ => return None,
         };
         input = input.get(consumed..)?;
@@ -153,6 +245,26 @@ mod tests {
         ] {
             assert_eq!(transform(FromBase64, invalid.as_bytes()), None, "{invalid}");
         }
+        for (raw, encoded) in [
+            (b"".as_slice(), ""),
+            (b"f", "Zg"),
+            (b"fo", "Zm8"),
+            (b"foo", "Zm9v"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff, 0xbf], "-_-_"),
+        ] {
+            assert_eq!(transform(Base64Url, raw).unwrap(), encoded.as_bytes());
+            assert_eq!(transform(FromBase64Url, encoded.as_bytes()).unwrap(), raw);
+        }
+        for invalid in [
+            "A", "Zg==", "Zm8=", "====", "AA=A", "AB", "AAB", "AAAA=", "++//", "Zm9v\n",
+        ] {
+            assert_eq!(
+                transform(FromBase64Url, invalid.as_bytes()),
+                None,
+                "{invalid}"
+            );
+        }
         assert_eq!(transform(Url, b"a /+~").unwrap(), b"a%20%2F%2B~");
         assert_eq!(transform(FromUrl, b"+%2f").unwrap(), b"+/");
         for (function, input) in [
@@ -169,7 +281,12 @@ mod tests {
     #[test]
     fn every_byte_and_chunk_boundary_round_trip() {
         let data: Vec<u8> = (0..=255).collect();
-        for (encode, decode) in [(Hex, FromHex), (Base64, FromBase64), (Url, FromUrl)] {
+        for (encode, decode) in [
+            (Hex, FromHex),
+            (Base64, FromBase64),
+            (Base64Url, FromBase64Url),
+            (Url, FromUrl),
+        ] {
             for end in 0..=data.len() {
                 let text = transform(encode, &data[..end]).unwrap();
                 if let Some(exact) = exact_encoded_len(encode, end) {

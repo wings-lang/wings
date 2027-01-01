@@ -27,7 +27,7 @@ Wings 在生成原生代码前检查消息签名和值类型。
 
 `int::parse(text)` 和 `float::parse(text)` 分别返回 `int?`、`float?`，接受带可选正负号的十进制文本，浮点数也允许小数和指数。空输入、包含空白或分隔符、超过 1,024 个 UTF-8 字节、溢出或非有限值都返回 `null`。浮点下溢可能舍入为零。需要忽略两端空白时先调用 `text.trim()`。`.to_str()` 将数值转成不带地区分隔符的字符串。
 
-`value.abs()`、`value.min(other)`、`value.max(other)` 和 `value.clamp(low, high)` 要求操作数为相同数值类型。`clamp` 包含上下界，允许上下界相等。上下界反向、操作数非有限或对最小整数取绝对值会使处理器失败。`min`、`max` 遇到相等值时保留接收者，包括正负零。对 `float`，`value.is_finite()` 在有限值（含正负零）时返回 `true`，在 NaN 或正负无穷时返回 `false`。
+`value.abs()`、`value.min(other)`、`value.max(other)` 和 `value.clamp(low, high)` 要求操作数为相同数值类型。`clamp` 包含上下界，允许上下界相等。上下界反向、操作数非有限或对最小整数取绝对值会使处理器失败。`min`、`max` 遇到相等值时保留接收者，包括正负零。对 `float`，`value.is_finite()` 在有限值（含正负零）时返回 `true`，在 NaN 或正负无穷时返回 `false`；`value.floor()`、`value.ceil()` 与 `value.round()` 对有限浮点数取整（遇 NaN 或无穷大触发受管失败，`round` 对半值远离零舍入），`value.sqrt()` 返回 `float?`（负数或非有限输入返回 `null`）。
 
 `int::parse_radix(text, base)` 支持 2 到 36 进制，可选的 `+` 或 `-` 后面必须有符合该进制的 ASCII 数字或字母，字母不区分大小写。`int::parse_radix("-2A", 16)` 返回 `-42`。进制越界、数字缺失或非法、十六进制数带 `0x` 前缀、包含空白或分隔符、输入超过 1,024 字节或超出 64 位有符号整数范围时，均返回 `null`。
 

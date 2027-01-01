@@ -4,14 +4,14 @@ order: 2
 
 # Installation
 
-Build on macOS AArch64 or Linux x86-64. Only the compiler needs LLVM.
+Build on macOS AArch64, Linux x86-64, or Linux AArch64 (glibc). Only the compiler needs LLVM.
 
 ## Prerequisites
 
 Install Rust 1.100 or later, LLVM 23.1 development files and a C++17 compiler. Set `LLVM_SYS_231_PREFIX` to the LLVM installation prefix if `llvm-config` is not on `PATH`. Use `CXX` to select a compiler.
 
 - **macOS (Apple Silicon)**: `brew install llvm` (add Homebrew's LLVM `bin` directory to `PATH` or export `LLVM_SYS_231_PREFIX="$(brew --prefix llvm)"`).
-- **Linux (x86-64)**: install LLVM 23 development packages from `apt.llvm.org` (or your distribution's LLVM 23 package).
+- **Linux (x86-64 / AArch64 glibc)**: install LLVM 23 development packages from `apt.llvm.org` (or your distribution's LLVM 23 package).
 
 ```sh
 rustc --version

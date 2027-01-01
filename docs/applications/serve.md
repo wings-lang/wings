@@ -47,6 +47,8 @@ Budget for the running message as well as timers and monitors. For example, a `R
 
 `GET /healthz` checks the HTTP listener. `GET /readyz` returns HTTP 200 and `{"ready":true}` only when every entry instance is live and the scheduler is not draining. Otherwise it returns HTTP 503 and `{"ready":false}`. Readiness does not guarantee mailbox space. Detailed diagnostics (`/metrics`, `/faults`, `/info`) are not served on the business `--http` listener; enable `--admin-http <ip:port>` (with `--admin-token` / `WINGS_ADMIN_TOKEN` required for non-loopback bindings) as documented in [metrics and diagnostics](observability.md).
 
+`--drain-timeout-secs <1..=300>` (default `5`, requires `--http` or `--tcp`) configures the graceful shutdown window after the first `SIGINT` or `SIGTERM`. On the first signal, listeners stop accepting new connections, `/readyz` flips to `503`, and reactors keep serving in-flight requests until they finish or the timeout elapses. Sending a second `SIGINT` or `SIGTERM` during drain exits immediately without waiting for remaining requests.
+
 TCP and HTTP restart each failed entry at most three times in a rolling 60-second window. Existing connections use the replacement on subsequent calls. A restart creates fresh state and does not replay requests. If restart fails or the limit is exceeded, that instance stays unavailable until the service restarts. Other instances continue serving. Standard input does not use this supervisor.
 
 HTTP rejects work with 503 for an unavailable actor (`actor_unavailable`), a full request table (`request_table_full`) or exhausted quota (`resource_exhausted`, including mailbox limits). Timers and monitors also reserve message quota. A handler failure returns 500; check the effect of the original call before retrying a write.
@@ -61,13 +63,15 @@ Send a JSON object per line, for example `{"message":"boot","args":[]}`. Omit bo
 
 `stdio` is a long-lived JSON Lines session. Malformed JSON, invalid or unknown handlers, backpressure, timeouts, and handler failures produce one `{"error": ...}` response for that input line, and processing continues with the next line; stdin/stdout I/O failures and local resource-setup failures still terminate the process.
 
-## Local storage
+## Local storage and configuration
 
 Use `--store-dir DIR` to grant [local atomic store access](hostcall.md) to all actors. The application must explicitly load and replay its persisted state, as in [AI agent sessions](../examples/agent.md). Entry supervision alone does not recover business data.
 
-## Persistent connections
+Use `--config-env NAME` and/or `--secrets-dir DIR` to grant read-only [`config.get`](hostcall.md) access to allowlisted environment variables and secret files.
 
-For `wings-runtime serve` and standalone executables built with a listener, pass `--max-connections 65536 --idle-timeout-secs 300` at startup to set the defaults explicitly. These options require `--http` or `--tcp`. All reactors share the connection limit. At capacity the listener attempts to send `server_busy` (HTTP 503) and closes the new socket. Idle connections do not occupy `--requests` slots or `--messages` mailbox capacity.
+## Persistent connections and payload limits
+
+For `wings-runtime serve` and standalone executables built with a listener, pass `--max-connections 65536 --idle-timeout-secs 300` at startup to set the defaults explicitly. These options require `--http` or `--tcp`. For `--http`, `--http-max-body-bytes` (default 64 KiB, up to 4 MiB) and `--http-max-response-bytes` (default 128 KiB, up to 4 MiB) raise the HTTP request body and JSON response limits; connection buffers grow lazily for large payloads and shrink back to 8 KiB after each request so idle memory stays flat. Pair large payloads with `--message-bytes` when requests or replies carry large values. All reactors share the connection limit. At capacity the listener attempts to send `server_busy` (HTTP 503) and closes the new socket. Idle connections do not occupy `--requests` slots or `--messages` mailbox capacity.
 
 The idle timer starts at accept and resets on successful I/O. It applies while waiting for the first or next frame. An incomplete frame or a write with no progress still has a 30-second timeout; request deadlines are unchanged. Each reactor checks due sockets in batches of up to 128. Expiration can lag the deadline by a timer tick (250 ms) or longer under load. See [configuration and limits](limits.md) for resource requirements.
 

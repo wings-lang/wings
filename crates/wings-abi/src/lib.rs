@@ -6,10 +6,10 @@ use std::sync::atomic::AtomicU32;
 
 use serde::{Deserialize, Serialize};
 
-pub const SCALAR_ABI_VERSION: u32 = 53;
+pub const SCALAR_ABI_VERSION: u32 = 54;
 pub const CONTROL_CANCELLED: u32 = 1;
 pub const CONTROL_YIELD_REQUESTED: u32 = 2;
-pub const MAX_RECORD_FIELDS: usize = 16;
+pub const MAX_RECORD_FIELDS: usize = 32;
 pub const MAX_RECORD_SCHEMAS: usize = 64;
 pub const MAX_HANDLERS: usize = 128;
 pub const MAX_PARAMETERS: usize = 64;
@@ -338,7 +338,10 @@ pub fn host_target() -> Result<&'static str, String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => Ok("aarch64-apple-darwin"),
         ("linux", "x86_64") if cfg!(target_env = "gnu") => Ok("x86_64-unknown-linux-gnu"),
-        _ => Err("native compilation requires macOS AArch64 or Linux x86-64".into()),
+        ("linux", "aarch64") if cfg!(target_env = "gnu") => Ok("aarch64-unknown-linux-gnu"),
+        _ => {
+            Err("native compilation requires macOS AArch64, Linux x86-64, or Linux AArch64".into())
+        }
     }
 }
 

@@ -37,6 +37,12 @@ on now -> int => hostcall("clock.now_ms", b"", 1000).i64_at(0)
 
 用 `wings run examples/structured-log.wings -- --host-io clock.now_ms,clock.monotonic_ms,log.json` 运行[日志示例](../../../examples/structured-log.wings)。应用定义字段并用 `json::encode` 编码。通过 `hostcall_async("log.json", line, 1s, then: written)` 提交单个 UTF-8 JSON 对象（最多 4,096 字节，不允许未转义的回车或换行）。有界异步驱动池向标准错误写一行，成功后回复空字节序列。超时不能撤销已经写出的日志，不保证跨请求的写入顺序。嵌入式宿主先注册异步驱动 `LogCapability`，再授权。
 
+## 随机字节与只读配置
+
+`rand.bytes` 是同步宿主能力，通过 `--host-io rand.bytes` 授权（`build-exe` 按需链接 `random` 驱动）。载荷为 2 字节大端长度，范围 `1..=1,024`（如 `<<16:u16be>>`）；运行时经 `Process -> Tenant -> Runtime` 三级准入分配响应，并使用系统级 CSPRNG（`aws-lc-rs`）填充随机字节。在确定性测试模式下（`wings test --seed` 或虚拟时钟），`rand.bytes` 自动切换为种子驱动的确定性伪随机流以保证测试可复现。可使用纯 Wings 的 [uuid_v4](../../../examples/standard/uuid.wings) 将 16 字节随机数格式化为 RFC 4122 v4 UUID 字符串。
+
+`config.get` 是只读同步配置与密钥能力（`build-exe` 按需链接 `config` 驱动），避免把整个宿主环境变量暴露给业务代码。启动时通过 `--config-env NAME`（可重复，白名单读取指定环境变量）和/或 `--secrets-dir DIR`（加载挂载目录内的普通非隐藏文件，自动剥离末尾单个 `\n` 或 `\r\n`，拒绝符号链接）构建不可变快照。传入任一 `--config-env` 或 `--secrets-dir` 即授予 `config.get`；始终拒绝 `WINGS_ADMIN_TOKEN` 与 `WINGS_ADMIN_*` 前缀，键名须匹配 `[A-Za-z0-9._-]`（1–128 字节），跨来源重名键在启动时报错；快照上限为 256 个键、单值 16 KiB、总计 256 KiB，释放时对敏感内存执行清零。调用 `hostcall("config.get", key.bytes(), 1s)`：缺失返回 `<<0:u8>>`，命中返回 `<<1:u8, value...>>`。
+
 ## 异步 I/O
 
 `serve --io-workers N`（`SchedulerConfig::io_workers`，默认 1，范围 1 至 8）设置 `io.tcp` 与 `io.tcp.listen` 按需共享的 TCP 驱动池线程数。只要链接了任意 TCP 驱动，调度器启动时为每个额外线程预留 2 MiB 栈配额。出站与入站能力仍各自独立授权与计数。该选项不授予能力，不改变套接字或在途数量上限，也不调整 JSON-RPC 监听器的 `--reactors`。
@@ -102,9 +108,9 @@ actor Calculator {
 
 `--host-io io.tcp` 允许声明该能力的 Actor 主动连接 TCP 地址，不会开启监听端口。授予 `io.tcp` 时必须显式通过 `--tcp-allow <rule,...>` 指定目的地策略（例如 `--tcp-allow public-only,api.example.com:443,*.internal.test:8080,10.0.0.0/8:9000` 或 `[::1/128]:9001`）；即使需要不限目标也必须显式传入 `--tcp-allow '*'`，缺策略会在启动时直接失败。每次建立新连接前，运行时都会先做 DNS 解析，逐一校验解析出的 IP 是否满足域名/CIDR/端口规则（启用 `public-only` 时拒绝私网、回环、链路本地及 IPv4 映射私网地址），仅向通过校验的地址建连，并在拦截时递增 `outbound_tcp_denied` 指标。Rust 宿主使用 `handle.grant_default_capability("io.tcp")` 与 `handle.set_outbound_tcp_policy(...)`（设置后固定至进程退出），也可通过 `ActorSpawnPolicy::outbound_tcp_policy` 为单个模块收窄目的地（派生与监督重启时始终与部署上限取交集，不得扩大权限）。每个调度器按需启动一个网络事件循环，连接、读写不占用阻塞驱动池，域名解析使用受限的阻塞线程。
 
-`hostcall_async` 的载荷以两个字节开头：Actor 私有通道号（0 到 255）和操作码。操作 1（新建）和 2（允许复用）后接八字节大端地址长度、UTF-8 的 `host:port` 和待发送字节。写完后返回最多 16 KiB 数据。操作 0 继续读取，空结果表示 EOF；操作 3 关闭通道。每条通道同时只能有一次操作，取消、超时、Actor 退出或空闲 30 秒会释放连接。每个调度器默认最多 1024 条出站连接。取消不能撤回已发送的数据。
+`hostcall_async` 的载荷以两个字节开头：Actor 私有通道号（0 到 255）和操作码。操作 `1`（新建）和 `2`（允许复用）后接八字节大端地址长度、UTF-8 的 `host:port` 和待发送字节，写完后返回最多 16 KiB 数据。操作 `0` 继续读取（`[lane, 0]` 或 `[lane, 0, cap:u32be]`，`cap` 范围 `1..=65,536`，默认 `16,384`），空结果表示 EOF；操作 `3` 关闭通道。操作 `6`（`WRITE_ONLY`：`[lane, 6, data...]`）向已打开通道只写不读并返回空字节；操作 `7`（`OPEN_WRITE`：`[lane, 7, flags:u8, addr_len:u64be, addr, data...]`，`flags` 第 0 位表示允许复用、第 1 位表示启用 TLS）打开或复用通道并仅执行写入、返回空字节，便于分片流式发送大请求体（如 HTTP 分块上传、Redis 命令或 PostgreSQL 帧）后再用操作 `0` 增量读取。每条通道同时只能有一次操作，取消、超时、Actor 退出或空闲 30 秒会释放连接。每个调度器默认最多 1024 条出站连接。取消不能撤回已发送的数据。
 
-显式授权 `--host-io io.tcp` 后也可使用 TLS。操作 `4` 新建 TLS 连接，操作 `5` 复用同一地址的 TLS 连接，地址和载荷布局不变。宿主用内置 Web PKI 根证书校验证书链，并在发送业务数据前核对域名或 IP 地址，不回退到明文。每个 TLS 连接向 Actor、租户和运行时三级预留 256 KiB。连接、握手、写入和读取受同一次调用的截止时间与取消约束。握手失败会释放连接；写入后超时不能说明对端是否已处理请求。
+显式授权 `--host-io io.tcp` 后也可使用 TLS。操作 `4` 新建 TLS 连接，操作 `5` 复用同一地址的 TLS 连接，操作 `8`（`TLS_UPGRADE`：`[lane, 8]`）可在已有明文通道上原地执行 STARTTLS 升级（例如 PostgreSQL `SSLRequest`）。操作 `4` 和 `5` 的地址与载荷布局不变。宿主用内置 Web PKI 根证书校验证书链，并在发送业务数据前核对域名或 IP 地址，不回退到明文。每个 TLS 连接向 Actor、租户和运行时三级预留 256 KiB（操作 `8` 在握手前补齐高于明文连接的 `252 KiB` 差额配额，失败时原子回滚）。连接、握手、写入和读取受同一次调用的截止时间与取消约束。握手失败会释放连接；写入后超时不能说明对端是否已处理请求。
 
 [Agent 示例](../examples/agent.md)处理明文或 TLS 上的 HTTP/1.1、连接复用、Content-Length、分块和读到 EOF 的响应。URL 上限 2048 字节，响应头上限 8 KiB，正文上限 48 KiB，总报文上限 64 KiB。不自动重定向或重试。
 

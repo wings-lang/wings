@@ -114,6 +114,7 @@ impl Drop for AotHeap {
 mod bytes_ops;
 mod collect;
 mod context;
+mod crypto_ops;
 mod encoding;
 mod format;
 mod hibernate;

@@ -40,6 +40,8 @@ pub(super) struct LoopContext {
 
 pub(super) type MapTypeTable = HashMap<(SourceId, Span), (Type, Type)>;
 pub(super) type ServiceInjectionTable = HashMap<(SourceId, Span), (String, String)>;
+pub(super) type OptionalServiceInjectionSet = std::collections::HashSet<(SourceId, Span)>;
+pub(super) type ActorInitParamTable = HashMap<String, Vec<Type>>;
 
 #[derive(Default)]
 pub(super) struct Lowerer<'program> {
@@ -51,6 +53,8 @@ pub(super) struct Lowerer<'program> {
     pub(super) target_actors: Option<&'program HashMap<(SourceId, Span), String>>,
     pub(super) target_services: Option<&'program HashMap<(SourceId, Span), String>>,
     pub(super) service_injections: Option<&'program ServiceInjectionTable>,
+    pub(super) optional_service_injections: Option<&'program OptionalServiceInjectionSet>,
+    pub(super) actor_init_sema_types: Option<&'program ActorInitParamTable>,
     pub(super) service_plan: Option<&'program crate::lower::actors::services::ServicePlan>,
     pub(super) optional_expr_types: Option<&'program HashMap<(SourceId, Span), Type>>,
     pub(super) list_elem_types: Option<&'program HashMap<(SourceId, Span), Type>>,
