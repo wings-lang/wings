@@ -202,7 +202,7 @@ fn managed_call_paths_bound_aggregate_roots_and_total_ir_before_codegen() {
     rejects(&program, "65536 total");
     program.functions = vec![procedure; 16];
     rejects(&program, "65536 total");
-    program.functions = vec![identity_procedure(ValueType::Int); 65];
+    program.functions = vec![identity_procedure(ValueType::Int); 257];
     rejects(&program, "too many managed functions");
 }
 

@@ -49,12 +49,13 @@ order: 6
 
 尚未完成的验证与外部依赖项：
 
-1. **TODO：外部仓库同步与固定版本跨仓回归**。修改独立外部仓库（`wings-web`、`wings-http`、`wings-sqlite`、`wings-log`、`wings-metrics`、`wings-examples`）中的源码、脚本与文档并针对打标后的固定提交执行完整跨仓库回归，需在对应外部仓库完成后再通过 `scripts/verify_external_packages.py` 验收。
+1. **TODO：外部包仓库远端发布与打标**。本地 `wings-http`（流式与 SSE）、`wings-web`、`wings-live`、`wings-sqlite`、`wings-journal`、`wings-json`、`wings-log`、`wings-metrics`、`wings-time`、`wings-url`、`wings-examples`、`wings-redis`、`wings-pg` 与 `wings-vscode` 均已对齐 Wings `0.0.7` 并通过 `scripts/verify_external_packages.py --mode pinned` 验收；后续需由维护者将相关提交推送并在远端 GitHub 仓库打标。
 2. **TODO：独立上手验收**。请一位未读过编译器源码的开发者在干净机器上给 Rooms 增加人数上限，编写测试、部署并定位一次慢请求，记录需要维护者协助的步骤。自动化回归不能替代真实开发者的上手实验。
-3. **TODO：应用持续负载（30 分钟 / 2 小时 / 8 小时）**。使用 `scripts/measure_app_soak.py` 驱动内存有界的 [Rooms](examples/rooms.md) 与 [Agent](examples/agent.md) 会话轮换，在独立测试机上按 30 分钟、2 小时、8 小时同进程连续运行，在相同存活业务量下对比[多轮排空后的内存](benchmarks/memory.md)基线。
-4. **TODO：基于实测瓶颈决定运行时数据结构改造**。`io.store` 已完成 64 键锁分片（`host/store.rs`）。先在目标硬件上采集 P1.2/P1.3/P1.9 与 `scripts/measure_p2_kernel.py` 剖析数据，确认瓶颈后再决定是否继续改写 HTTP 轮询结构（`cli/serve/reactor/pending.rs`）或 Actor 退出清理（`scheduler/requests.rs`）。
-5. **TODO：长窗口对照与独占硬件验收**。在本机与有 CPU 配额的 Linux CI 上运行[配对测试](benchmarks/method.md)。有独占核心后先复测 [worker 扩展性](benchmarks/profiling.md)（1–16 worker，预热 30 秒、采样 60 秒、交替 5 对），不与共享环境数据混用。
-6. **TODO：中等规模真实应用 Dogfooding**。用 Wings 编写 2–3 个真实复杂度的多模块应用（如完整 HTTP/WebSocket 服务、带监督树与恢复策略的 KV/PubSub 服务，或 Wings 自身小型配套工具），在真实业务场景下集中检验多模块编译、并发、高频 GC 与故障恢复的组合边界。
+3. **TODO：生产形态长稳压测（2 小时 / 8 小时，P2.1）**。使用 `scripts/measure_app_soak.py` 在单进程内连续运行 30 分钟、2 小时与 8 小时，覆盖 [Rooms](examples/rooms.md)（含周期性入口故障重启）、[Agent](examples/agent.md)（`io.tcp` + `io.store` 轮换），以及流式 + 安全原语 + 存储混合场景（`io.tcp.listen` + `rand.bytes` + `config.get` + `sha256`/`hmac_sha256` + `wings-redis`），校验多次排空后文件描述符、槽位、堆与 RSS 无慢泄漏。
+4. **TODO：Linux AArch64 实机与 CI 验收（P2.2）**。源码中的 `aarch64-unknown-linux-gnu` 目标门控与 `.github/workflows/release.yml` 的 `ubuntu-24.04-arm` 矩阵均已就位，待在真实 Linux ARM64 主机或 GitHub Actions `ubuntu-24.04-arm` runner 上执行一次完整原生构建、单测与 AOT 回归。
+5. **TODO：基于实测瓶颈决定运行时数据结构改造**。`io.store` 已完成 64 键锁分片（`host/store.rs`）。先在目标硬件上采集 P1.2/P1.3/P1.9 与 `scripts/measure_p2_kernel.py` 剖析数据，确认瓶颈后再决定是否继续改写 HTTP 轮询结构（`cli/serve/reactor/pending.rs`）或 Actor 退出清理（`scheduler/requests.rs`）。
+6. **TODO：长窗口对照与独占硬件验收**。在本机与有 CPU 配额的 Linux CI 上运行[配对测试](benchmarks/method.md)。有独占核心后先复测 [worker 扩展性](benchmarks/profiling.md)（1–16 worker，预热 30 秒、采样 60 秒、交替 5 对），不与共享环境数据混用。
+7. **TODO：标杆真实应用 Dogfooding（P2.4）**。用 Wings 构建并自托管 1–2 个真实多模块服务（例如多租户 AI Agent / Webhook 任务编排网关，综合接入 `wings-web`、`wings-live`、`wings-http` SSE、`hmac_sha256` + `ct_eq` 验签、`config.get`、`rand.bytes`、`wings-pg` / `wings-redis` 与 `--drain-timeout-secs` 滚动发布），端到端检验高并发、高频 GC 与故障恢复边界。
 
 ## 主要风险与应对
 
@@ -72,12 +73,12 @@ Rust 测试已覆盖优化前后的 GC 根、三级配额记账，以及任务�
 - **M1–M2**：已支持模块、函数、枚举、模式匹配、循环、监督树和持久化集合。语言还支持[元组与记录解构](language/records.md)、[字节帧](language/collections.md)、原始字符串、JSON 字面量和可空访问。
 - 当前语言边界见[已知限制](contributing/limitations.md)。[函数](language/functions.md)与[集合](language/collections.md)分别列出已支持的用法和尚未排期的设计问题。
 - **M3**：百万级 Actor 规模。已完成：Actor 能力字槽位扩到 21 位（单调度器最多 `2,097,152` 个 Actor）、`Slot` / `FastSlot` / `SlotPool` 全分段按需分配（并在 `wings-runtime serve` 暴露 `--actors`）且本机实测 `1,000,000` 个空闲 Actor；单 Actor 控制块与初始堆压缩（`FastSlot` 压到 16 B、`SharedMailboxInner` 压到 96 B 与按需 `AtomicPtr` 队列控制结构、`ActorExecState` 压到 24 B 且合并活跃/休眠堆指针与 `u8` owner、`AccountNode` 占 64 B、无堆 Actor 不创建 `AotHeap`、有堆 Actor 初始槽位缩至 `min(capacity, 2)` 且 `ShadowRoots`/`incoming` 按实际扩容增量扣费与休眠退账）；可回收分块链式无锁 MPSC 邮箱、单块 `spare_chunk` 复用与由每 worker 1,024 项热表支撑的[空闲分块回收](internals/mailboxes.md)；通过每线程缓存与有上限全局池实现的[信封载荷有界回收](internals/mailboxes.md)；支持 `ActorSpawnPolicy`（`SchedulerHandle::set_actor_policy`）及语言 `spawn` 有界子 Actor 默认配额；`max_timers` / `max_monitors` 纳入调度器配置；在途请求维护改为 O(1) 分片计数、就绪位图与支持早退精确移除的截止时间索引，不再全表扫描；spawn/退出准入拆分为两次单维原子预留避开运行时级互斥锁；模块级初始堆模板与休眠驻留（创建时每个有堆 Actor `235 B`，清空排空后 `532 B`）；以及配对的 `million-idle` BEAM 基准。
-- **M5 及以后**：按实际需求独立评估 Idle 边界静态热更新、Linux AArch64 支持与外部插件子进程池。
+- **M5 及以后**：按实际需求独立评估 Idle 边界静态热更新与外部插件子进程池（Linux AArch64 目标已在源码和发布工作流接入，待 `ubuntu-24.04-arm` 实机/CI 验收）。
 
 ## 暂缓的工具链与应用选项（P2，满足启动条件后再排期）
 
-- **TODO：文本与编解码。** 多个解析器重复相同操作时，再确定 `split_once` 的返回类型与分隔符缺失行为，以及 `lines` 对 CRLF 和末尾换行的处理。Base64URL 等有实际调用方、填充与规范解码规则明确后再加入，保留标准 Base64 的严格校验。
-- **TODO：数值与通用包。** 扩展数学函数前先明确舍入中点、非有限输入和负数开方的处理。多个应用有相同需求时，优先在 Wings 包中验证单位换算、`Result` 辅助函数、`Set`、`Queue`、日期与重试逻辑。具体协议规则留在包内。
+- **TODO：文本与编解码。** 无填充 Base64URL（`to_base64url` / `from_base64url`）以及 `sha256` / `hmac_sha256` / `ct_eq` 已实现。多个解析器重复相同操作时，再确定 `split_once` 的返回类型与分隔符缺失行为，以及 `lines` 对 CRLF 和末尾换行的处理。
+- **TODO：数值与通用包。** `float.floor`、`ceil`、`round` 与 `sqrt -> float?` 已实现。多个应用有相同需求时，优先在 Wings 包中验证单位换算、`Result` 辅助函数、`Set`、`Queue`、日期与重试逻辑。具体协议规则留在包内。
 - **TODO：客户端生成与回环契约对照（P2，暂缓）**。`wings api --format json` 已支持导出应用契约并通过真实 HTTP 对照回归（`api_contract_live.rs`）。在独立包中生成 TypeScript 声明、类型化客户端与 OpenAPI 并在无 Socket 回环与真实 HTTP 间对照，待有真实客户端消费契约时再启动。源码库已有 `kind: lib` 包与 `wings init --lib`，不必新增原生 `--library` ABI。
 - **TODO：增量 `check` 语义缓存（P2，暂缓）**。`scripts/measure_toolchain_p1_9.py` 已支持在 10/100/500 模块规模下测量冷启动、叶子逻辑修改与公开签名修改的编译及 LSP 延迟。按依赖失效的语义缓存（与原生产物缓存分开）待大型多包实测确认语义分析是主要开销后再设计。
 - **TODO：共用存储与协议工具提取（暂缓）**。`examples/standard/coordination.wings` 与 `examples/test-coordination.wings` 已用真实 Actor 验证 `race`、`any` 与 `all_settled`，不引入运行时 Promise 模型。从 Agent 与流式示例提取共用的存储、异步测试、SSE 与 WebSocket 工具待出现第二个调用方时再进行。

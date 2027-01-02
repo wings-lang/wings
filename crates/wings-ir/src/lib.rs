@@ -7,7 +7,7 @@ mod root_plan;
 
 pub use wings_abi::{MAX_HANDLERS, MAX_PARAMETERS};
 pub const MAX_OPERATIONS: usize = 4096;
-pub(crate) const MAX_FUNCTIONS: usize = 64;
+pub(crate) const MAX_FUNCTIONS: usize = 256;
 pub(crate) const MAX_TOTAL_OPERATIONS: usize = 65536;
 pub(crate) const MAX_LITERAL_BYTES: usize = 1 << 20;
 

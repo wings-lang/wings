@@ -619,3 +619,121 @@ fn stdlib_sha256_matches_sha2_crate_across_lengths_and_chunks() {
         assert_eq!(inc.finalize(), reference, "256B chunked len={len}");
     }
 }
+
+#[test]
+fn deferred_optional_record_reply_coerces_some_and_null() {
+    let manifest = json!({
+        "name": "rwr-deferred-opt",
+        "kind": "app",
+        "wings": env!("CARGO_PKG_VERSION"),
+        "entry": "main.wings",
+        "start": "Main"
+    });
+    let src = r#"
+struct Item { label: str, code: int }
+
+actor Producer {
+  state pending: ReplyTo<Item?>? = null
+
+  pub on fetch(want_item: bool) -> Item? {
+    let h = defer_reply()
+    pending = h
+    self.tell(complete(want_item))
+    h
+  }
+
+  on complete(want_item: bool) {
+    let h = pending else { return }
+    pending = null
+    if want_item {
+      let item = Item("hello", 7)
+      let _ = h.reply(item)
+    } else {
+      let _ = h.reply(null)
+    }
+  }
+}
+
+actor Main {
+  state done: ReplyTo<bool>? = null
+  state prod: pid<Producer>? = null
+  state got_some = false
+  state got_null = false
+
+  pub on run -> bool {
+    let h = defer_reply()
+    done = h
+    let p = spawn Producer()
+    prod = p
+    let _ = p.ask(fetch(true), timeout: 1s, then: on_first)
+    h
+  }
+
+  on reply on_first(_id: req, res: Reply<Item?>) {
+    got_some = match res {
+      Reply::Ok(maybe) => match maybe {
+        null => false,
+        item => item.label == "hello" && item.code == 7,
+      },
+      _ => false,
+    }
+    if let p = prod {
+      let _ = p.ask(fetch(false), timeout: 1s, then: on_second)
+    }
+  }
+
+  on reply on_second(_id: req, res: Reply<Item?>) {
+    got_null = match res {
+      Reply::Ok(null) => true,
+      _ => false,
+    }
+    if let h = done {
+      done = null
+      let _ = h.reply(got_some && got_null)
+    }
+  }
+}
+
+test "ReplyTo<Struct?> coerces both non-null struct and null values" {
+  run_actor(Main)
+}
+"#;
+    let project = TempProject::new("deferred-opt", manifest, src);
+    let out = project.run_wings(&["test", "main.wings"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "wings test failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}
+
+#[test]
+fn actor_calling_more_than_64_managed_functions_compiles_and_runs() {
+    let manifest = json!({
+        "name": "rwr-many-fns",
+        "kind": "app",
+        "wings": env!("CARGO_PKG_VERSION"),
+        "entry": "main.wings",
+        "start": "Main"
+    });
+    let mut src = String::new();
+    for i in 0..80 {
+        src.push_str(&format!("fn f{i}(x: int) -> int => x + 1\n"));
+    }
+    src.push_str("actor Main {\n  pub on run -> bool {\n    var acc = 0\n");
+    for i in 0..80 {
+        src.push_str(&format!("    acc = f{i}(acc)\n"));
+    }
+    src.push_str(
+        "    acc == 80\n  }\n}\n\ntest \"80 managed pure functions\" {\n  run_actor(Main)\n}\n",
+    );
+    let project = TempProject::new("many-fns", manifest, &src);
+    let out = project.run_wings(&["test", "main.wings"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "wings test failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+}

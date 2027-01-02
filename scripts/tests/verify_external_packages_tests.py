@@ -42,10 +42,12 @@ class VerifyExternalPackagesTests(unittest.TestCase):
             self.assertEqual(bad["status"], "archive_mismatch")
             self.assertEqual(len(bad["errors"]), 1)
 
-    def test_pinned_baseline_covers_all_nine_libs_and_examples(self):
-        self.assertEqual(len(ext.PINNED_REPOS), 10)
+    def test_pinned_baseline_covers_all_external_repos(self):
+        self.assertEqual(len(ext.PINNED_REPOS), 14)
         for lib in ext.SEVEN_CHECK_LIBS:
             self.assertIn(lib, ext.PINNED_REPOS)
+        for extra in ("wings-http", "wings-sqlite", "wings-live", "wings-examples", "wings-redis", "wings-pg", "wings-vscode"):
+            self.assertIn(extra, ext.PINNED_REPOS)
 
 
 if __name__ == "__main__":
