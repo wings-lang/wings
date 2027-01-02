@@ -79,11 +79,13 @@ pub use heap::{
     HeapTableBreakdown, MAX_RECORDS as MAX_HEAP_RECORDS, OverflowSnapshot, RecordHeap,
     RecordLayout, RecordValue, RootFrame, ShadowRoots,
 };
+pub use host::config::{CONFIG_CAPABILITY, ConfigCapability};
 pub use host::hostcall::{
     CapabilityGrant, ClockCapability, HostCapability, HostCapabilityRegistry, HostcallContext,
     HostcallError, HostcallResponse, MAX_HOSTCALL_PAYLOAD_BYTES,
 };
 pub use host::logging::{LOG_CAPABILITY, LogCapability};
+pub use host::random::{MAX_RANDOM_BYTES, RANDOM_CAPABILITY, RandomCapability};
 pub use host::store::{STORE_CAPABILITY, StoreCapability, StoreStats};
 pub use host::tcp_io::{OutboundTcpPolicy, TCP_IO_CAPABILITY};
 pub use host::tcp_listen::TCP_LISTEN_CAPABILITY;

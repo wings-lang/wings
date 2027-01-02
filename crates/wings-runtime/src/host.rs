@@ -1,10 +1,12 @@
 pub(crate) mod async_driver;
+pub(crate) mod config;
 pub(crate) mod drivers;
 pub(crate) mod hostcall;
 pub(crate) mod io_buf;
 pub(crate) mod logging;
 pub(crate) mod net_runtime;
 pub(crate) mod port;
+pub(crate) mod random;
 pub(crate) mod store;
 pub(crate) mod tcp_io;
 pub(crate) mod tcp_listen;

@@ -18,6 +18,10 @@ fn driver_for_and_linked_drivers_cover_all_capabilities_and_listeners() {
     assert_eq!(driver_for("clock.now_ms", false), Some("clock"));
     assert_eq!(driver_for("clock.monotonic_ms", false), Some("clock"));
     assert_eq!(driver_for("clock.now_ms", true), None);
+    assert_eq!(driver_for("rand.bytes", false), Some("random"));
+    assert_eq!(driver_for("rand.bytes", true), None);
+    assert_eq!(driver_for("config.get", false), Some("config"));
+    assert_eq!(driver_for("config.get", true), None);
     assert_eq!(driver_for("log.json", true), Some("log"));
     assert_eq!(driver_for("log.json", false), None);
     assert_eq!(driver_for("port.sqlite", true), Some("ports"));
@@ -29,6 +33,8 @@ fn driver_for_and_linked_drivers_cover_all_capabilities_and_listeners() {
         ("io.tcp", true),
         ("io.store", true),
         ("clock.now_ms", false),
+        ("rand.bytes", false),
+        ("config.get", false),
         ("log.json", true),
         ("port.ext", true),
         ("custom.ignored", false),
@@ -36,7 +42,9 @@ fn driver_for_and_linked_drivers_cover_all_capabilities_and_listeners() {
     let http_drivers = linked_drivers(caps, Some(Listener::Http));
     assert_eq!(
         http_drivers,
-        BTreeSet::from(["clock", "http", "log", "outbound", "ports", "store"])
+        BTreeSet::from([
+            "clock", "config", "http", "log", "outbound", "ports", "random", "store"
+        ])
     );
 
     let tcp_drivers = linked_drivers([("io.tcp.listen", true)], Some(Listener::Tcp));

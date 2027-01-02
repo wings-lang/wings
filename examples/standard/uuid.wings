@@ -1,0 +1,10 @@
+// RFC 4122 version 4 UUID formatter from 16 random bytes (e.g. from `rand.bytes`).
+
+pub fn uuid_v4(raw: bytes) -> str? {
+  if raw.len() != 16 { return null }
+  let b6 = (raw.at(6) & 15) | 64
+  let b8 = (raw.at(8) & 63) | 128
+  let patched = raw.set(6, b6).set(8, b8)
+  let hex = patched.to_hex()
+  hex[0..8] + "-" + hex[8..12] + "-" + hex[12..16] + "-" + hex[16..20] + "-" + hex[20..32]
+}

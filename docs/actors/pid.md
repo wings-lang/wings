@@ -36,7 +36,7 @@ actor UserService(store: pid<UserStore>) {
 }
 ```
 
-`service` contracts are matched by resolved declaration identity across modules (`pub service` / `import`), never by name string or structural duck typing. In v1, `pid<Service>` is supported in actor constructor parameters, actor state, constructor forwarding, and `.tell` / `.ask` calls; it cannot be nullable, compared with `==` / `!=`, stored in collections/records, or sent as a message argument or reply.
+`service` contracts are matched by resolved declaration identity across modules (`pub service` / `import`), never by name string or structural duck typing. `pid<Service>` supports actor constructor parameters, actor state, constructor forwarding, nullable `pid<Service>?` (with `null`, `== null`/`!= null`, `if let`, `let ... else`, `??`), actor-local `struct` fields, `map<K, pid<Service>>` values, and `.tell` / `.ask` calls on contract messages; it cannot be compared with another `pid<Service>` via `==` / `!=`, used as a map key, placed in lists/tuples/enums, or sent across actor messages or replies.
 
 ## Lifetime
 

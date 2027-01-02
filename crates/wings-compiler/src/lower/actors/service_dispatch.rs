@@ -24,24 +24,79 @@ pub(crate) struct ServiceAskSpec<'a> {
 }
 
 impl Lowerer<'_> {
-    pub(crate) fn lower_spawn_arg(&mut self, arg: &Expr) -> Result<Register, String> {
-        let reg = self.expression(arg)?;
+    pub(crate) fn wrap_service_injection(
+        &mut self,
+        span: Span,
+        reg: Register,
+    ) -> Result<Register, String> {
         let Some((service_name, concrete_actor)) = self
             .service_injections
-            .and_then(|map| map.get(&(self.source, arg.span)))
+            .and_then(|map| map.get(&(self.source, span)))
+            .cloned()
         else {
             return Ok(reg);
         };
         let tag = self
             .service_plan
             .ok_or("missing service dispatch plan")?
-            .tag_for(service_name, concrete_actor)?;
-        let schema = schema::ensure_service_pid_record(&mut self.schemas)?;
+            .tag_for(&service_name, &concrete_actor)?;
+        let svc_schema = schema::ensure_service_pid_record(&mut self.schemas)?;
+        let optional_source = self
+            .optional_service_injections
+            .is_some_and(|set| set.contains(&(self.source, span)));
+        if optional_source {
+            let opt_ty = schema::ensure_opt_record(
+                ValueType::RecordRef(svc_schema),
+                &mut self.schemas,
+                &mut self.opt_schemas,
+            )?;
+            let ValueType::RecordRef(opt_schema) = opt_ty else {
+                unreachable!();
+            };
+            let null_pid = self.push(ValueType::Pid, Operation::NullPid)?;
+            let is_null = self.push(
+                ValueType::Bool,
+                Operation::Compare(Comparison::Equal, reg, null_pid),
+            )?;
+            return self.lower_branch_with(
+                is_null,
+                &[],
+                |this| {
+                    let f = this.push(ValueType::Bool, Operation::Constant(0))?;
+                    let default_svc = this.default_value_for(ValueType::RecordRef(svc_schema))?;
+                    this.push(
+                        opt_ty,
+                        Operation::RecordNew {
+                            schema: opt_schema,
+                            arguments: vec![f, default_svc],
+                        },
+                    )
+                },
+                |this| {
+                    let t = this.push(ValueType::Bool, Operation::Constant(1))?;
+                    let tag_reg = this.push(ValueType::Int, Operation::Constant(tag))?;
+                    let svc_reg = this.push(
+                        ValueType::RecordRef(svc_schema),
+                        Operation::RecordNew {
+                            schema: svc_schema,
+                            arguments: vec![reg, tag_reg],
+                        },
+                    )?;
+                    this.push(
+                        opt_ty,
+                        Operation::RecordNew {
+                            schema: opt_schema,
+                            arguments: vec![t, svc_reg],
+                        },
+                    )
+                },
+            );
+        }
         let tag_reg = self.push(ValueType::Int, Operation::Constant(tag))?;
         self.push(
-            ValueType::RecordRef(schema),
+            ValueType::RecordRef(svc_schema),
             Operation::RecordNew {
-                schema,
+                schema: svc_schema,
                 arguments: vec![reg, tag_reg],
             },
         )

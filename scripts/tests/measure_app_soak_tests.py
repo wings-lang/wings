@@ -161,6 +161,24 @@ class MeasureAppSoakTests(unittest.TestCase):
         self.assertEqual(sids[10:20], [2] * 10)
         self.assertEqual(sids[20:25], [3] * 5)
 
+    def test_detect_open_fds_leak_and_pass_stable_fds(self):
+        stable = [
+            {"rss_bytes": 10_000_000, "allocator_requested_bytes": 2_000_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 1, "queued_messages": 0, "open_fds": 24},
+            {"rss_bytes": 10_100_000, "allocator_requested_bytes": 2_010_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 1, "queued_messages": 0, "open_fds": 25},
+            {"rss_bytes": 10_050_000, "allocator_requested_bytes": 2_005_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 1, "queued_messages": 0, "open_fds": 24},
+        ]
+        drift, issues = soak.analyze_memory_drift(stable)
+        self.assertEqual(issues, [])
+        self.assertEqual(drift["open_fds"]["net_delta"], 0)
+
+        leaking = [
+            {"rss_bytes": 10_000_000, "allocator_requested_bytes": 2_000_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 1, "queued_messages": 0, "open_fds": 20},
+            {"rss_bytes": 10_000_000, "allocator_requested_bytes": 2_000_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 1, "queued_messages": 0, "open_fds": 28},
+            {"rss_bytes": 10_000_000, "allocator_requested_bytes": 2_000_000, "requests_active": 0, "requests_ready": 0, "host_io_inflight": 1, "queued_messages": 0, "open_fds": 36},
+        ]
+        _, leak_issues = soak.analyze_memory_drift(leaking)
+        self.assertTrue(any("open_fds" in i for i in leak_issues), leak_issues)
+
 
 if __name__ == "__main__":
     unittest.main()

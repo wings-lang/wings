@@ -51,6 +51,8 @@ installer!(wings_link_outbound, outbound);
 installer!(wings_link_inbound, inbound);
 installer!(wings_link_store, storage);
 installer!(wings_link_clock, time);
+installer!(wings_link_random, random);
+installer!(wings_link_config, config);
 installer!(wings_link_log, logging);
 installer!(wings_link_ports, ports);
 installer!(wings_link_http, http_listener);

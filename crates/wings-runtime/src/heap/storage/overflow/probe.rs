@@ -12,7 +12,7 @@ use crate::heap::{Schema, Slot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OverflowSnapshot {
-    /// Actual slab/pool entry width in bytes (0, 16, 48, or 112).
+    /// Actual slab/pool entry width in bytes (0, 16, 48, or 240).
     pub actual_entry_bytes: u64,
     /// Total entry capacity currently allocated.
     pub capacity: usize,
@@ -30,7 +30,7 @@ pub struct OverflowSnapshot {
     pub live_small_needed: usize,
     /// Live entries needing Full (5..=8 total fields, 48 B).
     pub live_full_needed: usize,
-    /// Live entries needing Large (9..=16 total fields, 112 B).
+    /// Live entries needing Large (9..=32 total fields, 240 B).
     pub live_large_needed: usize,
 }
 

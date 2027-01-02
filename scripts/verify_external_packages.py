@@ -23,16 +23,20 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SIBLINGS = ROOT.parent
 
 PINNED_REPOS = {
-    "wings-http": "3f5dbce",
-    "wings-sqlite": "80f118a",
-    "wings-journal": "cf65489",
-    "wings-log": "5534f2e",
-    "wings-metrics": "d7b75bd",
-    "wings-json": "3578dab",
-    "wings-time": "d68731f",
-    "wings-url": "bf2b385",
-    "wings-web": "ed785c5",
-    "wings-examples": "0b0931a",
+    "wings-http": "f236765",
+    "wings-sqlite": "5d8e48d",
+    "wings-journal": "3d19347",
+    "wings-log": "992a5d6",
+    "wings-metrics": "6d9daaf",
+    "wings-json": "2cf63e9",
+    "wings-time": "faa1c6b",
+    "wings-url": "3f7d8d7",
+    "wings-web": "9019705",
+    "wings-live": "0521597",
+    "wings-examples": "af357db",
+    "wings-redis": "922452e",
+    "wings-pg": "e2b62d8",
+    "wings-vscode": "e3577be",
 }
 
 SEVEN_CHECK_LIBS = [
@@ -470,10 +474,24 @@ def main(argv=None) -> int:
             verify_script_suite("wings-sqlite", args.siblings_dir / "wings-sqlite/verify.py", child_env)
         )
         report["suites"].append(
+            verify_script_suite("wings-redis", args.siblings_dir / "wings-redis/verify.py", child_env)
+        )
+        report["suites"].append(
+            verify_script_suite("wings-pg", args.siblings_dir / "wings-pg/verify.py", child_env)
+        )
+        report["suites"].append(
             verify_script_suite("rooms", examples_dir / "scripts/verify_rooms.py", child_env, timeout=180)
         )
         report["suites"].append(
             verify_script_suite("agent", examples_dir / "scripts/verify_agent.py", child_env, timeout=180)
+        )
+        report["suites"].append(
+            verify_script_suite(
+                "webhook-gateway",
+                examples_dir / "scripts/verify_webhook_gateway.py",
+                child_env,
+                timeout=180,
+            )
         )
 
     encoded = json.dumps(report, indent=2)

@@ -33,6 +33,8 @@ import tempfile
 import threading
 import time
 
+import soak_gateway_workload as gw_soak
+
 ROOT = Path(__file__).resolve().parent.parent
 
 TIERS = {
@@ -127,6 +129,28 @@ def read_pss_bytes(pid: int) -> tuple[int | None, str]:
     return None, "os:unavailable"
 
 
+def read_open_fds(pid: int) -> tuple[int | None, str]:
+    """Return total open file descriptor count and explicit measurement source."""
+    fd_dir = Path(f"/proc/{pid}/fd")
+    if fd_dir.is_dir():
+        try:
+            return sum(1 for _ in fd_dir.iterdir()), "os:proc_fd"
+        except OSError:
+            return None, "os:proc_fd_unreadable"
+    if sys.platform == "darwin":
+        res = subprocess.run(
+            ["lsof", "-nP", "-p", str(pid)],
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        if res.returncode == 0:
+            lines = [ln for ln in res.stdout.splitlines()[1:] if ln.strip()]
+            return len(lines), "os:lsof_fds"
+        return None, "os:lsof_unavailable"
+    return None, "os:unavailable"
+
+
 def read_tcp_connections(pid: int) -> tuple[int | None, str]:
     """Return established/open TCP socket count and explicit measurement source."""
     if sys.platform == "darwin":
@@ -157,6 +181,22 @@ def fetch_metrics(host: str, port: int, timeout: float = 5.0, token: str | None 
         if resp.status != 200:
             raise RuntimeError(f"GET /metrics returned {resp.status}: {body!r}")
         return json.loads(body)
+    finally:
+        conn.close()
+
+
+def fetch_info(host: str, port: int, timeout: float = 5.0, token: str | None = None) -> dict | None:
+    conn = HTTPConnection(host, port, timeout=timeout)
+    try:
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        conn.request("GET", "/info", headers=headers)
+        resp = conn.getresponse()
+        body = resp.read()
+        if resp.status != 200:
+            return None
+        return json.loads(body)
+    except Exception:
+        return None
     finally:
         conn.close()
 
@@ -195,6 +235,7 @@ def extract_sample(
         rss_source = "runtime:process_rss_bytes"
     pss_bytes, pss_source = read_pss_bytes(pid)
     conn_count, conn_source = read_tcp_connections(pid)
+    open_fds, fd_source = read_open_fds(pid)
     return {
         "t_s": round(timestamp_s, 3),
         "rss_bytes": int(rss_bytes),
@@ -218,6 +259,8 @@ def extract_sample(
         "live_sessions": live_sessions,
         "active_connections": conn_count,
         "connection_source": conn_source,
+        "open_fds": open_fds,
+        "fd_source": fd_source,
     }
 
 
@@ -229,6 +272,7 @@ def wait_until_drained(
     timeout_s: float = 10.0,
     admin_token: str | None = None,
     live_sessions: int | None = None,
+    expected_idle_host_io: int = 0,
 ) -> dict:
     """Poll admin /metrics until runtime queues, requests, and host I/O are actually drained."""
     deadline = time.monotonic() + timeout_s
@@ -244,9 +288,9 @@ def wait_until_drained(
         ingress_idle = sample["ingress_replies_active"] in (None, 0)
         if (
             sample["queued_messages"] == 0
-            and sample["requests_active"] == 0
+            and sample["requests_active"] <= expected_idle_host_io
             and sample["requests_ready"] == 0
-            and sample["host_io_inflight"] == 0
+            and sample["host_io_inflight"] <= expected_idle_host_io
             and sample["active_actors"] == 0
             and ingress_idle
         ):
@@ -363,6 +407,28 @@ def analyze_memory_drift(
             issues.append(
                 f"{mem_field} low-watermark rose by {low_watermark_growth:.1%} "
                 f"across halves ({early_low} -> {late_low})"
+            )
+
+    if all(b.get("open_fds") is not None for b in drain_baselines):
+        fd_seq = [int(b["open_fds"]) for b in drain_baselines]
+        pw_fds = [int(b["open_fds"]) for b in post_warmup]
+        fd_delta = pw_fds[-1] - pw_fds[0]
+        fd_slope = _linear_slope(pw_fds)
+        fd_tol = max(4, int(max(pw_fds[0], 1) * memory_tolerance_ratio))
+        summary["open_fds"] = {
+            "first": fd_seq[0],
+            "post_warmup_first": pw_fds[0],
+            "last": fd_seq[-1],
+            "min": min(fd_seq),
+            "max": max(fd_seq),
+            "net_delta": fd_delta,
+            "slope_fds_per_round": round(fd_slope, 2),
+        }
+        if len(fd_seq) >= 3 and all(fd_seq[i] < fd_seq[i + 1] for i in range(len(fd_seq) - 1)) and (fd_seq[-1] - fd_seq[0]) > fd_tol:
+            issues.append(f"open_fds grew monotonically: {fd_seq[0]} -> {fd_seq[-1]}")
+        elif len(pw_fds) >= 3 and fd_slope > 0 and fd_delta > fd_tol:
+            issues.append(
+                f"open_fds post-warmup trend grew by +{fd_delta} (slope={fd_slope:.2f}/round, {pw_fds[0]} -> {pw_fds[-1]})"
             )
 
     return summary, issues
@@ -815,6 +881,8 @@ def run_soak(
     room_count: int = 8,
     room_capacity: int = 16,
     agent_service_url: str | None = None,
+    gateway_port: int | None = None,
+    gateway_secret: bytes | None = None,
     memory_tolerance_ratio: float = 0.25,
 ) -> dict:
     cfg = TIERS[tier]
@@ -827,6 +895,11 @@ def run_soak(
         prepare_rooms_workload(host, port, room_count, room_capacity)
     elif workload == "agent" and not agent_service_url:
         raise ValueError("--agent-service-url is required for agent workload when not managed")
+    elif workload == "gateway":
+        if gateway_port is None:
+            gateway_port = gw_soak.prepare_gateway_workload(host, port)
+        if gateway_secret is None:
+            gateway_secret = b"whsec_soak_gateway_secret"
 
     time.sleep(cfg["warmup_s"])
     initial_metrics = fetch_metrics(metrics_host, metrics_port, token=admin_token)
@@ -861,6 +934,16 @@ def run_soak(
                 room_count,
                 round_idx,
                 agent_state=agent_state,
+            )
+        elif workload == "gateway":
+            workers, stats, hist = gw_soak.run_gateway_round(
+                host,
+                gateway_port,
+                gateway_secret,
+                stop_load,
+                concurrency,
+                rate_rps,
+                BoundedLatencyHistogram,
             )
         elif workload == "probe" and probe_path:
             workers, stats, hist = run_probe_round(
@@ -904,6 +987,7 @@ def run_soak(
                 timeout_s=drain_timeout_s,
                 admin_token=admin_token,
                 live_sessions=live_sessions,
+                expected_idle_host_io=1 if workload == "gateway" else 0,
             )
         )
 
@@ -937,6 +1021,12 @@ def run_soak(
                 f"(success_rate={rnd['success_rate']:.4f})"
             )
 
+    recent_faults = None
+    if issues:
+        info = fetch_info(metrics_host, metrics_port, token=admin_token)
+        if isinstance(info, dict):
+            recent_faults = info.get("recent_faults")
+
     return {
         "tier": tier,
         "workload": workload,
@@ -952,6 +1042,7 @@ def run_soak(
         "samples": samples,
         "drain_baselines": drain_baselines,
         "memory_drift": memory_drift,
+        "recent_faults": recent_faults,
         "issues": issues,
         "passed": len(issues) == 0,
     }
@@ -1021,7 +1112,15 @@ def _run_once(args: argparse.Namespace) -> dict:
                 if args.workload == "agent" and not args.agent_service_url
                 else None
             )
+            gateway_ctx = (
+                gw_soak.local_gateway_backends()
+                if args.workload == "gateway"
+                else None
+            )
             service_url = args.agent_service_url
+            gateway_info = None
+            env = dict(os.environ)
+            env["WINGS_DRAIN_REPORT_PATH"] = str(drain_path)
             if service_ctx is not None:
                 service_url, service_port = service_ctx.__enter__()
                 store_dir = args.store_dir or (Path(tmp) / "store")
@@ -1032,12 +1131,30 @@ def _run_once(args: argparse.Namespace) -> dict:
                     "--tcp-allow", f"127.0.0.1:{service_port}",
                     "--store-dir", str(store_dir),
                 ])
+            elif gateway_ctx is not None:
+                gateway_info = gateway_ctx.__enter__()
+                env["WEBHOOK_SECRET"] = gateway_info["secret"].decode("ascii")
+                env["UPSTREAM_AI_URL"] = gateway_info["ai_url"]
+                env["REDIS_ADDR"] = gateway_info["redis_addr"]
+                env["REDIS_PASS"] = gateway_info["redis_pass"]
+                cmd.extend([
+                    "--drain-timeout-secs", "5",
+                    "--config-env", "WEBHOOK_SECRET,UPSTREAM_AI_URL,REDIS_ADDR,REDIS_PASS",
+                    "--host-io", "io.tcp,io.tcp.listen,clock.now_ms,clock.monotonic_ms,rand.bytes",
+                    "--tcp-allow", f"127.0.0.1:{gateway_info['ai_port']},127.0.0.1:{gateway_info['redis_port']}",
+                    "--heap-records", "2048",
+                    "--spawn-heap", "EventHub=2048",
+                    "--spawn-heap", "GatewayShard=2048",
+                    "--spawn-heap", "TaskWorker=1024",
+                    "--spawn-heap", "StreamClient=1024",
+                    "--spawn-heap", "RedisClient=1024",
+                ])
             elif args.store_dir:
                 args.store_dir.mkdir(parents=True, exist_ok=True)
                 cmd.extend(["--store-dir", str(args.store_dir)])
-            env = dict(os.environ)
-            env["WINGS_DRAIN_REPORT_PATH"] = str(drain_path)
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+            rpc_host = None
+            rpc_port = None
             try:
                 line = proc.stdout.readline()
                 if not line:
@@ -1046,6 +1163,7 @@ def _run_once(args: argparse.Namespace) -> dict:
                 announced = json.loads(line)
                 addr = announced["listening"].removeprefix("http://")
                 host, port_s = addr.rsplit(":", 1)
+                rpc_host, rpc_port = host, int(port_s)
                 admin_addr = announced["admin"].removeprefix("http://")
                 admin_host, admin_port_s = admin_addr.rsplit(":", 1)
                 report = run_soak(
@@ -1065,13 +1183,19 @@ def _run_once(args: argparse.Namespace) -> dict:
                     room_count=args.room_count,
                     room_capacity=args.room_capacity,
                     agent_service_url=service_url,
+                    gateway_secret=gateway_info["secret"] if gateway_info else None,
                     memory_tolerance_ratio=args.memory_tolerance_ratio,
                 )
             finally:
+                if args.workload == "gateway" and rpc_host and rpc_port:
+                    gw_soak.stop_gateway_workload(rpc_host, rpc_port)
+                    time.sleep(0.1)
                 proc.terminate()
                 proc.wait(timeout=10)
                 if service_ctx is not None:
                     service_ctx.__exit__(None, None, None)
+                if gateway_ctx is not None:
+                    gateway_ctx.__exit__(None, None, None)
             expected_timers = (
                 args.expected_pending_timers
                 if args.expected_pending_timers is not None
@@ -1134,7 +1258,7 @@ def main(argv=None) -> int:
     parser.add_argument("--admin-token", default=os.environ.get("WINGS_ADMIN_TOKEN"))
     parser.add_argument("--pid", type=int, default=None)
     parser.add_argument("--tier", choices=tuple(TIERS.keys()), default="smoke")
-    parser.add_argument("--workload", choices=("probe", "rooms", "agent", "external"), default="probe")
+    parser.add_argument("--workload", choices=("probe", "rooms", "agent", "gateway", "external"), default="probe")
     parser.add_argument("--agent-service-url", default=None)
     parser.add_argument("--store-dir", type=Path, default=None)
     parser.add_argument("--probe-path", default=None)

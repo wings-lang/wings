@@ -320,3 +320,51 @@ fn message_transfer_budget_flags_validate_bounds_and_defaults() {
         assert!(parse(&account, &[base, bad].concat()).is_err());
     }
 }
+
+#[test]
+fn random_and_config_flags_validate_allowlists_and_denylists() {
+    let (_, _, account) = accounts();
+    let base: &[&[u8]] = &[b"serve", b"--trusted", b"bundle"];
+    let run: &[&[u8]] = &[b"run", b"--trusted", b"artifact"];
+
+    let rand_ok = parse(&account, &[base, &[b"--host-io", b"rand.bytes"]].concat()).unwrap();
+    assert!(matches!(
+        rand_ok.command(),
+        Command::Serve { host_io, .. } if host_io == &["rand.bytes"]
+    ));
+
+    let cfg_ok = parse(
+        &account,
+        &[
+            base,
+            &[b"--config-env", b"APP_KEY, DB_URL"],
+            &[b"--secrets-dir", b"/run/secrets"],
+        ]
+        .concat(),
+    )
+    .unwrap();
+    assert!(matches!(
+        cfg_ok.command(),
+        Command::Serve {
+            config_env: Some(keys),
+            secrets_dir: Some(dir),
+            ..
+        } if keys == &["APP_KEY", "DB_URL"] && dir == "/run/secrets"
+    ));
+
+    for bad in [
+        [run, &[b"--config-env", b"APP_KEY"]].concat(),
+        [run, &[b"--secrets-dir", b"/run/secrets"]].concat(),
+        [base, &[b"--config-env", b""]].concat(),
+        [base, &[b"--config-env", b"WINGS_ADMIN_TOKEN"]].concat(),
+        [base, &[b"--config-env", b"wings_admin_extra"]].concat(),
+        [base, &[b"--config-env", b"A,A"]].concat(),
+        [base, &[b"--config-env", b"BAD/KEY"]].concat(),
+        [base, &[b"--config-env", b".HIDDEN"]].concat(),
+        [base, &[b"--config-env", b"A"], &[b"--config-env", b"B"]].concat(),
+        [base, &[b"--secrets-dir", b"/a"], &[b"--secrets-dir", b"/b"]].concat(),
+        [base, &[b"--secrets-dir", b""]].concat(),
+    ] {
+        assert!(parse(&account, &bad).is_err());
+    }
+}

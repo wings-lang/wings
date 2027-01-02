@@ -236,11 +236,28 @@ fn lower_actor(
     let init_expanded = init_source_params
         .iter()
         .any(|(_, ty)| matches!(ty, ValueType::RecordRef(_)));
+    let actor_init_sema_types: HashMap<String, Vec<Type>> = analysis
+        .parsed
+        .program
+        .actors
+        .iter()
+        .zip(&analysis.actor_tables)
+        .map(|(a, t)| {
+            (
+                a.name.text.clone(),
+                t.init_parameters.iter().map(|(_, ty)| ty.clone()).collect(),
+            )
+        })
+        .collect();
     let mut init_lowerer = Lowerer {
         source: analysis.sources.actors[actor_idx],
         functions: functions.clone(),
         schemas: std::mem::take(&mut schemas),
         opt_schemas: std::mem::take(&mut opt_schemas),
+        service_injections: Some(&analysis.service_injections),
+        optional_service_injections: Some(&analysis.optional_service_injections),
+        actor_init_sema_types: Some(&actor_init_sema_types),
+        service_plan: Some(service_plan),
         optional_expr_types: Some(&analysis.optional_expr_types),
         list_elem_types: Some(&analysis.list_elem_types),
         map_types: Some(&analysis.map_types),
@@ -336,6 +353,8 @@ fn lower_actor(
             target_actors: Some(&analysis.target_actors),
             target_services: Some(&analysis.target_services),
             service_injections: Some(&analysis.service_injections),
+            optional_service_injections: Some(&analysis.optional_service_injections),
+            actor_init_sema_types: Some(&actor_init_sema_types),
             service_plan: Some(service_plan),
             optional_expr_types: Some(&analysis.optional_expr_types),
             list_elem_types: Some(&analysis.list_elem_types),

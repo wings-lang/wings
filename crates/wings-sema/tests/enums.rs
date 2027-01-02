@@ -122,34 +122,37 @@ fn enum_variant_and_payload_slot_counts_are_bounded() {
         "T019",
         "enum variant count exceeds 16",
     );
-    // 15 fields in one variant are accepted
-    let fields = (0..15)
+    // 31 fields in one variant are accepted
+    let fields = (0..31)
         .map(|i| format!("f{i}: int"))
         .collect::<Vec<_>>()
         .join(", ");
     checked(&format!(
         "enum E {{ Wide({fields}) }} actor P {{ on ping {{}} }}"
     ));
-    // 16 fields in one variant are rejected
-    let fields = (0..16)
+    // 32 fields in one variant are rejected
+    let fields = (0..32)
         .map(|i| format!("f{i}: int"))
         .collect::<Vec<_>>()
         .join(", ");
     assert_error(
         &format!("enum E {{ Wide({fields}) }} actor P {{ on ping {{}} }}"),
         "T019",
-        "enum variant field count exceeds 15",
+        "enum variant field count exceeds 31",
     );
+    let positional = (0..32).map(|_| "int").collect::<Vec<_>>().join(", ");
     assert_error(
-        "enum E { Wide(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int) } actor P { on ping {} }",
+        &format!("enum E {{ Wide({positional}) }} actor P {{ on ping {{}} }}"),
         "T019",
-        "enum variant field count exceeds 15",
+        "enum variant field count exceeds 31",
     );
     // merged payload slots across distinct types are bounded too
+    let sixteen_ints = (0..16).map(|_| "int").collect::<Vec<_>>().join(", ");
+    let sixteen_strs = (0..16).map(|_| "str").collect::<Vec<_>>().join(", ");
     assert_error(
-        "enum E { A(int, int, int, int, int, int, int, int), B(str, str, str, str, str, str, str, str) } actor P { on ping {} }",
+        &format!("enum E {{ A({sixteen_ints}), B({sixteen_strs}) }} actor P {{ on ping {{}} }}"),
         "T019",
-        "merged payload slots exceed 15",
+        "merged payload slots exceed 31",
     );
     // shared types share merged slots, so this stays within the budget
     checked("enum E { A(int, int, int, int), B(int, int, int) } actor P { on ping {} }");

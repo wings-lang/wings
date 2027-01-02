@@ -196,16 +196,43 @@ actor UserService(store: pid<UserStore>) {
         "expected pid<MemoryStore>, found pid<UserStore>",
     );
 
-    // Disallowed v1 positions: nullable, list, message param, equality.
-    assert_error_contains(
-        "service S { pub on ping }\nactor A { state s: pid<S>? = null }",
-        "T002",
-        "cannot be optional",
+    // Supported positions: nullable pid<S>?, struct fields, and map values.
+    let usable = analyze(
+        r#"
+service S { pub on ping }
+struct Deps { primary: pid<S>, backup: pid<S>? }
+actor A {
+  state s: pid<S>? = null
+  state m: map<str, pid<S>> = #{}
+  on check_null -> bool => s == null
+}
+"#,
     );
+    assert!(
+        usable.diagnostics.is_empty(),
+        "unexpected diagnostics: {:?}",
+        usable.diagnostics
+    );
+    // Structs containing pid<S> remain non-transferable across message boundaries.
+    assert_error_contains(
+        r#"
+service S { pub on ping }
+struct Deps { primary: pid<S> }
+actor A { pub on take(d: Deps) {} }
+"#,
+        "T011",
+        "not supported in message parameters",
+    );
+    // Disallowed positions: list, map key, message param, equality.
     assert_error_contains(
         "service S { pub on ping }\nactor A { state s: [pid<S>] = [] }",
         "T002",
         "cannot be stored in a list",
+    );
+    assert_error_contains(
+        "service S { pub on ping }\nactor A { state m: map<pid<S>, int> = #{} }",
+        "T002",
+        "map key",
     );
     assert_error_contains(
         "service S { pub on ping }\nactor A { pub on take(s: pid<S>) {} }",

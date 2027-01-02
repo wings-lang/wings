@@ -208,9 +208,18 @@ fn parse_origin(value: &str) -> Option<(&str, &str)> {
 
 /// Validates framing and browser-facing request metadata in one pass.
 /// Duplicate semantics-bearing fields are rejected rather than coalesced.
+#[cfg(test)]
 pub(super) fn scan_http_request_headers<'a>(
     lines: impl Iterator<Item = &'a str>,
     initial_close: bool,
+) -> Result<HttpRequestHeaders<'a>, &'static str> {
+    scan_http_request_headers_with_limit(lines, initial_close, MAX_HTTP_BODY_BYTES)
+}
+
+fn scan_http_request_headers_with_limit<'a>(
+    lines: impl Iterator<Item = &'a str>,
+    initial_close: bool,
+    max_body_bytes: usize,
 ) -> Result<HttpRequestHeaders<'a>, &'static str> {
     let mut content_length: Option<usize> = None;
     let mut saw_close = false;
@@ -241,7 +250,7 @@ pub(super) fn scan_http_request_headers<'a>(
                     return Err("invalid or oversized Content-Length");
                 }
                 match val.parse::<usize>() {
-                    Ok(len) if len <= MAX_HTTP_BODY_BYTES => content_length = Some(len),
+                    Ok(len) if len <= max_body_bytes => content_length = Some(len),
                     _ => return Err("invalid or oversized Content-Length"),
                 }
             }
@@ -480,6 +489,15 @@ pub(super) fn parse_request_head<'a>(
     address: Option<SocketAddr>,
     cache: &mut Option<PostHead>,
 ) -> Result<Option<RequestHead<'a>>, HeadError> {
+    parse_request_head_with_limit(input, address, cache, MAX_HTTP_BODY_BYTES)
+}
+
+pub(super) fn parse_request_head_with_limit<'a>(
+    input: &'a [u8],
+    address: Option<SocketAddr>,
+    cache: &mut Option<PostHead>,
+    max_body_bytes: usize,
+) -> Result<Option<RequestHead<'a>>, HeadError> {
     use HeadError::{BadRequest, Forbidden, UnsupportedMediaType};
 
     if let Some(head) = cache
@@ -508,7 +526,9 @@ pub(super) fn parse_request_head<'a>(
     if !matches!(version, "HTTP/1.0" | "HTTP/1.1") {
         return Err(BadRequest("malformed HTTP request line"));
     }
-    let headers = scan_http_request_headers(lines, version == "HTTP/1.0").map_err(BadRequest)?;
+    let headers =
+        scan_http_request_headers_with_limit(lines, version == "HTTP/1.0", max_body_bytes)
+            .map_err(BadRequest)?;
     let address = address.ok_or(BadRequest("missing local socket address"))?;
     headers.validate_host(version, address).map_err(Forbidden)?;
     headers.validate_origin().map_err(Forbidden)?;

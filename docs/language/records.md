@@ -6,7 +6,7 @@ order: 7
 
 | Type | Description | Bounds & Semantics |
 |---|---|---|
-| `struct` | Top-level shared or actor-local record | Nominal typing; up to 32 schemas per actor and 16 fields per schema; supports named literals and `Struct { field: v, ..base }` functional updates |
+| `struct` | Top-level shared or actor-local record | Nominal typing; up to 32 schemas per actor and 32 fields per schema; supports named literals and `Struct { field: v, ..base }` functional updates |
 | `enum` | Algebraic data type (unit, tuple, named variants) | Nominal tagged union with exact GC root tracking; constructed via `Enum::Variant(...)` and destructured exhaustively with `match` |
 
 ## Update a record

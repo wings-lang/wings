@@ -105,7 +105,8 @@ fn build_compiles_shrink_wrapped_shadow_frames_across_fast_branches_loops_and_re
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn fail_never_type_builds_in_value_branches_and_match() {
@@ -144,7 +145,8 @@ fn fail_never_type_builds_in_value_branches_and_match() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn enum_state_messages_and_exhaustive_match_build_cleanly() {
@@ -185,7 +187,8 @@ fn enum_state_messages_and_exhaustive_match_build_cleanly() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn optional_types_if_let_and_coalesce_build_cleanly() {
@@ -219,7 +222,8 @@ fn optional_types_if_let_and_coalesce_build_cleanly() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn optional_coercion_survives_field_assignment_and_positional_structs() {
@@ -260,7 +264,8 @@ fn optional_coercion_survives_field_assignment_and_positional_structs() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn session_service_with_typed_reply_and_exit_reason_builds_bundle() {

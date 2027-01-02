@@ -409,6 +409,7 @@ pub struct Analysis {
     pub target_actors: HashMap<(SourceId, Span), String>,
     pub target_services: HashMap<(SourceId, Span), String>,
     pub service_injections: HashMap<(SourceId, Span), (String, String)>,
+    pub optional_service_injections: std::collections::HashSet<(SourceId, Span)>,
     pub services: std::collections::BTreeMap<String, crate::service_contract::ServiceContract>,
     pub actor_implements: std::collections::BTreeMap<String, Vec<String>>,
     pub optional_expr_types: HashMap<(SourceId, Span), Type>,

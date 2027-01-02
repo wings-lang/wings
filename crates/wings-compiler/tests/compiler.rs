@@ -128,7 +128,7 @@ fn rendered_diagnostics_include_one_based_utf16_positions_codes_and_paths() {
 #[test]
 fn build_does_not_emit_files_when_frontend_reports_errors() {
     let directory = Directory::new();
-    let states = (1..=17)
+    let states = (1..=33)
         .map(|index| format!("state s{index} = 0;"))
         .collect::<String>();
     let too_many_states = format!("actor P {{ {states} }}");
@@ -169,7 +169,8 @@ fn public_build_propagates_backend_frame_limit_rejections() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn sixteen_field_state_struct_and_tuple_build_cleanly() {
@@ -233,7 +234,8 @@ fn sixteen_field_state_struct_and_tuple_build_cleanly() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn v2_ergonomic_features_build_cleanly() {
@@ -287,7 +289,8 @@ fn v2_ergonomic_features_build_cleanly() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn multi_actor_bundle_and_recursive_functions_build_via_cli() {
@@ -311,11 +314,13 @@ fn multi_actor_bundle_and_recursive_functions_build_via_cli() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 // ---------------------------------------------------------------------------
 // Frontend robustness and diagnostic surface tests.

@@ -47,6 +47,8 @@ order: 3
 
 `GET /healthz` 检查 HTTP 服务是否存活。只有全部入口实例存活且调度器未进入排空状态时，`GET /readyz` 才返回 HTTP 200 和 `{"ready":true}`；否则返回 HTTP 503 和 `{"ready":false}`。就绪不保证邮箱还有空位。详细诊断路由（`/metrics`、`/faults`、`/info`）不在业务 `--http` 监听器上暴露，需按[指标与故障诊断](observability.md)通过独立 `--admin-http <ip:port>` 启用（非回环地址必须配置 `--admin-token` 或 `WINGS_ADMIN_TOKEN`）。
 
+`--drain-timeout-secs <1..=300>`（默认 `5` 秒，仅搭配 `--http` 或 `--tcp`）设置收到首个 `SIGINT` 或 `SIGTERM` 后的优雅排水窗口。首次收到信号后，监听器停止接入新连接，`/readyz` 立即翻为 `503`，网络分片继续完成在途请求直至清空或超时。排空期间再次收到 `SIGINT` / `SIGTERM` 会立即强制退出。
+
 TCP 和 HTTP 对每个故障入口分别计数，滚动 60 秒内最多重启 3 次。原有连接的后续请求会使用新入口。重启从初始状态开始，不重放请求。重启失败或超过上限后，该实例在服务重启前保持不可用，其他实例继续服务。标准输入不使用此监督策略。
 
 Actor 不可用（`actor_unavailable`）、请求表已满（`request_table_full`）或配额耗尽（`resource_exhausted`，包括邮箱已满）时，HTTP 返回 503。定时器与监控也会预留消息配额。handler 执行失败返回 500，重试写操作前应确认原请求的副作用。
@@ -61,13 +63,15 @@ wings-runtime serve --trusted target/session-bundle --tcp 127.0.0.1:9000 --rpc b
 
 `stdio` 是长驻 JSON Lines 会话：畸形 JSON、非法或未知 handler、背压、超时及 handler 失败都会针对当前输入行返回一条 `{"error": ...}`，随后继续处理下一行；stdin/stdout I/O 故障和本地资源初始化失败仍会终止进程。
 
-## 本地存储
+## 本地存储与配置注入
 
 使用 `--store-dir DIR` 向所有 Actor 授予[本地原子存储访问权限](hostcall.md)。应用需显式加载并恢复持久化状态，参见 [AI Agent 会话](../examples/agent.md)。仅靠入口监督不会恢复业务数据。
 
-## 长连接
+使用 `--config-env NAME` 和/或 `--secrets-dir DIR` 授予只读 [`config.get`](hostcall.md) 能力，以白名单方式注入环境变量与密钥文件。
 
-`wings-runtime serve` 和编入监听器的独立二进制都可以在启动时传 `--max-connections 65536 --idle-timeout-secs 300`，这里显式写出了默认值。两个参数都要求使用 `--http` 或 `--tcp`。所有网络分片共用连接上限。达到上限时，监听器会尝试返回 `server_busy`（HTTP 503），然后关闭新连接。空闲连接不占用 `--requests` 在途请求槽或 `--messages` 邮箱容量。
+## 长连接与 HTTP 载荷上限
+
+`wings-runtime serve` 和编入监听器的独立二进制都可以在启动时传 `--max-connections 65536 --idle-timeout-secs 300`，这里显式写出了默认值。两个参数都要求使用 `--http` 或 `--tcp`。使用 `--http` 时，可通过 `--http-max-body-bytes`（默认 64 KiB，最高 4 MiB）与 `--http-max-response-bytes`（默认 128 KiB，最高 4 MiB）放宽 HTTP 请求体与 JSON 响应上限；连接读写缓冲区仅在大请求期间按需扩容并在请求结束后自动收缩至 8 KiB 并退账，不抬高空闲连接内存基线。请求或回复携带大载荷时需同步调大 `--message-bytes`。所有网络分片共用连接上限。达到上限时，监听器会尝试返回 `server_busy`（HTTP 503），然后关闭新连接。空闲连接不占用 `--requests` 在途请求槽或 `--messages` 邮箱容量。
 
 空闲计时从接入开始，成功读写后重置，仅用于等待首帧或下一帧。半包未收齐和写入无进展仍按 30 秒超时，请求截止时间不变。每个分片每轮最多检查 128 条到期连接。实际回收可能比截止时间晚一个时钟刻度（250 毫秒），高负载时可能更久。资源要求见[配置与容量限制](limits.md)。
 

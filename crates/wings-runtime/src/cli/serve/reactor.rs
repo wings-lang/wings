@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use super::poller::{
     PollerEvent, ReactorPoller, TOKEN_LISTENER, TOKEN_REPLY_WAKE, TOKEN_SIGNAL_WAKE,
@@ -49,8 +49,9 @@ pub(super) struct ShardRunConfig<'a> {
     pub(super) handoff_rx: Option<&'a HandoffQueue>,
     pub(super) handoff_tx: &'a [Arc<HandoffQueue>],
     pub(super) connections: &'a Connections,
-    pub(super) stop_flag: &'a AtomicBool,
+    pub(super) stop_flag: &'a AtomicU8,
     pub(super) shard_stop: &'a AtomicBool,
+    pub(super) drain_deadline: &'a OnceLock<Instant>,
     pub(super) wake_fd: Option<libc::c_int>,
     pub(super) app_tenant: &'a ResourceAccount,
     pub(super) entry: Option<ShardEntry<'a>>,
@@ -74,6 +75,7 @@ pub(super) fn run_reactor_shard(cfg: ShardRunConfig<'_>) -> Result<(), String> {
         connections,
         stop_flag,
         shard_stop,
+        drain_deadline,
         wake_fd,
         app_tenant,
         entry,
@@ -93,6 +95,8 @@ pub(super) fn run_reactor_shard(cfg: ShardRunConfig<'_>) -> Result<(), String> {
         entry,
         handle: &handle,
         max_steps,
+        http_max_body_bytes: connections.limits.http_max_body_bytes as usize,
+        http_max_response_bytes: connections.limits.http_max_response_bytes as usize,
     };
     let mut poller = ReactorPoller::new()?;
     if let Some(l) = listener {
@@ -133,7 +137,7 @@ pub(super) fn run_reactor_shard(cfg: ShardRunConfig<'_>) -> Result<(), String> {
         if let Some(pipe) = reply_wake {
             pipe.begin_poll(wake_ready);
         }
-        if stop_flag.load(Ordering::Acquire)
+        if stop_flag.load(Ordering::Acquire) != SHUTDOWN_RUNNING
             || shard_stop.load(Ordering::Acquire)
             || handle.is_draining()
         {
@@ -275,11 +279,15 @@ pub(super) fn run_reactor_shard(cfg: ShardRunConfig<'_>) -> Result<(), String> {
     }
 
     if listener.is_some() {
+        let _ = drain_deadline.set(Instant::now() + connections.limits.drain_timeout());
         shard_stop.store(true, Ordering::Release);
         handle.begin_drain();
         for tx in handoff_tx {
             tx.wake();
         }
+    }
+    if let Some(fd) = wake_fd {
+        drain_wake_fd(fd);
     }
     if let Some(rx) = handoff_rx {
         rx.drain_into(&mut handoff_batch);
@@ -288,9 +296,15 @@ pub(super) fn run_reactor_shard(cfg: ShardRunConfig<'_>) -> Result<(), String> {
         }
     }
 
+    let deadline =
+        *drain_deadline.get_or_init(|| Instant::now() + connections.limits.drain_timeout());
     drain_shard_connections(
         &env,
         &connections.storage,
+        stop_flag,
+        wake_fd,
+        handoff_tx,
+        deadline,
         reply_wake,
         &mut io,
         &mut flush_queue,
@@ -299,17 +313,27 @@ pub(super) fn run_reactor_shard(cfg: ShardRunConfig<'_>) -> Result<(), String> {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drain_shard_connections(
     env: &DispatchEnv<'_>,
     storage: &ResourceAccount,
+    stop_flag: &AtomicU8,
+    wake_fd: Option<libc::c_int>,
+    handoff_tx: &[Arc<HandoffQueue>],
+    deadline: Instant,
     reply_wake: Option<&ReplyWakePipe<'_>>,
     io: &mut ReactorIoState,
     flush_queue: &mut FlushQueue,
     events: &mut Vec<PollerEvent>,
     mut local: Option<&mut wings_runtime::LocalWorker>,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + GRACEFUL_DRAIN_TIMEOUT;
     while !io.slab.is_empty() {
+        if stop_flag.load(Ordering::Acquire) >= SHUTDOWN_FORCE_EXIT {
+            for tx in handoff_tx {
+                tx.wake();
+            }
+            break;
+        }
         let drain_now = Instant::now();
         if drain_now >= deadline {
             break;
@@ -346,6 +370,11 @@ fn drain_shard_connections(
                     worker.poll_io(wait_timeout, |wait| io.poller.wait(wait, events));
                 } else {
                     io.poller.wait(wait_timeout, events);
+                }
+                if let Some(fd) = wake_fd
+                    && events.iter().any(|ev| ev.token == TOKEN_SIGNAL_WAKE)
+                {
+                    drain_wake_fd(fd);
                 }
             }
         }

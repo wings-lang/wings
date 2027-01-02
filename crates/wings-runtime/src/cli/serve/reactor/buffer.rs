@@ -129,18 +129,41 @@ impl ReactorConn {
     }
 
     pub(in crate::cli::serve) fn queue_bytes(&mut self, head: &[u8], body: &[u8]) {
+        let limit = self.max_write_buf();
         if !admit(
             &self.account,
             &mut self.write_buf,
             &mut self.write_charge,
             head.len().saturating_add(body.len()),
-            MAX_REACTOR_WRITE_BUF_BYTES,
+            limit,
         ) {
             self.set_close_after_write(true);
             return;
         }
         self.write_buf.extend_from_slice(head);
         self.write_buf.extend_from_slice(body);
+    }
+
+    pub(in crate::cli::serve) fn queue_http_json_bounded(
+        &mut self,
+        status: u16,
+        text: &str,
+        body: &[u8],
+        max_response_bytes: usize,
+        close: bool,
+        now: Instant,
+    ) {
+        if body.len() > max_response_bytes {
+            self.queue_http_json(
+                500,
+                "Internal Server Error",
+                b"{\"error\":\"response exceeds HTTP response size limit\"}\n",
+                close,
+                now,
+            );
+            return;
+        }
+        self.queue_http_json(status, text, body, close, now);
     }
 
     pub(in crate::cli::serve) fn queue_http_json(

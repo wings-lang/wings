@@ -876,6 +876,7 @@ dependencies = [
  "wings-project",
  "wings-sema",
  "wings-source",
+ "wings-stdlib",
  "wings-syntax",
 ]
 

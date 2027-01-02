@@ -41,6 +41,14 @@ impl Drivers {
         self.host.time();
     }
 
+    pub fn random(&mut self) {
+        self.host.random();
+    }
+
+    pub fn config(&mut self) {
+        self.host.config();
+    }
+
     pub fn logging(&mut self) {
         self.host.logging();
     }

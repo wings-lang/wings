@@ -104,7 +104,7 @@ impl Checker {
                                 ty_expr.span,
                             );
                         }
-                        if ty.contains_service_pid() {
+                        if self.type_contains_service_pid(&ty) {
                             self.error(
                                 "T019",
                                 "service pids cannot be stored in enum variants",
@@ -157,7 +157,7 @@ impl Checker {
                                 field.ty.span,
                             );
                         }
-                        if ty.contains_service_pid() {
+                        if self.type_contains_service_pid(&ty) {
                             self.error(
                                 "T019",
                                 "service pids cannot be stored in enum variants",

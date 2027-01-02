@@ -39,7 +39,7 @@ mod stmt;
 mod supervisor;
 mod types;
 
-pub const MAX_RECORD_FIELDS: usize = 16;
+pub const MAX_RECORD_FIELDS: usize = 32;
 
 pub use effects_summary::{
     EffectKind, EffectSite, ErrorPathKind, ErrorPathSite, HandlerEffectSummary, summarize_analysis,
@@ -169,6 +169,7 @@ fn analyze_parsed_with_context(
         target_actors: HashMap::new(),
         target_services: HashMap::new(),
         service_injections: HashMap::new(),
+        optional_service_injections: HashSet::new(),
         actor_targets: Default::default(),
         optional_expr_types: HashMap::new(),
         builtin_calls: HashMap::new(),
@@ -483,6 +484,7 @@ fn analyze_parsed_with_context(
         target_actors: checker.target_actors,
         target_services: checker.target_services,
         service_injections: checker.service_injections,
+        optional_service_injections: checker.optional_service_injections,
         services: checker.service_contracts,
         actor_implements: checker.actor_implements,
         optional_expr_types: checker.optional_expr_types,
@@ -526,6 +528,7 @@ struct Checker {
     target_actors: HashMap<(SourceId, Span), String>,
     target_services: HashMap<(SourceId, Span), String>,
     service_injections: HashMap<(SourceId, Span), (String, String)>,
+    optional_service_injections: HashSet<(SourceId, Span)>,
     actor_targets: std::collections::BTreeSet<String>,
     optional_expr_types: HashMap<(SourceId, Span), Type>,
     builtin_calls: HashMap<(SourceId, Span), &'static stdlib::Builtin>,

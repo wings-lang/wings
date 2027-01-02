@@ -85,7 +85,8 @@ fn cli_rejects_sources_above_the_frontend_size_limit() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn cli_build_emits_a_complete_artifact_and_refuses_to_replace_it() {
@@ -131,7 +132,8 @@ fn cli_build_reports_lowering_errors_without_creating_output() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn cli_build_does_not_invoke_external_cc_linker() {
@@ -155,7 +157,8 @@ fn cli_build_does_not_invoke_external_cc_linker() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn cli_reuses_cached_artifacts_for_unchanged_sources() {

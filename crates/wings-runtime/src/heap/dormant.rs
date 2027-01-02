@@ -164,7 +164,8 @@ fn pack_slots(
         end += ov.len();
     }
     let bytes = end * size_of::<u64>();
-    if bytes + size_of::<DormantHeap>() > size_of::<AotHeap>() {
+    let active_bytes = size_of::<AotHeap>() + overflow.map_or(0, <[u64]>::len) * size_of::<u64>();
+    if bytes + size_of::<DormantHeap>() > active_bytes {
         return None;
     }
     let scratch = account

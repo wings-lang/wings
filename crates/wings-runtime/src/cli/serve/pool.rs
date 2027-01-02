@@ -1,15 +1,49 @@
 use super::*;
 
-pub(super) static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+pub(super) const SHUTDOWN_RUNNING: u8 = 0;
+pub(super) const SHUTDOWN_DRAINING: u8 = 1;
+pub(super) const SHUTDOWN_FORCE_EXIT: u8 = 2;
+
+pub(super) static SHUTDOWN_REQUESTED: AtomicU8 = AtomicU8::new(SHUTDOWN_RUNNING);
 static SHUTDOWN_WAKE_FD: AtomicI32 = AtomicI32::new(-1);
 
 extern "C" fn handle_shutdown_signal(_sig: libc::c_int) {
-    SHUTDOWN_REQUESTED.store(true, Ordering::SeqCst);
+    let mut state = SHUTDOWN_REQUESTED.load(Ordering::SeqCst);
+    loop {
+        let next = if state == SHUTDOWN_RUNNING {
+            SHUTDOWN_DRAINING
+        } else {
+            SHUTDOWN_FORCE_EXIT
+        };
+        match SHUTDOWN_REQUESTED.compare_exchange_weak(
+            state,
+            next,
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            Ok(_) => break,
+            Err(actual) => state = actual,
+        }
+    }
     let fd = SHUTDOWN_WAKE_FD.load(Ordering::Acquire);
     if fd >= 0 {
         let byte: u8 = 1;
         // SAFETY: `write(2)` is async-signal-safe; ignoring EAGAIN/EBADF is intentional.
         let _ = unsafe { libc::write(fd, std::ptr::from_ref(&byte).cast(), 1) };
+    }
+}
+
+pub(super) fn drain_wake_fd(fd: libc::c_int) {
+    if fd < 0 {
+        return;
+    }
+    let mut buf = [0u8; 64];
+    loop {
+        // SAFETY: `fd` is our non-blocking signal wake pipe read end and `buf` is valid for 64 bytes.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+        if n < buf.len() as isize {
+            break;
+        }
     }
 }
 
@@ -22,7 +56,7 @@ pub(super) struct ShutdownSignalGuard {
 
 impl ShutdownSignalGuard {
     pub(super) fn install() -> Self {
-        SHUTDOWN_REQUESTED.store(false, Ordering::SeqCst);
+        SHUTDOWN_REQUESTED.store(SHUTDOWN_RUNNING, Ordering::SeqCst);
         let mut fds = [-1; 2];
         // SAFETY: `fds` is a valid 2-element `c_int` buffer for `pipe(2)`.
         let (read_fd, write_fd) = if unsafe { libc::pipe(fds.as_mut_ptr()) } == 0 {

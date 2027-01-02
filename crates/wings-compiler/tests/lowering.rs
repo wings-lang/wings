@@ -52,7 +52,8 @@ fn assert_exit(output: &Output, code: i32) {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn build_compiles_single_actor_language_feature_examples() {
@@ -91,7 +92,8 @@ fn build_compiles_single_actor_language_feature_examples() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn build_compiles_named_enum_variants_and_builtin_enum_constructions() {
@@ -137,7 +139,8 @@ fn build_compiles_named_enum_variants_and_builtin_enum_constructions() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn build_compiles_unannotated_reply_failure_matched_for_its_ok_payload() {
@@ -170,7 +173,8 @@ fn build_compiles_unannotated_reply_failure_matched_for_its_ok_payload() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn build_compiles_annotated_reply_failures_and_cross_schema_flows() {
@@ -230,7 +234,8 @@ fn build_compiles_annotated_reply_failures_and_cross_schema_flows() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn wildcard_parameters_emit_collision_proof_positional_metadata() {
@@ -244,7 +249,8 @@ fn wildcard_parameters_emit_collision_proof_positional_metadata() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn build_compiles_if_let_with_else_and_nullable_matches() {
@@ -286,7 +292,8 @@ fn build_compiles_if_let_with_else_and_nullable_matches() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn build_app_compiles_exactly_thirty_two_actors() {
@@ -392,7 +399,8 @@ fn cli_check_reports_io_errors_for_directory_inputs() {
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")
+    all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+    all(target_os = "linux", target_arch = "aarch64", target_env = "gnu")
 ))]
 #[test]
 fn struct_message_expansion_at_the_node_boundary_compiles() {

@@ -29,6 +29,8 @@ pub fn driver_for(capability: &str, asynchronous: bool) -> Option<&'static str> 
         ("io.tcp.listen", true) => Some("inbound"),
         ("io.store", true) => Some("store"),
         ("clock.now_ms" | "clock.monotonic_ms", false) => Some("clock"),
+        ("rand.bytes", false) => Some("random"),
+        ("config.get", false) => Some("config"),
         ("log.json", true) => Some("log"),
         (name, true) if name.starts_with("port.") || name.starts_with("native.") => Some("ports"),
         _ => None,

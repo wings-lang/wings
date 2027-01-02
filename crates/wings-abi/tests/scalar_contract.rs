@@ -83,7 +83,7 @@ fn named_record_schema_limits_and_nominal_indices_are_explicit() {
     let schemas: Vec<_> = (0..32)
         .map(|index| RecordSchema {
             name: format!("Record{index}"),
-            fields: (0..16)
+            fields: (0..wings_abi::MAX_RECORD_FIELDS)
                 .map(|field| (format!("field{field}"), ValueType::Int))
                 .collect(),
         })
@@ -320,7 +320,7 @@ fn process_effect_request_is_a_fixed_native_c_layout() {
 
 #[test]
 fn scalar_status_codes_and_version_remain_wire_compatible() {
-    assert_eq!(SCALAR_ABI_VERSION, 53);
+    assert_eq!(SCALAR_ABI_VERSION, 54);
     assert_eq!(wings_abi::HEAP_SLOT_INT_SLICE_LEN_OFFSET, 8);
     assert_eq!(wings_abi::HEAP_SLOT_INT_SLICE_START_OFFSET, 12);
     assert_eq!(wings_abi::HEAP_SLOT_EXTRA_KIND_OFFSET, 16);
@@ -491,11 +491,14 @@ fn local_request_collections_validate_and_boundary_checks_are_transitive() {
 }
 
 #[test]
-fn host_target_only_accepts_the_two_supported_platforms() {
+fn host_target_only_accepts_the_supported_platforms() {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => assert_eq!(host_target().unwrap(), "aarch64-apple-darwin"),
         ("linux", "x86_64") if cfg!(target_env = "gnu") => {
             assert_eq!(host_target().unwrap(), "x86_64-unknown-linux-gnu");
+        }
+        ("linux", "aarch64") if cfg!(target_env = "gnu") => {
+            assert_eq!(host_target().unwrap(), "aarch64-unknown-linux-gnu");
         }
         _ => assert!(host_target().unwrap_err().contains("requires")),
     }

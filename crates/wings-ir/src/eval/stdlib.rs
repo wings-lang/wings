@@ -128,10 +128,14 @@ pub(super) fn eval_stdlib(
                 wings_stdlib::number::integer(function, [args[0].as_int()?, args[1].as_int()?, 0]);
             make_opt(program, result_ty, v.map(Value::Int))
         }
-        FloatAbs => {
-            let v = wings_stdlib::number::float(FloatAbs, [args[0].as_float()?, 0.0, 0.0])
+        FloatAbs | FloatFloor | FloatCeil | FloatRound => {
+            let v = wings_stdlib::number::float(function, [args[0].as_float()?, 0.0, 0.0])
                 .ok_or(EvalFault::Overflow)?;
             Ok(Value::Float(v))
+        }
+        FloatSqrt => {
+            let v = wings_stdlib::number::float(FloatSqrt, [args[0].as_float()?, 0.0, 0.0]);
+            make_opt(program, result_ty, v.map(Value::Float))
         }
         FloatMin | FloatMax => {
             let v = wings_stdlib::number::float(
@@ -166,7 +170,7 @@ pub(super) fn eval_stdlib(
         BytesEnds => Ok(Value::Bool(
             args[0].as_bytes()?.ends_with(args[1].as_bytes()?),
         )),
-        Hex | Base64 | Url => {
+        Hex | Base64 | Base64Url | Url => {
             let mut src = args[0].as_bytes()?;
             let mut out = Vec::new();
             while !src.is_empty() {
@@ -179,7 +183,7 @@ pub(super) fn eval_stdlib(
             let text = String::from_utf8(out).map_err(|_| EvalFault::InvalidString)?;
             Ok(Value::Str(text))
         }
-        FromHex | FromBase64 | FromUrl => {
+        FromHex | FromBase64 | FromBase64Url | FromUrl => {
             let mut src = args[0].as_str()?.as_bytes();
             let mut out = Vec::new();
             let mut ok = true;
@@ -196,6 +200,17 @@ pub(super) fn eval_stdlib(
             }
             make_opt(program, result_ty, ok.then_some(Value::Bytes(out)))
         }
+        Sha256 => Ok(Value::Bytes(
+            wings_stdlib::crypto::Sha256::digest(args[0].as_bytes()?).to_vec(),
+        )),
+        HmacSha256 => Ok(Value::Bytes(
+            wings_stdlib::crypto::HmacSha256::mac(args[1].as_bytes()?, args[0].as_bytes()?)
+                .to_vec(),
+        )),
+        ConstantTimeEq => Ok(Value::Bool(wings_stdlib::crypto::ct_eq(
+            args[0].as_bytes()?,
+            args[1].as_bytes()?,
+        ))),
         Join => {
             let list = args[0].as_list()?;
             let sep = args[1].as_str()?;

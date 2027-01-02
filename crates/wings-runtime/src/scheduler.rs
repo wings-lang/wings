@@ -311,6 +311,14 @@ impl Scheduler {
             .drivers
             .clock
             .map_or_else(crate::HostCapabilityRegistry::new, |create| create());
+        if let Some(create_random) = config.drivers.random {
+            let seed = if config.virtual_time {
+                Some(config.map_hash_seed.unwrap_or(0))
+            } else {
+                config.map_hash_seed
+            };
+            host_capabilities.register(create_random(seed));
+        }
         if config.virtual_time && host_capabilities.contains("clock.monotonic_ms") {
             let virtual_clock = clock.clone();
             host_capabilities.register(Arc::new(

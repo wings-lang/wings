@@ -227,7 +227,10 @@ impl Lowerer<'_> {
             return self.lower_subscript(recv, key, expression.span);
         }
         if recv_ty == ValueType::RequestId && method.text == "reply" {
-            let val = self.expression(&arguments[0])?;
+            let mut val = self.expression(&arguments[0])?;
+            if let Some(target_ty) = self.resolve_branch_target_span(expression.span)? {
+                val = self.coerce_value(val, target_ty)?;
+            }
             return self.push(
                 ValueType::Bool,
                 Operation::CompleteReply {

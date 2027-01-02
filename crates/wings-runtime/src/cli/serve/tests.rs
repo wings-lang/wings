@@ -145,7 +145,7 @@ fn reactors_share_a_keepalive_limit_and_readmit_after_close() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     listener.set_nonblocking(true).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicU8::new(SHUTDOWN_RUNNING));
     let stop_reactor = Arc::clone(&stop);
     let tenant_reactor = tenant.clone();
     let handle_reactor = handle.clone();
@@ -222,7 +222,7 @@ fn reactors_share_a_keepalive_limit_and_readmit_after_close() {
     replacement.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200 OK"));
     drop(clients);
-    stop.store(true, Ordering::Release);
+    stop.store(SHUTDOWN_DRAINING, Ordering::Release);
     server.join().unwrap();
     drop((handle, scheduler, tenant));
     assert_eq!(runtime.used(), Resources::default());
@@ -256,7 +256,7 @@ fn native_reactor_reuses_slab_slots_and_handles_half_closed_and_pipelined_http()
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     listener.set_nonblocking(true).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicU8::new(SHUTDOWN_RUNNING));
     let stop_reactor = Arc::clone(&stop);
     let tenant_reactor = tenant.clone();
     let handle_reactor = handle.clone();
@@ -336,7 +336,7 @@ fn native_reactor_reuses_slab_slots_and_handles_half_closed_and_pipelined_http()
         ]
     );
 
-    stop.store(true, Ordering::Release);
+    stop.store(SHUTDOWN_DRAINING, Ordering::Release);
     server.join().unwrap();
     drop((handle, scheduler, tenant));
     assert_eq!(runtime.used(), Resources::default());
@@ -430,7 +430,7 @@ fn multi_reactor_pool_distributes_pipelined_tcp_and_http_connections_across_4_sh
     let tcp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let tcp_addr = tcp_listener.local_addr().unwrap();
     tcp_listener.set_nonblocking(true).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicU8::new(SHUTDOWN_RUNNING));
     let stop_tcp = Arc::clone(&stop);
     let tenant_tcp = tenant.clone();
     let handle_tcp = handle.clone();
@@ -482,7 +482,7 @@ fn multi_reactor_pool_distributes_pipelined_tcp_and_http_connections_across_4_sh
         t.join().unwrap();
     }
 
-    stop.store(true, Ordering::Release);
+    stop.store(SHUTDOWN_DRAINING, Ordering::Release);
     tcp_server.join().unwrap();
     drop((handle, scheduler, tenant));
     assert_eq!(runtime.used(), Resources::default());
@@ -651,7 +651,7 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     listener.set_nonblocking(true).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicU8::new(SHUTDOWN_RUNNING));
     let stop_reactor = Arc::clone(&stop);
     let tenant_reactor = tenant.clone();
     let handle_reactor = handle.clone();
@@ -772,7 +772,7 @@ fn reactor_rejects_http_smuggling_headers_with_400() {
         "got: {plain_text_post}"
     );
 
-    stop.store(true, Ordering::Release);
+    stop.store(SHUTDOWN_DRAINING, Ordering::Release);
     server.join().unwrap();
     drop((handle, scheduler, tenant));
     assert_eq!(runtime.used(), Resources::default());

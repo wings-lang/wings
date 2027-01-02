@@ -1,5 +1,5 @@
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use super::reactor::{IdleConn, ReactorIoState, ShardRunConfig, run_reactor_shard};
 use super::slab::ChargedVec;
@@ -174,7 +174,7 @@ pub(super) struct ListenerReactorConfig<'a> {
     pub(super) admin_addr: Option<SocketAddr>,
     pub(super) desired_shards: usize,
     pub(super) limits: ConnectionLimits,
-    pub(super) stop_flag: &'a AtomicBool,
+    pub(super) stop_flag: &'a AtomicU8,
     pub(super) wake_fd: Option<libc::c_int>,
     pub(super) app_tenant: &'a ResourceAccount,
     pub(super) entries: Option<(ShardEntry<'a>, &'a mut SchedulerSupervisor)>,
@@ -269,6 +269,7 @@ pub(super) fn serve_reactor_on_listener(cfg: ListenerReactorConfig<'_>) -> Resul
         })?,
     };
     let shard_stop = AtomicBool::new(false);
+    let drain_deadline: OnceLock<Instant> = OnceLock::new();
 
     thread::scope(|scope| -> Result<(), String> {
         let mut group = ReactorGroup {
@@ -307,6 +308,7 @@ pub(super) fn serve_reactor_on_listener(cfg: ListenerReactorConfig<'_>) -> Resul
             let queue_rx = Arc::clone(&queue);
             let shared = &connections;
             let shard_stop_ref = &shard_stop;
+            let drain_deadline_ref = &drain_deadline;
 
             let (ready, startup) = mpsc::channel();
             let active = running.clone();
@@ -325,6 +327,7 @@ pub(super) fn serve_reactor_on_listener(cfg: ListenerReactorConfig<'_>) -> Resul
                     connections: shared,
                     stop_flag,
                     shard_stop: shard_stop_ref,
+                    drain_deadline: drain_deadline_ref,
                     wake_fd: None,
                     app_tenant,
                     entry: entry.map(|entry| entry.for_shard(shard_idx as u8)),
@@ -376,6 +379,7 @@ pub(super) fn serve_reactor_on_listener(cfg: ListenerReactorConfig<'_>) -> Resul
                 connections: &connections,
                 stop_flag,
                 shard_stop: &shard_stop,
+                drain_deadline: &drain_deadline,
                 wake_fd,
                 app_tenant,
                 entry,
@@ -393,7 +397,14 @@ pub(super) fn serve_reactor_on_listener(cfg: ListenerReactorConfig<'_>) -> Resul
         for tx in &handoff_tx {
             tx.wake();
         }
-        let timeout = GRACEFUL_DRAIN_TIMEOUT.min(Duration::from_millis(250));
+        let deadline = *drain_deadline.get_or_init(|| Instant::now() + limits.drain_timeout());
+        let timeout = if stop_flag.load(Ordering::Acquire) >= SHUTDOWN_FORCE_EXIT {
+            Duration::ZERO
+        } else {
+            deadline
+                .saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(250))
+        };
         let local_report = if let Some(worker) = group.local.as_deref_mut().filter(|_| res.is_ok())
         {
             while matches!(

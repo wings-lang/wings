@@ -13,6 +13,9 @@ order: 7
 | `--max-connections` | 65,536 | 1–1,048,576，所有 HTTP 或 TCP 分片合计 |
 | `--inbound-max-sockets` | 1,024 | 1–65,536，按调度器限制 `io.tcp.listen` |
 | `--idle-timeout-secs` | 300 | 1–86,400 秒，仅 HTTP 或 TCP |
+| `--drain-timeout-secs` | 5 | 1–300 秒，收到首个 `SIGINT`/`SIGTERM` 后的优雅排水超时，仅 HTTP 或 TCP |
+| `--http-max-body-bytes` | 65,536（64 KiB） | 65,536–4,194,304（4 MiB），仅 HTTP |
+| `--http-max-response-bytes` | 131,072（128 KiB） | 131,072–4,194,304（4 MiB），仅 HTTP |
 | `--actors` | 256 | 1–2,097,152 |
 | `--messages` | 256 | 1–16,384 |
 | `--requests` | 1,024 | 1–16,384 |
@@ -32,7 +35,7 @@ Wings 将单 Actor 本地值上限、跨 Actor 消息预算、宿主 I/O 帧上�
 |---|---|---|
 | 本地单值 | `bytes` / `str` / `json`：`4 MiB`（`json` 深度 `32`）；`map<K, V>`：`65,536` 项 / `8 MiB`；堆槽：`1–65,536` | 约束单 Actor 内部构造的值（`local_construct` 阶段） |
 | 跨 Actor 消息 | 默认 `1,024` 个类型化节点 / `64 KiB` / 深度 `16`；最高可调至 `262,144` 节点 / `4 MiB` | 作用于 `tell`、`ask`、回复和参数化 `spawn`（`send` / `receive` 阶段） |
-| 宿主 I/O 与入口 | `hostcall` 载荷：`64 KiB`；HTTP 请求体与 JSON-RPC 单行：`64 KiB` | 与 `--message-nodes`、`--message-bytes` 独立（`host_io` 阶段） |
+| 宿主 I/O 与入口 | `hostcall` 载荷：`64 KiB`；JSON-RPC 单行：`64 KiB`；HTTP 请求体：默认 `64 KiB`（最高 `4 MiB`）；HTTP 响应：默认 `128 KiB`（最高 `4 MiB`） | 与 `--message-nodes`、`--message-bytes` 独立（`host_io` 阶段） |
 | 三级资源账户 | `Process -> Tenant -> Runtime` 的字节、消息、请求、进程配额 | 所有可增长分配与传输缓冲均在分配前准入 |
 
 顶层 `map<K, V>` 占用 `1 + 2 × 项数` 个类型化节点（1 个 Map 根节点加上每项的键节点与值节点）。默认 `1,024` 节点预算下，`map<int, int>` 最多传递 `511` 项（`1,023` 个节点）；传递 `512` 项需要 `1,025` 个节点，会明确报出处于 `send` 阶段、受限于 `message_nodes`、请求量 `1025`、上限 `1024`。配置 `--message-nodes 1025` 后接收方可完整读到全部 `512` 项，同时 `hostcall` 载荷上限仍保持 `64 KiB` 不变。
@@ -49,7 +52,7 @@ Wings 将单 Actor 本地值上限、跨 Actor 消息预算、宿主 I/O 帧上�
 
 每个分片按页存储套接字，每页最多 1,024 个槽位。接入首条连接时按连接上限预留页目录。除保留第一页供复用外，空页会归还槽位存储；页目录保留代次计数器。新连接共用已计费的槽位表，可读时才需要独立资源账户。2 MiB 是单连接的额度上限，不是预分配量。准入失败时，分片会尝试返回 `resource_exhausted`（HTTP 503）并关闭该连接。[长连接容量测试](../benchmarks/profiling.md)与并发请求吞吐测试应分开进行。
 
-HTTP 请求体和 JSON 单行上限为 64 KiB。多个入口实例各自保存状态。[按键路由](serve.md) 为每个 HTTP 请求选择入口，不会成倍增加共享的 Actor、请求或连接上限。
+JSON-RPC TCP/stdio 单行上限为 64 KiB；HTTP 请求体默认 64 KiB、响应默认 128 KiB，均可通过 `--http-max-body-bytes` 与 `--http-max-response-bytes` 调高至 4 MiB（缓冲区按需扩容并在请求结束后收缩至 8 KiB）。多个入口实例各自保存状态。[按键路由](serve.md) 为每个 HTTP 请求选择入口，不会成倍增加共享的 Actor、请求或连接上限。
 
 出站 `io.tcp` 写入使用有所有权的只读分段 `IoBuf`（最多 16 段），直接复用不可变 `SharedBytes` 底层存储而非为每个任务复制载荷；对超大底层上的小切片自动压缩以免钉住整块缓冲，并按驱动限制在途写入字节上限（默认 16 MiB）。普通 TCP 使用跨段向量写入（`write_vectored`），TLS 路径按 4 KiB 分片有界复制。写入缓冲区与在途写入配额在写入完成时立即释放，并在超时、取消、断连或 Actor 退出时完整回收。
 

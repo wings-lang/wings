@@ -95,6 +95,7 @@ pub(super) struct RpcEnv<'a> {
     pub(super) allowlist: RpcAllowlist,
     pub(super) handle: &'a SchedulerHandle,
     pub(super) max_steps: u64,
+    pub(super) max_arg_bytes: usize,
 }
 
 /// Parsed JSON argument slice paired with its arena view.
@@ -179,6 +180,7 @@ pub(super) fn submit_rpc(
         allowlist,
         handle,
         max_steps,
+        max_arg_bytes,
     } = *env;
     let RpcPayload { view, raw_args } = payload;
     let resolved;
@@ -334,19 +336,19 @@ pub(super) fn submit_rpc(
                 let s = view
                     .as_str(val)
                     .ok_or_else(|| RpcError::BadRequest("expected a String argument".into()))?;
-                if s.len() > 65536 - byte_count {
-                    return Err(RpcError::BadRequest(
-                        "message strings and bytes exceed 65536 total bytes".into(),
-                    ));
+                if s.len() > max_arg_bytes - byte_count {
+                    return Err(RpcError::BadRequest(format!(
+                        "message strings and bytes exceed {max_arg_bytes} total bytes"
+                    )));
                 }
                 byte_count += s.len();
             }
             ValueType::BytesRef => {
                 let arr = extract_bytes_array(view, val).map_err(RpcError::BadRequest)?;
-                if arr.len() > 65536 - byte_count {
-                    return Err(RpcError::BadRequest(
-                        "message strings and bytes exceed 65536 total bytes".into(),
-                    ));
+                if arr.len() > max_arg_bytes - byte_count {
+                    return Err(RpcError::BadRequest(format!(
+                        "message strings and bytes exceed {max_arg_bytes} total bytes"
+                    )));
                 }
                 byte_count += arr.len();
                 bytes_only_count += arr.len();

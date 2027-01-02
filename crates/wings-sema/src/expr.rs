@@ -408,6 +408,10 @@ impl Checker {
                             );
                         } else {
                             self.require(&arg_types[0], inner, arguments[0].span);
+                            if !matches!(inner.as_ref(), Type::Unknown) {
+                                self.reply_expr_types
+                                    .insert((self.source_id(), expression.span), (**inner).clone());
+                            }
                         }
                         return operations::REPLY.result();
                     }

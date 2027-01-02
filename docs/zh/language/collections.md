@@ -91,7 +91,9 @@ fn sum_positive(items: [int]) -> int {
 
 `bytes::fill(8, 0).set_i64(0, 42).i64_at(0)` 的结果是 `42`。
 
-`data.contains(part)`、`data.starts_with(part)`、`data.ends_with(part)` 和 `data.index_of(part)` 逐字节精确比较，空模式总是匹配（`index_of(b"")` 返回 `0`，未命中返回 `null`）。`data.try_to_str()` 解码 UTF-8 并返回 `str?`：非法 UTF-8 返回 `null`（内存、预算或取消失败仍使处理器失败），合法空输入返回 `""`。`data.to_hex()` 输出小写十六进制，`bytes::from_hex(text)` 接受大小写十六进制数字对。`data.to_base64()` 和 `bytes::from_base64(text)` 使用标准字母表，要求补齐 `=`、填充位为零，不接受空白。
+`data.contains(part)`、`data.starts_with(part)`、`data.ends_with(part)` 和 `data.index_of(part)` 逐字节精确比较，空模式总是匹配（`index_of(b"")` 返回 `0`，未命中返回 `null`）。`data.try_to_str()` 解码 UTF-8 并返回 `str?`：非法 UTF-8 返回 `null`（内存、预算或取消失败仍使处理器失败），合法空输入返回 `""`。`data.to_hex()` 输出小写十六进制，`bytes::from_hex(text)` 接受大小写十六进制数字对。`data.to_base64()` 和 `bytes::from_base64(text)` 使用标准字母表，要求补齐 `=`、填充位为零，不接受空白。`data.to_base64url()` 和 `bytes::from_base64url(text)` 使用 RFC 4648 第 5 节无填充 URL 安全 Base64（`-` / `_`，拒绝 `=`、`+`、`/`、空白与非零尾位）。
+
+密码学摘要与认证方面，`data.sha256()` 返回 32 字节 FIPS 180-4 SHA-256 摘要，`data.hmac_sha256(key)` 返回 32 字节 RFC 2104 HMAC-SHA-256 认证标签（支持任意长度密钥），`left.ct_eq(right)` 在等长缓冲区上执行常量时间比较（长度不等直接返回 `false`）。三者均按 256 字节分块推进，支持协作式抢占与取消检查点。
 
 编码 URL 组件时，`data.url_encode()` 仅保留 ASCII 字母、数字和 `-._~`。`bytes::url_decode(text)` 解码 `%HH`，保留 `+`。三种解码器都返回 `bytes?`：格式错误返回 `null`，空输入得到空字节序列，结果无需满足 UTF-8。输出超过 4 MiB 时在分配前失败。参见[编解码示例](../../../examples/stdlib.wings)和[配置与容量限制](../applications/limits.md)。
 
