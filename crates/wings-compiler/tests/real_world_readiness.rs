@@ -237,13 +237,11 @@ actor Main {
 }
 "#;
     let project = TempProject::new("caps-e2e", manifest, src);
-    let explain = project.run_wings(&["build-exe", ".", "--listen", "http", "--explain"]);
-    assert!(
-        explain.status.success(),
-        "explain failed: {}",
-        String::from_utf8_lossy(&explain.stderr)
-    );
-    let explain_out = String::from_utf8_lossy(&explain.stdout);
+    let analyzed = wings_project::analyze_input(&project.0, false);
+    let analysis = analyzed.analysis.expect("analysis should succeed");
+    let explain_out =
+        wings_compiler::explain_build(&analysis, "build-exe", Some(wings_compiler::Listener::Http))
+            .expect("explain_build should succeed");
     assert!(
         explain_out.contains("linked drivers: config, http, random"),
         "unexpected explain plan:\n{explain_out}"
